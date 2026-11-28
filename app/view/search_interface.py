@@ -21,6 +21,7 @@ from app.common.icons import Icon
 from app.common.config import cfg
 from app.common.signals import signalBus
 from app.components.match_detail_view import MatchDetailView
+from app.components.favorite_panel import FavoritePanel
 from app.components.champion_icon_widget import RoundIcon
 from app.components.search_line_edit import SearchLineEdit
 from app.components.animation_frame import ColorAnimationFrame
@@ -604,6 +605,11 @@ class SearchInterface(SeraphineInterface):
 
         self.gamesView.emptyPage.picked.connect(self.__onHistoryPicked)
 
+        # 我的关注：常看的人放在搜索框下面，点一下直接进他的生涯
+        self.favoritePanel = FavoritePanel(self)
+        self.favoritePanel.openCareer.connect(
+            lambda puuid: signalBus.toCareerInterface.emit(puuid))
+
     def __buildPageHead(self) -> QWidget:
         """面包屑 + 页面标题 + 右侧快捷键提示（设计稿 S6）"""
         head = QWidget()
@@ -676,7 +682,16 @@ class SearchInterface(SeraphineInterface):
         self.vBoxLayout.setSpacing(12)
         self.vBoxLayout.addWidget(self.__buildPageHead())
         self.vBoxLayout.addWidget(self.__buildSearchBar())
+        self.vBoxLayout.addWidget(self.favoritePanel)
         self.vBoxLayout.addWidget(self.gamesView, 1)
+
+    def showEvent(self, event):
+        """每次进这一页都补一次关注列表：别人可能在生涯页刚加过人"""
+        super().showEvent(event)
+        panel = getattr(self, 'favoritePanel', None)
+
+        if panel is not None:
+            panel.reload()
 
     def __onHistoryPicked(self, name: str):
         self.searchLineEdit.setText(name)

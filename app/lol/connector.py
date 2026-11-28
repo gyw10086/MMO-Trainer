@@ -677,6 +677,143 @@ class LolClientConnector(QObject):
 
         return res["games"]
 
+    # SGP 的 participant 是扁平结构（`kills` 直接在 participant 上），
+    # LCU 则是 `participants[i]['stats']['kills']`。解析层只认 LCU 那套，
+    # 所以在边界处挑字段转一次，别把两种形状漏进业务层。
+    SGP_STAT_KEYS = (
+        'champLevel', 'kills', 'deaths', 'assists', 'goldEarned',
+        'totalMinionsKilled', 'neutralMinionsKilled',
+        'totalDamageDealtToChampions', 'gameEndedInEarlySurrender', 'win',
+        'item0', 'item1', 'item2', 'item3', 'item4', 'item5', 'item6',
+        'perk0',
+    )
+
+    @classmethod
+    def __sgpGameToLcu(cls, game, puuid):
+        """把 SGP SUMMARY 的一场转成 LCU matchlist 的形状
+
+        只保留「本人」这一个 participant：`parseGameData` 只读
+        `participants[0]`，而 SGP 里自己是第几个不固定（实测经常是第 3 个）。
+        找不到本人返回 None —— 宁可少一场，也不能把别人的数据当他的。
+        """
+        if not isinstance(game, dict):
+            return None
+
+        participants = game.get('participants') or []
+
+        if not participants:
+            return None
+
+        me = None
+
+        for participant in participants:
+            if participant.get('puuid') == puuid:
+                me = participant
+                break
+
+        if me is None:
+            return None
+
+        stats = {}
+
+        for key in cls.SGP_STAT_KEYS:
+            value = me.get(key)
+
+            if value is None:
+                value = False if key in ('win', 'gameEndedInEarlySurrender') else 0
+
+            stats[key] = value
+
+        normalized = dict(game)
+        normalized['participants'] = [{
+            'puuid': puuid,
+            'championId': me.get('championId') or 0,
+            'spell1Id': me.get('spell1Id') or 0,
+            'spell2Id': me.get('spell2Id') or 0,
+            'teamPosition': me.get('teamPosition') or '',
+            'individualPosition': me.get('individualPosition') or '',
+            'lane': me.get('lane') or '',
+            'role': me.get('role') or '',
+            'stats': stats,
+        }]
+        return normalized
+
+    async def getRecentGamesByQueues(self, puuid, queueIds, count=20,
+                                     pageSize=20, maxPages=6):
+        """按队列取最近 `count` 场，拿不到就少给（不抛）
+
+        LCU 的 matchlist 只缓存最近 20 场，而且**不支持队列过滤**：实测
+        `begIndex=20` 仍然返回同一页，传 `queueId` / `queue` 直接把结果变成空。
+        所以「切到单双就要 20 场单双」只能去 SGP 的 SUMMARY 上分页翻，
+        一页 20 场，凑够就停。
+
+        SGP 用不了（外服 / 没拿到 token）时退回 LCU：只能在那 20 场里筛，
+        结果可能不足 `count`，界面按实际条数展示。
+        """
+        queueIds = tuple(queueIds or ())
+
+        if not queueIds:
+            return []
+
+        if self.inTencent and getattr(self, 'sgpToken', None):
+            picked = []
+            seen = set()
+
+            for page in range(max(1, maxPages)):
+                beg = page * pageSize
+
+                try:
+                    data = await self.getSummonerGamesByPuuidViaSGP(
+                        puuid, beg, beg + pageSize - 1)
+                except Exception as e:
+                    logger.warning(f'按队列拉取第 {page} 页失败: {e}', TAG)
+                    break
+
+                games = (data or {}).get('games') or []
+
+                if not games:
+                    break
+
+                for item in games:
+                    game = item.get('json') or {}
+
+                    if isinstance(game, str):
+                        try:
+                            game = json.loads(game)
+                        except ValueError:
+                            continue
+
+                    gameId = game.get('gameId')
+
+                    if not gameId or gameId in seen:
+                        continue
+
+                    seen.add(gameId)
+
+                    if game.get('queueId') not in queueIds:
+                        continue
+
+                    normalized = self.__sgpGameToLcu(game, puuid)
+
+                    if normalized is None:
+                        continue
+
+                    picked.append(normalized)
+
+                    if len(picked) >= count:
+                        return picked
+
+            return picked
+
+        try:
+            data = await self.getSummonerGamesByPuuid(puuid, 0, pageSize - 1)
+        except Exception as e:
+            logger.warning(f'队列筛选退回 LCU 失败: {e}', TAG)
+            return []
+
+        games = (data or {}).get('games') or []
+        return [g for g in games if g.get('queueId') in queueIds][:count]
+
     @retry()
     async def getGameDetailByGameId(self, gameId):
         res = await self.__get(f"/lol-match-history/v1/games/{gameId}")

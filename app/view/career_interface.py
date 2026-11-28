@@ -28,6 +28,7 @@ from app.common.icons import Icon
 from app.common.qfluentwidgets import (IndeterminateProgressRing,
                                        ToolButton, InfoBar, InfoBarPosition)
 from app.common import theme
+from app.common import favorites
 from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
 from app.components.career_row import CareerRow
@@ -40,7 +41,9 @@ from app.components.rank_card import RankCard
 from app.components.segment import SegmentControl
 from app.components.seraphine_interface import SeraphineInterface
 from app.lol.connector import connector
-from app.lol.tools import (getRecentTeammates, parseDetailRankInfo,
+from app.lol.positions import resolve as resolvePositions
+from app.lol.tools import (getRecentChampions, getRecentTeammates,
+                           parseDetailRankInfo, parseGameData,
                            parseSummonerData)
 
 TAG = 'Career'
@@ -255,6 +258,9 @@ class CareerInterface(SeraphineInterface):
         self.__level = None
         self.allGames = []
         self.filtered = []
+        # 当前「模式」下真正展示的那批对局：全部 = allGames，单双 / 灵活 /
+        # 大乱斗 = 单独按队列拉回来的 20 场（见 __loadModeGames）
+        self.currentGames = []
         self.recentTeammatesInfo = None
         self.loadGamesTask = None
         self.w = None
@@ -263,6 +269,12 @@ class CareerInterface(SeraphineInterface):
         self.__champRows = 5
         # 从「常用英雄」全部弹窗点进来的筛选；None = 不筛
         self.__champFilter = None
+        # 各队列的 20 场缓存：切回来不用重新拉。0 号（全部）走 allGames
+        self.__modeCache = {}
+        # 趟号：连点单双 / 灵活时，只有最后一趟的结果能落地
+        self.__modeToken = 0
+        # 「全部」的常用英雄由 parseSummonerData 算好，切模式时按队列重算
+        self.__allChampions = []
 
         self.view = QWidget()
         self.view.setObjectName('careerView')
@@ -298,8 +310,14 @@ class CareerInterface(SeraphineInterface):
         self.backToMeButton = QPushButton('回到我自己')
         self.refreshButton = QPushButton('刷新')
         self.searchButton = QPushButton('查战绩')
+        # 关注 / 取消关注：名单在战绩查询页顶部展示近况
+        self.followButton = QPushButton('关注')
+        self.followButton.setToolTip('加入「我的关注」，在战绩查询页一眼看到他的近况')
+        # 自己的生涯不显示；等 repaintInterface 拿到 puuid 再决定
+        self.followButton.setVisible(False)
 
-        for btn in (self.backToMeButton, self.refreshButton, self.searchButton):
+        for btn in (self.backToMeButton, self.refreshButton,
+                    self.searchButton, self.followButton):
             btn.setFixedHeight(24)
             btn.setCursor(Qt.PointingHandCursor)
 
@@ -381,6 +399,7 @@ class CareerInterface(SeraphineInterface):
         layout.setSpacing(14)
         layout.addWidget(self.icon)
         layout.addLayout(nameBox, 1)
+        layout.addWidget(self.followButton)
         layout.addWidget(self.backToMeButton)
         layout.addWidget(self.refreshButton)
         layout.addWidget(self.searchButton)
@@ -519,6 +538,7 @@ class CareerInterface(SeraphineInterface):
             lambda: signalBus.toSearchInterface.emit(self.getSummonerName()))
         self.copyButton.clicked.connect(
             lambda: pyperclip.copy(self.getSummonerName()))
+        self.followButton.clicked.connect(self.__toggleFollow)
 
     def __onCrumb(self, name: str):
         """面包屑前级：总览 → 跳回总览页"""
@@ -665,7 +685,11 @@ class CareerInterface(SeraphineInterface):
 
         try:
             await self.updateInterface(puuid=self.puuid)
-            self.modeSegment.setIndex(index)
+            # updateInterface 已经按当前选中的模式重画过了。这里只在索引被
+            # 别处改过时补一次 —— 无条件 setIndex 会再触发一遍 __onModeChanged，
+            # 同一个队列白白多拉一次 SGP
+            if self.modeSegment.index() != index:
+                self.modeSegment.setIndex(index)
         except Exception as e:
             logger.error(f'刷新生涯失败: {e}', TAG)
             self.setLoadingPageEnabled(False)
@@ -782,11 +806,14 @@ class CareerInterface(SeraphineInterface):
         self.__champFilter = None
         self.allGames = games.get('games') or []
         self.champions = info.get('champions') or []
+        self.__allChampions = list(self.champions)
+        # 换人 / 刷新：队列缓存全部作废，切到哪个模式就重拉哪个
+        self.__modeCache.clear()
 
-        self.__renderRecent()
+        # 近况带、常用英雄、逐场列表都由它按「当前选中的模式」统一重画
         self.__onModeChanged(self.modeSegment.index())
-        self.__renderChampions()
-        self.__renderSummary()
+
+        self.__refreshFollowButton()
 
         self.backToMeButton.setEnabled(not self.isLoginSummoner())
         self.setLoadingPageEnabled(False)
@@ -821,7 +848,9 @@ class CareerInterface(SeraphineInterface):
         return '  ·  '.join(parts)
 
     def __renderSummary(self):
-        games = self.allGames
+        # 统计跟着当前模式走：切到单双后「近况 / 胜率 / KDA / 伤害 / 评分」
+        # 说的都应该是单双这 20 场，而不是全部模式混着算
+        games = self.currentGames
         wins = sum(1 for g in games if g.get('win') and not g.get('remake'))
         losses = sum(1 for g in games if not g.get('win') and not g.get('remake'))
 
@@ -853,21 +882,119 @@ class CareerInterface(SeraphineInterface):
 
     def __renderRecent(self):
         results = []
-        for game in self.allGames:
+        for game in self.currentGames:
             results.append(None if game.get('remake') else bool(game.get('win')))
         self.strip.setResults(results)
 
         if results:
             self.__stripLabel.setText(f'最近 {len(results)} 场')
+        else:
+            self.__stripLabel.setText('最近 -- 场')
 
     def __onModeChanged(self, index: int):
-        queueIds = self.MODES[index][1] if 0 <= index < len(self.MODES) else None
+        """切模式 = 换一批对局，不是「在 20 场里做减法」
+
+        LCU 只缓存最近 20 场且不能按队列过滤，从这 20 场里筛单双，最多也就
+        七八场 —— 用户看到的是「近 20 场」其实是「近 20 场里的 7 场」。
+        现在非「全部」的模式都单独按队列拉 20 场，拉过的进缓存。
+        """
+        self.__modeToken += 1
+
+        if not 0 <= index < len(self.MODES):
+            return
+
+        queueIds = self.__modeQueueIds(index)
 
         if queueIds is None:
-            self.filtered = list(self.allGames)
+            self.__applyModeGames(self.allGames, self.__allChampions)
+            return
+
+        cached = self.__modeCache.get(index)
+
+        if cached is not None:
+            self.__applyModeGames(cached)
+            return
+
+        self.__showModeLoading(index)
+        asyncio.create_task(
+            self.__loadModeGames(index, tuple(queueIds), self.__modeToken))
+
+    def __modeQueueIds(self, index: int):
+        """页签 -> 队列号
+
+        「大乱斗」不能只认 450：海克斯大乱斗是 2400 / 2450 这些**同图不同号**
+        的队列，只写 450 的话这个页签对打了海克斯的人永远是空的。按 mapId=12
+        （嚎哭深渊）把同图队列一次性收进来，以后加新模式也不用再改这里。
+        """
+        queueIds = self.MODES[index][1]
+
+        # 只有「大乱斗」这一档包含 450，用它当判据比按标题字符串比更稳
+        if not queueIds or 450 not in queueIds:
+            return queueIds
+
+        ids = set(queueIds)
+        queues = getattr(connector.manager, 'queues', None) or {}
+
+        for queueId, data in queues.items():
+            if isinstance(data, dict) and data.get('mapId') == 12:
+                ids.add(queueId)
+
+        return tuple(ids)
+
+    async def __loadModeGames(self, index: int, queueIds: tuple, token: int):
+        puuid = self.puuid
+        count = max(1, cfg.get(cfg.careerGamesNumber))
+        games = []
+
+        try:
+            rawGames = await connector.getRecentGamesByQueues(
+                puuid, queueIds, count)
+            games = await self.__parseGames(puuid, rawGames)
+        except Exception as e:
+            logger.warning(f'按队列加载失败: {e}', TAG)
+
+        # 连点两个模式 / 中途换人：只有最后一趟能落地
+        if token != self.__modeToken or puuid != self.puuid:
+            return
+
+        self.__modeCache[index] = games
+        self.__applyModeGames(games)
+
+    async def __parseGames(self, puuid: str, rawGames: list) -> list:
+        """把原始对局解析成列表行要的字段
+
+        单场解析失败只跳过这一场 —— 一场数据结构异常不该让整块变空。
+        """
+        if not rawGames:
+            return []
+
+        positions = {}
+
+        try:
+            positions = await resolvePositions(puuid, rawGames)
+        except Exception as e:
+            logger.warning(f'按队列解析分路失败: {e}', TAG)
+
+        games = []
+
+        for game in rawGames:
+            try:
+                games.append(await parseGameData(game, positions))
+            except Exception as e:
+                logger.warning(f'按队列解析对局失败: {e}', TAG)
+
+        return games
+
+    def __applyModeGames(self, games, champions=None):
+        self.currentGames = list(games or [])
+
+        if champions is not None:
+            self.champions = list(champions)
         else:
-            self.filtered = [g for g in self.allGames
-                             if g.get('queueId') in queueIds]
+            self.champions = (getRecentChampions(self.currentGames)
+                              if self.currentGames else [])
+
+        self.filtered = list(self.currentGames)
 
         if self.__champFilter:
             self.filtered = [g for g in self.filtered
@@ -877,8 +1004,28 @@ class CareerInterface(SeraphineInterface):
         if self.__champFilter:
             self.champChip.setText(f'{self.__champFilter} ✕')
 
+        self.__renderSummary()
+        self.__renderRecent()
+        self.__renderChampions()
         self.pager.setTotal(len(self.filtered))
         self.__renderGames()
+
+    def __showModeLoading(self, index: int):
+        """切到还没缓存的队列时，列表区给一句「正在加载」，别留上一个模式的行"""
+        title = self.MODES[index][0] if 0 <= index < len(self.MODES) else ''
+
+        self.currentGames = []
+        self.champions = []
+        self.filtered = []
+
+        self.__clear(self.gamesBox)
+        self.gamesBox.addWidget(self.__emptyRow(f'正在加载{title}…', 80))
+        self.gamesBox.addStretch(1)
+
+        self.pager.setTotal(0)
+        self.__renderSummary()
+        self.__renderRecent()
+        self.__renderChampions()
 
     def __renderGames(self):
         self.__clear(self.gamesBox)
@@ -1001,7 +1148,8 @@ class CareerInterface(SeraphineInterface):
             f"QPushButton:disabled {{ color: {color('textMuted')};"
             f"  border-color: {color('line')}; }}")
 
-        for btn in (self.backToMeButton, self.refreshButton, self.searchButton):
+        for btn in (self.backToMeButton, self.refreshButton,
+                    self.searchButton, self.followButton):
             btn.setStyleSheet(style)
 
         chip = getattr(self, 'champChip', None)
@@ -1031,7 +1179,7 @@ class CareerInterface(SeraphineInterface):
         if not self.champions:
             return
 
-        dialog = ChampionPoolDialog(self.champions, len(self.allGames), self.window())
+        dialog = ChampionPoolDialog(self.champions, len(self.currentGames), self.window())
         dialog.picked.connect(self.__filterByChampion)
         dialog.exec_()
 
@@ -1067,6 +1215,51 @@ class CareerInterface(SeraphineInterface):
 
     def __openCareer(self, puuid):
         signalBus.toCareerInterface.emit(puuid)
+
+    # ------------------------------------------------------------------ 关注
+    def __refreshFollowButton(self):
+        """只有「别人的生涯」才给关注按钮：总览点进来的一律是自己"""
+        visible = bool(self.puuid) and not self.isLoginSummoner()
+        self.followButton.setVisible(visible)
+
+        if not visible:
+            return
+
+        followed = favorites.has(self.puuid)
+        self.followButton.setText('已关注' if followed else '关注')
+        self.followButton.setToolTip(
+            '已在我的关注里，点一下取消' if followed
+            else '加入「我的关注」，在战绩查询页一眼看到他的近况')
+
+    def __toggleFollow(self):
+        if not self.puuid:
+            return
+
+        followed = favorites.toggle({
+            'puuid': self.puuid,
+            'name': self.name.text().replace('🔒', '').strip(),
+            'tagLine': (self.tagLineLabel.text().lstrip('#').strip()
+                        if self.showTagLine else ''),
+        })
+        self.__refreshFollowButton()
+        signalBus.favoritesChanged.emit()
+
+        try:
+            if followed:
+                InfoBar.success(
+                    title='已加入关注',
+                    content='在战绩查询页顶部可以看到他的近况',
+                    orient=Qt.Vertical, isClosable=True,
+                    position=InfoBarPosition.BOTTOM_RIGHT,
+                    duration=3000, parent=self.window())
+            else:
+                InfoBar.info(
+                    title='已取消关注', content='',
+                    orient=Qt.Vertical, isClosable=True,
+                    position=InfoBarPosition.BOTTOM_RIGHT,
+                    duration=3000, parent=self.window())
+        except Exception as e:
+            logger.warning(f'关注提示弹出失败: {e}', TAG)
 
     async def __updateRecentTeammates(self):
         try:

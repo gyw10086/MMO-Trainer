@@ -60,7 +60,7 @@ def testCareerLabel():
     page = CareerInterface()
 
     # 20 场：2 胜 18 负，和用户截图里的数字一致
-    page.allGames = [makeGame(i, i < 2) for i in range(20)]
+    page.currentGames = [makeGame(i, i < 2) for i in range(20)]
     page._CareerInterface__renderSummary()
 
     label = labelOf(page.statRecent)
@@ -74,7 +74,7 @@ def testCareerLabel():
           page.statRecent.value.text())
 
     # 场次变化后标签要跟着变
-    page.allGames = [makeGame(i, i < 5) for i in range(8)]
+    page.currentGames = [makeGame(i, i < 5) for i in range(8)]
     page._CareerInterface__renderSummary()
 
     check('生涯页：8 场时标签写「近 8 场」',
@@ -82,7 +82,7 @@ def testCareerLabel():
           labelOf(page.statRecent).text())
 
     # 没数据时不能留一个假的「近 10 场」
-    page.allGames = []
+    page.currentGames = []
     page._CareerInterface__renderSummary()
 
     text = labelOf(page.statRecent).text()
@@ -93,13 +93,13 @@ def testCareerLabel():
 
 def testCareerStripLabel():
     page = CareerInterface()
-    page.allGames = [makeGame(i, i < 2) for i in range(20)]
+    page.currentGames = [makeGame(i, i < 2) for i in range(20)]
     page._CareerInterface__renderRecent()
 
     text = page._CareerInterface__stripLabel.text()
     check('胜负序列标签按实际格数写', text == '最近 20 场', text)
 
-    page.allGames = [makeGame(i, i < 2) for i in range(6)]
+    page.currentGames = [makeGame(i, i < 2) for i in range(6)]
     page._CareerInterface__renderRecent()
     text = page._CareerInterface__stripLabel.text()
     check('场次不足时也写实际数', text == '最近 6 场', text)

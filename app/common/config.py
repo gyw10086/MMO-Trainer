@@ -95,6 +95,9 @@ class Config(QConfig):
 
     careerGamesNumber = RangeConfigItem("Functions", "CareerGamesNumber", 20,
                                         RangeValidator(10, 100))
+    # 「我的关注」名单，内容是 JSON 数组。用字符串存，坏了大不了当空表，
+    # 不会连累整份配置加载失败
+    favoritePlayers = ConfigItem("Functions", "FavoritePlayers", "[]")
     apiConcurrencyNumber = RangeConfigItem("Functions", "ApiConcurrencyNumber", 1,
                                            RangeValidator(1, 100), restart=True)
 
@@ -303,7 +306,7 @@ class Config(QConfig):
 
 YEAR = 2023
 AUTHOR = "gyw10086"
-VERSION = "2.2.49"
+VERSION = "2.2.50"
 BETA = None
 
 # 首启安全说明的版本号：**加一条说明就把这个数 +1**，老用户下次启动会再看到一次

@@ -26,6 +26,9 @@ class SignalBus(QObject):
     # 生涯页算好的汇总数据, 总览页直接复用, 不重复请求 LCU
     infoLoaded = pyqtSignal(dict)
 
+    # 「我的关注」名单变了（关注 / 取消关注 / 删到空）
+    favoritesChanged = pyqtSignal()
+
     # search_interface:
     gameTabClicked = pyqtSignal(QWidget)
 
