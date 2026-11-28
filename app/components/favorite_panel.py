@@ -150,6 +150,7 @@ class _FavoriteCard(QFrame):
         self.setObjectName('favoriteCard')
         self.setFixedSize(self.WIDTH, self.HEIGHT)
         self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip('点击查看他的生涯 · 右键取消关注')
         self.puuid = entry.get('puuid') or ''
         self.__entry = entry
         self.__summary = summary
@@ -200,7 +201,14 @@ class _FavoriteCard(QFrame):
             if not icon:
                 continue
 
-            icons.addWidget(RoundIcon(icon, 18, borderWidth=0))
+            iconWidget = RoundIcon(icon, 18, borderWidth=0)
+
+            if champ.get('name'):
+                rate = champ.get('wins', 0) * 100 // max(1, champ.get('games', 0))
+                iconWidget.setToolTip(
+                    f"{champ['name']} · {champ.get('games', 0)} 场 {rate}%")
+
+            icons.addWidget(iconWidget)
         icons.addStretch(1)
 
         meta = QLabel(metaText, self)
