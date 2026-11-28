@@ -1,0 +1,554 @@
+# -*- coding: utf-8 -*-
+"""好友动态（总览页 [03]）
+
+回答「我关注的人最近在干什么」：连胜 / 连败、最近和谁一起玩、段位、
+KDA、最近几局的英雄与战损。
+
+为什么数据走 SGP 而不是 LCU matchlist
+------------------------------------
+LCU 的 `/lol-match-history/v1/products/lol/{puuid}/matches` 每场只返回
+**本人一个** participant —— 另外九个人根本不在里面（`summonerName` 也是
+null），所以「最近和谁一起玩」拿不到。SGP SUMMARY 的每场带 10 个
+participant（`puuid` / `teamId` / `kills` / `win` 都有），一次请求就能算。
+
+SGP 用不了时（外服 / 没拿到 entitlements token）退回 LCU：段位、连胜、
+英雄、战损照常，「和谁玩」留空 —— 比编一个出来强。
+"""
+import asyncio
+import json
+import time
+
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QVBoxLayout,
+                             QWidget)
+
+from app.common import favorites, theme
+from app.common.design_tokens import color, font, mono
+from app.common.logger import logger
+from app.components.champion_icon_widget import RoundIcon
+from app.lol.connector import connector
+from app.lol.tools import translateTier
+
+TAG = 'FriendActivity'
+
+RECENT_COUNT = 5     # 每人显示最近几局
+SAMPLE_SIZE = 10     # 拉多少场用来算连胜与队友
+MATE_MIN = 2         # 同队至少几场才算「一起玩」
+TTL = 120            # 秒；来回切页不重复拉
+
+_cache = {}
+
+# 队列号 → 短名。只列常见几种，其余走 manager 或直接写「对局」
+QUEUE_NAMES = {
+    400: '匹配', 420: '单双', 430: '匹配', 440: '灵活',
+    450: '大乱斗', 490: '快速匹配', 700: '斗魂', 720: '斗魂',
+    1700: '斗魂', 1900: '无限火力', 2400: '大乱斗',
+}
+
+
+def _value(participant: dict, key: str):
+    """SGP 是扁平结构，LCU 是 `stats` 里套一层，这里统一取"""
+    stats = participant.get('stats')
+
+    if isinstance(stats, dict) and key in stats:
+        return stats.get(key)
+
+    return participant.get(key)
+
+
+def _participantName(participant: dict) -> str:
+    """SGP 用 riotIdGameName，LCU 用 summonerName；老接口两种都可能缺"""
+    for key in ('riotIdGameName', 'gameName', 'summonerName', 'displayName'):
+        value = participant.get(key)
+
+        if value:
+            return value
+
+    return ''
+
+
+def _queueLabel(queueId) -> str:
+    if queueId in QUEUE_NAMES:
+        return QUEUE_NAMES[queueId]
+
+    try:
+        name = connector.manager.getQueueNameById(queueId) or ''
+    except Exception:
+        name = ''
+
+    return name or '对局'
+
+
+def _rankText(rankInfo) -> tuple:
+    """(段位文字, 单双胜率或 None)"""
+    queues = (rankInfo or {}).get('queueMap') or {}
+    solo = queues.get('RANKED_SOLO_5x5') or {}
+    tier = translateTier(solo.get('tier') or '', short=True)
+    division = solo.get('division') or ''
+    points = solo.get('leaguePoints') or 0
+    wins = solo.get('wins') or 0
+    losses = solo.get('losses') or 0
+
+    total = wins + losses
+    rate = wins * 100 // total if total else None
+
+    if tier in ('', '--') or division == 'NA':
+        return '未定级', rate
+
+    if tier in ('大师', '宗师', '王者'):
+        return f'{tier} {points}LP', rate
+
+    return f'{tier} {division} {points}LP', rate
+
+
+def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dict:
+    """把「一个人最近若干场」压成一块要显示的东西
+
+    输入可以是 SGP 原始场次（`{'json': {...}}` 或已解析的 dict），
+    也可以是 LCU matchlist 的 `games`（`participants` 只有本人）。
+    """
+    games = []
+
+    for item in rawGames or []:
+        game = item
+
+        if isinstance(item, dict) and 'json' in item:
+            game = item.get('json') or {}
+
+        if isinstance(game, str):
+            try:
+                game = json.loads(game)
+            except ValueError:
+                continue
+
+        if isinstance(game, dict) and game.get('participants'):
+            games.append(game)
+
+    games.sort(key=lambda item: item.get('gameCreation')
+               or item.get('gameCreationDate') or 0, reverse=True)
+
+    recent = []
+    mates = {}
+    streak = 0
+    streakStarted = False
+    streakDone = False
+    kills = deaths = assists = 0
+    counted = 0
+    profileIconId = 0
+    lastQueue = 0
+
+    for game in games:
+        participants = game.get('participants') or []
+        me = None
+
+        for participant in participants:
+            if participant.get('puuid') == puuid:
+                me = participant
+                break
+
+        if me is None and len(participants) == 1:
+            # LCU matchlist 只给本人，没 puuid 字段可比
+            me = participants[0]
+
+        if me is None:
+            continue
+
+        win = bool(_value(me, 'win'))
+        remake = bool(_value(me, 'gameEndedInEarlySurrender'))
+        championId = me.get('championId') or 0
+
+        if not profileIconId:
+            profileIconId = me.get('profileIcon') or 0
+
+        if not lastQueue:
+            lastQueue = game.get('queueId') or 0
+
+        if not remake:
+            counted += 1
+            kills += _value(me, 'kills') or 0
+            deaths += _value(me, 'deaths') or 0
+            assists += _value(me, 'assists') or 0
+
+        if len(recent) < RECENT_COUNT and championId:
+            recent.append({
+                'gameId': game.get('gameId'),
+                'queueId': game.get('queueId') or 0,
+                'championId': championId,
+                'championName': me.get('championName') or '',
+                'win': win,
+                'remake': remake,
+                'kills': _value(me, 'kills') or 0,
+                'deaths': _value(me, 'deaths') or 0,
+                'assists': _value(me, 'assists') or 0,
+            })
+
+        # 队友：同 teamId、非本人。重开不算
+        if not remake:
+            myTeam = me.get('teamId')
+
+            for participant in participants:
+                if participant is me:
+                    continue
+
+                if participant.get('teamId') != myTeam:
+                    continue
+
+                otherPuuid = participant.get('puuid')
+
+                if not otherPuuid or otherPuuid == puuid:
+                    continue
+
+                mate = mates.setdefault(otherPuuid, {
+                    'puuid': otherPuuid, 'name': _participantName(participant),
+                    'count': 0})
+
+                mate['count'] += 1
+
+                if not mate['name']:
+                    mate['name'] = _participantName(participant)
+
+        if remake or streakDone:
+            continue
+
+        if not streakStarted:
+            streakStarted = True
+            streak = 1 if win else -1
+        elif win and streak > 0:
+            streak += 1
+        elif not win and streak < 0:
+            streak -= 1
+        else:
+            streakDone = True
+
+    mate = None
+    best = MATE_MIN - 1
+
+    for item in mates.values():
+        if item['count'] > best:
+            best = item['count']
+            mate = item
+
+    entry = entry or {}
+    rankText, soloRate = _rankText(rankInfo)
+
+    return {
+        'puuid': puuid,
+        'name': entry.get('name') or '',
+        'tagLine': entry.get('tagLine') or '',
+        'profileIconId': profileIconId,
+        'avatar': '',
+        'rankText': rankText,
+        'soloRate': soloRate,
+        'kda': (kills + assists) / max(1, deaths),
+        'games': counted,
+        'streak': streak,
+        'queueLabel': _queueLabel(lastQueue),
+        'recent': recent,
+        'mate': mate,
+    }
+
+
+async def _fetchOne(entry: dict, force: bool) -> dict:
+    puuid = entry['puuid']
+    cached = _cache.get(puuid)
+
+    if cached and not force and time.time() - cached[0] < TTL:
+        return cached[1]
+
+    rawGames = []
+
+    if getattr(connector, 'inTencent', False) and getattr(connector, 'sgpToken', None):
+        try:
+            data = await connector.getSummonerGamesByPuuidViaSGP(
+                puuid, 0, SAMPLE_SIZE - 1)
+            rawGames = (data or {}).get('games') or []
+        except Exception as e:
+            logger.warning(f'SGP 拉取关注对象失败，退回 LCU: {e}', TAG)
+
+    if not rawGames:
+        try:
+            data = await connector.getSummonerGamesByPuuid(
+                puuid, 0, SAMPLE_SIZE - 1)
+            rawGames = (data or {}).get('games') or []
+        except Exception as e:
+            logger.warning(f'LCU 拉取关注对象失败: {e}', TAG)
+
+    rankInfo = None
+
+    try:
+        rankInfo = await connector.getRankedStatsByPuuidQuiet(puuid)
+    except Exception:
+        pass
+
+    summary = summarizeActivity(rawGames, rankInfo, puuid, entry)
+
+    for game in summary['recent']:
+        try:
+            game['icon'] = await connector.getChampionIcon(game['championId'])
+        except Exception:
+            game['icon'] = ''
+
+    if summary['profileIconId']:
+        try:
+            summary['avatar'] = await connector.getProfileIcon(
+                summary['profileIconId'])
+        except Exception:
+            summary['avatar'] = ''
+
+    _cache[puuid] = (time.time(), summary)
+    return summary
+
+
+async def loadFriendActivities(force: bool = False) -> list:
+    """并发拉所有人，`PREFETCH` 控制同时在跑几个"""
+    entries = favorites.load()
+
+    if not entries:
+        return []
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def one(entry):
+        async with semaphore:
+            return await _fetchOne(entry, force)
+
+    results = await asyncio.gather(
+        *(one(entry) for entry in entries), return_exceptions=True)
+
+    rows = []
+
+    for entry, result in zip(entries, results):
+        if isinstance(result, Exception):
+            logger.warning(
+                f"好友动态拉取失败 {entry.get('name')}: {result}", TAG)
+            continue
+
+        rows.append(result)
+
+    return rows
+
+
+def _streakBadge(summary: dict) -> tuple:
+    """(文字, 语气)；不带连胜/连败时返回空"""
+    streak = summary.get('streak') or 0
+
+    if streak >= 2:
+        return f'{streak} 连胜', 'win'
+
+    if streak <= -2:
+        return f'{-streak} 连败', 'red'
+
+    return '', 'textMuted'
+
+
+class _MiniGame(QFrame):
+    """最近一局的小格：英雄头像 + 战损，边框按胜负着色"""
+
+    WIDTH = 36
+    HEIGHT = 40
+
+    clicked = pyqtSignal()
+
+    def __init__(self, game: dict, parent=None):
+        super().__init__(parent)
+        self.game = game or {}
+        self.setObjectName('miniGame')
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setCursor(Qt.PointingHandCursor)
+
+        win = bool(self.game.get('win'))
+        self.setToolTip(
+            f"{self.game.get('championName') or '未知英雄'} · "
+            f"{self.game.get('kills', 0)}/{self.game.get('deaths', 0)}"
+            f"/{self.game.get('assists', 0)} · {'胜' if win else '负'}")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(1)
+
+        icon = self.game.get('icon') or ''
+        self.__icon = RoundIcon(icon, 22, borderWidth=0) if icon else QLabel()
+        layout.addWidget(self.__icon, 0, Qt.AlignHCenter)
+
+        kda = QLabel(
+            f"{self.game.get('kills', 0)}/{self.game.get('deaths', 0)}"
+            f"/{self.game.get('assists', 0)}", self)
+        kda.setAlignment(Qt.AlignCenter)
+        layout.addWidget(kda)
+
+        self.__kda = kda
+        self.__applyStyle()
+        theme.register(self)
+
+    def applyTheme(self):
+        self.__applyStyle()
+
+    def __applyStyle(self, *_):
+        win = bool(self.game.get('win'))
+        remake = bool(self.game.get('remake'))
+        accent = color('textMuted') if remake else (
+            color('win') if win else color('red'))
+
+        self.setStyleSheet(
+            f"QFrame#miniGame {{ background: {color('bg1')};"
+            f"  border: 1px solid {accent}; }}")
+        self.__kda.setStyleSheet(f"color: {accent}; " + mono(8, bold=True))
+
+    def mouseReleaseEvent(self, event):
+        # 必须 accept 且不往上传：QWidget 默认会把未处理的鼠标事件冒泡给
+        # 父控件，那样点一局小格会同时触发「看详情」和「进生涯」两个动作
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+
+
+class FriendActivityRow(QFrame):
+    """一个人一块：头像 / 名字+段位+动态标签 / 最近几局 / KDA"""
+
+    HEIGHT = 58
+
+    careerRequested = pyqtSignal(str)
+    gameRequested = pyqtSignal(dict, str)
+
+    def __init__(self, summary: dict, parent=None):
+        super().__init__(parent)
+        self.summary = summary or {}
+        self.setObjectName('friendActivity')
+        self.setFixedHeight(self.HEIGHT)
+        # 整行可点（进他的生涯）。子控件 `_MiniGame` 自己 accept 事件，
+        # 点小格不会冒泡到这里 —— 所以「点人」和「点某一局」不会打架。
+        # 注意别给 QLabel / RoundIcon 的实例赋 mouseReleaseEvent：PyQt 里
+        # Qt 调的是 C++ 虚函数，不会查实例字典，赋值了也不触发。
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip('点击查看他的生涯 · 点右侧小格看那一局的详情')
+        self.__labels = []
+
+        puuid = self.summary.get('puuid') or ''
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 4, 10, 4)
+        layout.setSpacing(8)
+
+        avatar = self.summary.get('avatar') or ''
+        self.__avatar = RoundIcon(avatar, 28, borderWidth=0) if avatar else QLabel()
+
+        layout.addWidget(self.__avatar, 0, Qt.AlignVCenter)
+
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(2)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+
+        self.__name = QLabel(self.summary.get('name') or '--', self)
+        self.__name.setMaximumWidth(140)
+        self.__name.setToolTip(
+            f"{self.summary.get('name') or '--'} · 点击查看他的生涯")
+
+        tagText = (f"#{self.summary['tagLine']}"
+                   if self.summary.get('tagLine') else '')
+        self.__tag = QLabel(tagText, self)
+        self.__rank = QLabel(self.summary.get('rankText') or '未定级', self)
+        self.__streak = QLabel('', self)
+        self.__mate = QLabel('', self)
+
+        streakText, streakTone = _streakBadge(self.summary)
+
+        if streakText:
+            self.__streak.setText(streakText)
+
+        mate = self.summary.get('mate') or {}
+
+        if mate.get('name'):
+            # 文案压到「和 某某 4 场」：第一行还要塞名字、编号、段位、
+            # 连胜徽标，多两个字就会把段位挤成省略号
+            self.__mate.setText(f"和 {mate['name']} {mate['count']} 场")
+            self.__mate.setMaximumWidth(130)
+            self.__mate.setToolTip(
+                f"最近 {self.summary.get('games') or 0} 场里和 "
+                f"{mate['name']} 同队 {mate['count']} 场")
+
+        top.addWidget(self.__name)
+        top.addWidget(self.__tag)
+
+        if streakText:
+            top.addWidget(self.__streak)
+
+        top.addWidget(self.__rank)
+
+        if self.__mate.text():
+            top.addWidget(self.__mate)
+
+        top.addStretch(1)
+
+        recent = self.summary.get('recent') or []
+        rate = self.summary.get('soloRate')
+        rateText = f'单双 {rate}%' if rate is not None else '单双未定级'
+        kda = self.summary.get('kda') or 0
+
+        if self.summary.get('games'):
+            metaText = f"近 {self.summary['games']} 场 · KDA {kda:.1f} · {rateText}"
+        else:
+            metaText = '最近没有对局'
+
+        self.__meta = QLabel(metaText, self)
+
+        left.addLayout(top)
+        left.addWidget(self.__meta)
+        layout.addLayout(left, 1)
+
+        games = QHBoxLayout()
+        games.setContentsMargins(0, 0, 0, 0)
+        games.setSpacing(3)
+
+        for game in recent:
+            cell = _MiniGame(game, self)
+            cell.clicked.connect(
+                lambda g=game: self.gameRequested.emit(g, puuid))
+            games.addWidget(cell, 0, Qt.AlignVCenter)
+
+        if not recent:
+            empty = QLabel('—', self)
+            games.addWidget(empty)
+
+        layout.addLayout(games)
+
+        self.__labels = [
+            (self.__name, 'text', 12, True),
+            (self.__tag, 'textMuted', 9, False),
+            (self.__rank, 'textSub', 10, True),
+            (self.__meta, 'textMuted', 10, False),
+            (self.__mate, 'brand', 10, False),
+        ]
+        self.__streakLabel = (self.__streak, streakTone)
+
+        self.__applyStyle()
+        theme.register(self)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.summary.get('puuid'):
+            self.careerRequested.emit(self.summary['puuid'])
+
+        super().mouseReleaseEvent(event)
+
+    def applyTheme(self):
+        self.__applyStyle()
+
+    def __applyStyle(self, *_):
+        self.setStyleSheet(
+            f"QFrame#friendActivity {{ background: transparent;"
+            f"  border-bottom: 1px solid {color('line')}; }}")
+
+        for label, tone, size, bold in self.__labels:
+            label.setStyleSheet(
+                f"color: {color(tone)}; " + font(size, bold=bold))
+
+        label, tone = self.__streakLabel
+
+        if label.text():
+            label.setStyleSheet(f"color: {color(tone)}; " + mono(9, bold=True))

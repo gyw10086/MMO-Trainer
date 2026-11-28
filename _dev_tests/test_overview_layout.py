@@ -80,7 +80,7 @@ for width, height, low, high in ((980, 700, 4, 7), (1080, 800, 4, 7), (1427, 900
           panel.height() == 34 + rows * 44 + 2, panel.height())
 
     today = view._OverviewInterface__todayPanel
-    check(f'{width}x{height} 今日对战不低于 150', today.height() >= 150, today.height())
+    check(f'{width}x{height} 好友动态不低于 150', today.height() >= 150, today.height())
     view.close()
 
 print('\n改动行')
@@ -188,13 +188,15 @@ recent = view._OverviewInterface__recentText(4, 5)
 check('胜负文案是 4胜 5负', '4' in recent and '胜' in recent and '负' in recent,
       recent)
 
-print('\n03 今日对战角标')
-check('胜场角标以「胜」结尾',
-      view._OverviewInterface__todayWin.text().endswith('胜'),
-      view._OverviewInterface__todayWin.text())
-check('负场角标以「负」结尾',
-      view._OverviewInterface__todayLose.text().endswith('负'),
-      view._OverviewInterface__todayLose.text())
+print('\n03 好友动态角标')
+check('人数角标以「人」结尾或为空（没有关注时不显示）',
+      (not view._OverviewInterface__activityCount.text())
+      or view._OverviewInterface__activityCount.text().endswith('人'),
+      view._OverviewInterface__activityCount.text())
+check('没人时不显示人数角标',
+      view._OverviewInterface__activityCount.isVisible()
+      == bool(view._OverviewInterface__activity),
+      view._OverviewInterface__activityCount.isVisible())
 
 print('\n段位徽章代号')
 from app.components.rank_card import rankCode  # noqa: E402

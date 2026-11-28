@@ -484,6 +484,9 @@ class MainWindow(FluentWindow):
         # From overview_interface
         self.overviewInterface.refreshRequested.connect(self.__refreshOverview)
         self.overviewInterface.detailRequested.connect(self.__openOverviewDetail)
+        # 好友动态里点某一局：信号自带「这局属于谁」，直连 openMatchDetail
+        self.overviewInterface.activityDetailRequested.connect(
+            self.openMatchDetail)
         self.overviewInterface.openSearch.connect(
             lambda: self.switchTo(self.searchInterface))
         self.overviewInterface.openGameInfo.connect(

@@ -16,6 +16,7 @@
 （段位 / 近 N 场 / 英雄统计），通过 `infoLoaded` 信号送过来。
 两处各自请求会让 LCU 同一份数据拉两遍，还会出现两边数字不一致。
 """
+import asyncio
 import datetime
 import webbrowser
 
@@ -27,8 +28,11 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
 from app.common.config import cfg
 from app.common.design_tokens import color, font, mono
 from app.common import theme
+from app.common.logger import logger
 from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
+from app.components.friend_activity import (FriendActivityRow,
+                                            loadFriendActivities)
 from app.components.game_row import GameRow
 from app.components.pager import Pager
 from app.components.patch_news import MicroBadge, PatchNewsRow
@@ -202,6 +206,9 @@ class OverviewInterface(SeraphineInterface):
 
     refreshRequested = pyqtSignal()
     detailRequested = pyqtSignal(dict)
+    # 好友动态里点某一局：要连「这局属于谁」一起送出去，否则成员都不是我
+    # 的对局会在详情里解析失败
+    activityDetailRequested = pyqtSignal(dict, list, str)
     openCareer = pyqtSignal(str)
     openSearch = pyqtSignal()
     openGameInfo = pyqtSignal()
@@ -214,7 +221,9 @@ class OverviewInterface(SeraphineInterface):
         self.__info = None
         self.__games = []
         self.__champions = []
-        self.__today = []
+        # 好友动态：关注对象的近况（段位 / 连胜 / 队友 / 最近几局）
+        self.__activity = []
+        self.__activityToken = 0
         self.__records = []
         self.__mode = 0
         self.__clientOnline = False
@@ -521,25 +530,36 @@ class OverviewInterface(SeraphineInterface):
         return panel
 
     def __buildTodayPanel(self) -> Panel:
-        panel = Panel('03', '今日对战')
+        """[03] 好友动态
+
+        成员名和版面位置沿用原来的「今日对战」那一格，内容换成关注对象：
+        段位 / 连胜连败 / 最近和谁玩 / 最近几局的英雄与战损。
+        """
+        panel = Panel('03', '好友动态')
         panel.setMinimumHeight(150)
 
-        # 设计稿 [03] 右上角是「2 胜 / 1 负」两个角标，比「11-26 · 1 局」有用
-        self.__todayWin = MicroBadge('0 胜', 'win')
-        self.__todayLose = MicroBadge('0 负', 'red')
-        for badge in (self.__todayWin, self.__todayLose):
-            badge.setCursor(Qt.ArrowCursor)
-            badge.setVisible(False)
-            panel.addAction(badge)
+        # 右上角：人数角标，点一下强制刷新（比再加一个按钮省地方）
+        self.__activityCount = MicroBadge('0 人', 'textMuted')
+        self.__activityCount.setToolTip('点击刷新好友动态')
+        self.__activityCount.clicked.connect(
+            lambda: self.__reloadActivity(force=True))
+        self.__activityCount.setVisible(False)
+        panel.addAction(self.__activityCount)
 
         self.__todayBox = QVBoxLayout()
         self.__todayBox.setContentsMargins(0, 0, 0, 0)
         self.__todayBox.setSpacing(0)
         panel.body.addLayout(self.__todayBox, 1)
 
-        self.__todayPager = Pager(4, '场')
-        self.__todayPager.pageChanged.connect(lambda _: self.__renderToday())
-        panel.body.addWidget(self.__todayPager)
+        self.__activityRows = []
+        self.__activityPager = Pager(4, '人')
+        self.__activityPager.pageChanged.connect(
+            lambda _: self.__renderActivity())
+        panel.body.addWidget(self.__activityPager)
+
+        # 高度是布局算出来的，比窗口 resizeEvent 晚一帧；直接听面板自己的
+        # Resize，每页人数才不会按旧高度算
+        panel.installEventFilter(self)
         return panel
 
     def __buildQuickRow(self) -> QHBoxLayout:
@@ -627,6 +647,9 @@ class OverviewInterface(SeraphineInterface):
     def __connectSignalToSlot(self):
         signalBus.infoLoaded.connect(self.updateInfo)
         signalBus.gameStatusChanged.connect(self.__onGameStatus)
+        # 关注名单变了立刻重画，不用等下一次生涯刷新
+        signalBus.favoritesChanged.connect(
+            lambda: self.__reloadActivity(force=True))
 
     def __onGameStatus(self, status: str):
         self.__gameStatus = status or 'None'
@@ -762,14 +785,38 @@ class OverviewInterface(SeraphineInterface):
         self.__careerMeta.setText('刚刚更新' if minutes < 1 else f'{minutes} 分钟前更新')
 
     def __updateToday(self):
-        today = datetime.date.today()
-        self.__today = [g for g in self.__games if sameDay(g, today)]
-        wins = sum(1 for game in self.__today if game.get('win'))
-        self.__todayWin.setText(f'{wins} 胜')
-        self.__todayLose.setText(f'{len(self.__today) - wins} 负')
-        for badge in (self.__todayWin, self.__todayLose):
-            badge.setVisible(bool(self.__today))
-        self.__todayPager.setTotal(len(self.__today))
+        """好友动态：进总览 / 生涯数据刷新时重拉一次关注对象的近况
+
+        方法名沿用原来的「今日对战」入口（`updateInfo` 按原顺序调用它），
+        实际数据来自 SGP + LCU，见 `app/components/friend_activity.py`。
+        模块级 TTL 会让频繁刷新只读缓存。
+        """
+        self.__reloadActivity()
+
+    def __reloadActivity(self, force: bool = False):
+        """趟号 token：连点刷新只认最后一趟的结果"""
+        self.__activityToken += 1
+        token = self.__activityToken
+
+        try:
+            asyncio.create_task(self.__loadActivity(token, force))
+        except RuntimeError:
+            # 没有事件循环（测试 / 退出途中）：按已有数据画一遍就收工
+            self.__renderActivity()
+
+    async def __loadActivity(self, token: int, force: bool):
+        try:
+            rows = await loadFriendActivities(force)
+        except Exception as e:
+            logger.warning(f'好友动态加载失败: {e}', 'Overview')
+            return
+
+        if token != self.__activityToken:
+            return
+
+        self.__activity = rows
+        # setTotal 自己会 emit pageChanged(0)，直接重画一次，不用再手动调
+        self.__activityPager.setTotal(len(rows))
 
     def __onModeChanged(self, index: int):
         self.__mode = index
@@ -805,26 +852,49 @@ class OverviewInterface(SeraphineInterface):
         label.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
         return label
 
-    def __renderToday(self):
+    def __renderActivity(self):
         self.__clear(self.__todayBox)
+        self.__activityRows = []
+        # 旧「今日对战」的行列表留空：其它地方（含离线测试）还会遍历它
+        self.__todayRows = []
 
-        if not self.__today:
-            self.__todayBox.addWidget(
-                self.__emptyRow('今天还没有对局。打一把，这里会自动出现。', 60))
+        if not self.__activity:
+            self.__activityCount.setVisible(False)
+            self.__todayBox.addWidget(self.__emptyRow(
+                '还没有关注的人 · 在任意生涯页点「关注」，这里就能看到他的近况',
+                60))
             return
 
-        page = self.__todayPager.currentPage()
-        size = self.__todayPager.perPage()
-        self.__todayRows = []
-        for game in self.__today[page * size:(page + 1) * size]:
-            row = GameRow(game, 'today')
-            row.clicked.connect(self.detailRequested)
-            row.setCompact(self.__compact)
-            self.__todayBox.addWidget(row)
-            self.__todayRows.append(row)
+        self.__activityCount.setText(f'{len(self.__activity)} 人')
+        self.__activityCount.setVisible(True)
 
-        # 不加这根弹簧, QVBoxLayout 会把剩余高度平均摊到每行之间, 行距忽大忽小
+        page = self.__activityPager.currentPage()
+        size = self.__activityPager.perPage()
+
+        for item in self.__activity[page * size:(page + 1) * size]:
+            row = FriendActivityRow(item)
+            row.careerRequested.connect(self.openCareer)
+            row.gameRequested.connect(self.__onActivityGame)
+            self.__todayBox.addWidget(row)
+            self.__activityRows.append(row)
+
+        # 不加这根弹簧, QVBoxLayout 会把剩余高度平均摊到每行之间
         self.__todayBox.addStretch(1)
+
+    def __onActivityGame(self, game: dict, puuid: str):
+        """点某一局 → 详情浮层
+
+        context 传这个人的最近几局，浮层里才有「上一场 / 下一场」；
+        puuid 必须是他本人，否则「这局里没有我」会解析失败。
+        """
+        context = []
+
+        for item in self.__activity:
+            if item.get('puuid') == puuid:
+                context = [dict(recent) for recent in (item.get('recent') or [])]
+                break
+
+        self.activityDetailRequested.emit(dict(game or {}), context, puuid)
 
     def __renderRecords(self):
         self.__clear(self.__recordsBox)
@@ -1113,6 +1183,7 @@ class OverviewInterface(SeraphineInterface):
         # 最后两行和分页条会被裁掉
         QTimer.singleShot(0, self.__fitRecordRows)
         QTimer.singleShot(0, self.__fitChampRows)
+        QTimer.singleShot(0, self.__fitActivityRows)
 
         # ── 宽度 ──
         # viewport 宽度是逻辑像素。窗口最小 1280、导航展开时视口约 1089，
@@ -1121,11 +1192,11 @@ class OverviewInterface(SeraphineInterface):
         narrow = w < 1104
         veryNarrow = w < 1000
 
-        for row in self.__todayRows + self.__recordRows:
+        for row in self.__recordRows:
             row.setCompact(narrow)
 
         self.__recordsPager.setCompact(veryNarrow)
-        self.__todayPager.setCompact(veryNarrow)
+        self.__activityPager.setCompact(veryNarrow)
         self.__champPager.setCompact(veryNarrow)
         # 窄窗口先收起「对局结束自动刷新」；圆点要跟着一起走，
         # 只藏文字会剩一颗孤零零的绿点
@@ -1156,9 +1227,12 @@ class OverviewInterface(SeraphineInterface):
                 f"{losses}<span style='{unit}'>负</span>")
 
     def eventFilter(self, obj, event):
-        if (obj is getattr(self, '_OverviewInterface__recordsPanel', None)
-                and event.type() == QEvent.Resize):
-            self.__fitRecordRows()
+        if event.type() == QEvent.Resize:
+            if obj is getattr(self, '_OverviewInterface__recordsPanel', None):
+                self.__fitRecordRows()
+            elif obj is getattr(self, '_OverviewInterface__todayPanel', None):
+                self.__fitActivityRows()
+
         return super().eventFilter(obj, event)
 
     def __fitRecordRows(self):
@@ -1196,6 +1270,25 @@ class OverviewInterface(SeraphineInterface):
         if rows != pager.perPage():
             pager.setPerPage(rows)
             self.__renderChampions()
+
+    def __fitActivityRows(self):
+        """按 [03] 好友动态面板的实际高度决定一屏放几个人
+
+        高度是「视口高减掉生涯 / 改动 / 快捷行」剩下的，窗口一矮就只剩两百
+        出头 —— 固定 4 人时第 4 行会被裁掉（4×58 + 标题 30 + 分页条 24 = 286，
+        而 1280×720 上面板只有 238）。按实际高度反推，至少留 2 人。
+        """
+        panel = getattr(self, '_OverviewInterface__todayPanel', None)
+        pager = getattr(self, '_OverviewInterface__activityPager', None)
+        if panel is None or pager is None:
+            return
+
+        body = panel.height() - 30 - 1
+        available = body - pager.height()
+        rows = self.__clamp(available // FriendActivityRow.HEIGHT, 2, 6)
+        if rows != pager.perPage():
+            pager.setPerPage(rows)
+            self.__renderActivity()
 
     # ---------------------------------------------------------------- 其它
     def setLoadingPageEnabled(self, enable: bool):
