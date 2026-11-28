@@ -262,8 +262,10 @@ class Config(QConfig):
     enableAutoStart = ConfigItem(
         "General", "EnableAutoStart", False, BoolValidator())
 
+    # 默认窗口 1280x826：和 setMinimumSize 的最小宽对齐。原来是 1134x826，
+    # 那边抬到 1280 之后如果这里还留 1134，窗口一启动就会被最小尺寸硬撑到 1280
     windowSize = ConfigItem("Personalization", "WindowSize", QSize(
-        1134, 826), None, QSizeSerializer())
+        1280, 826), None, QSizeSerializer())
 
     enableAutoHonor = ConfigItem(
         "Functions", "EnableAutoHonor", False, BoolValidator())
@@ -306,7 +308,7 @@ class Config(QConfig):
 
 YEAR = 2023
 AUTHOR = "gyw10086"
-VERSION = "2.2.50"
+VERSION = "2.2.51"
 BETA = None
 
 # 首启安全说明的版本号：**加一条说明就把这个数 +1**，老用户下次启动会再看到一次

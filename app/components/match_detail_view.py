@@ -449,7 +449,11 @@ class SummonerRow(QFrame):
         self.__level = level
         self.__cs.setVisible(level < 1)
         self.__gold.setVisible(level < 2)
-        self.__nameCol.setFixedWidth(150 if level < 2 else 126)
+        # 最窄档名字列 126 -> 120：这一档要的那 6px 从名字列挤，别去抬窗口最小宽度。
+        # 实测常见名字在 120 里仍完整（ShowMaker 108 / 峡谷之巅王者 72 / 我会一直送 60），
+        # 132 以上的长名字在 126 时本来也是截的，所以这一档的观感没有变化。
+        # 126 时整行最小 626，而导航展开的最小窗口下详情视口只有 625 —— 差的就是这 5px
+        self.__nameCol.setFixedWidth(150 if level < 2 else 120)
         self.__barWidthValue = self.__barWidth()
         self.__damageCell.setFixedWidth(self.__barWidthValue)
         self.__fill.setFixedWidth(int(self.__barWidthValue * self.__ratio))

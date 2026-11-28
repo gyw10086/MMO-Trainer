@@ -7,7 +7,9 @@
    剩七八场，近况 / 胜率 / 常用英雄却还按 20 场说，数字对不上。
 2. **胜负色块跟着队列走** —— 它和列表是同一批数据，不能一个换一个不换。
 3. **关注列表** —— 名单存 JSON 字符串，坏了大不了空表；卡片只读最近 20 场
-   + 一次段位，单人失败不影响其他人。
+   + 一次段位，单人失败不影响其他人。形态是战绩查询页右侧的竖排侧栏
+   （像客户端好友栏），body 的宽高交给 QScrollArea 分配 —— 上一版
+   `setWidgetResizable(False)` + 没人定尺寸，body 停在 0×0，8 张卡全被裁掉。
 
 运行: python _dev_tests/test_career_modes.py
 """
@@ -318,6 +320,11 @@ def testAramQueues():
 
 
 # ---------------------------------------------------------------- 关注面板
+def makeEntries(count):
+    return [{'puuid': f'P{i}', 'name': f'示例召唤师{i}', 'tagLine': f'00{i}'}
+            for i in range(count)]
+
+
 def testFavoritePanel():
     entry = {'puuid': 'P1', 'name': '示例召唤师', 'tagLine': '0001'}
 
@@ -356,6 +363,7 @@ def testFavoritePanel():
         empty = keep(fpMod.FavoritePanel())
         check('没人时显示引导语', not empty.hint.isHidden())
         check('没人时不放卡片', len(empty._FavoritePanel__cards) == 0)
+        check('没人时藏起列表体', empty.scroll.isHidden())
 
     # 点卡片 -> 冒泡出 openCareer
     got = []
@@ -373,6 +381,94 @@ def testFavoritePanel():
             panel._FavoritePanel__cards[0].opened.emit('P1')
 
     check('点卡片能拿到 puuid', got == ['P1'], got)
+
+
+def testFavoritePanelLayout():
+    """竖排侧栏的排版：上一版「标题在、下面一片空白」的回归点
+
+    根因是 `QScrollArea.setWidgetResizable(False)` 时没人给 body 定尺寸，body 停在
+    0×0，父级 0 宽高把 8 张卡全裁掉。现在 body 的宽高都由 QScrollArea 分配，
+    所以这里必须盯住「body 有宽度」和「卡片是竖着排的」。
+    """
+    with patch.object(fpMod.favorites, 'load', lambda: makeEntries(8)):
+        panel = keep(fpMod.FavoritePanel())
+        panel.resize(fpMod.FavoritePanel.WIDTH, 400)
+        panel.show()
+        app.processEvents()
+
+        cards = panel._FavoritePanel__cards
+        scroll = panel.scroll
+
+        check('侧栏宽度在 200~300 之间',
+              200 <= panel.width() <= 300, panel.width())
+        check('侧栏宽度是固定的（min == max）',
+              panel.minimumWidth() == panel.maximumWidth() == panel.width(),
+              (panel.minimumWidth(), panel.maximumWidth()))
+        check('列表体有宽度（上一版是 0×0）',
+              panel.body.size().width() > 0, panel.body.size())
+        check('8 个人 8 张卡', len(cards) == 8, len(cards))
+        check('不出横向滚动条', scroll.horizontalScrollBar().maximum() == 0,
+              scroll.horizontalScrollBar().maximum())
+        check('超过一屏能竖向滚动', scroll.verticalScrollBar().maximum() > 0,
+              scroll.verticalScrollBar().maximum())
+        check('卡片竖排：x 相同、y 递增',
+              cards[0].geometry().x() == cards[1].geometry().x()
+              and cards[0].geometry().y() < cards[1].geometry().y(),
+              (cards[0].geometry(), cards[1].geometry()))
+        check('卡片高度固定 62', cards[0].height() == 62, cards[0].height())
+        check('卡片宽度跟着栏宽走',
+              cards[0].width() == scroll.viewport().width(),
+              (cards[0].width(), scroll.viewport().width()))
+        check('有人时不显示空态提示', panel.hint.isHidden())
+
+    with patch.object(fpMod.favorites, 'load', lambda: makeEntries(1)):
+        single = keep(fpMod.FavoritePanel())
+        single.resize(fpMod.FavoritePanel.WIDTH, 400)
+        single.show()
+        app.processEvents()
+
+        check('只有一个人时不出竖向滚动条',
+              single.scroll.verticalScrollBar().maximum() == 0,
+              single.scroll.verticalScrollBar().maximum())
+
+
+def testFavoriteSidebarPosition():
+    """侧栏钉在战绩查询页右侧，和对局视图同高（像客户端的好友栏）"""
+    from app.view.search_interface import SearchInterface
+
+    with patch.object(fpMod.favorites, 'load', lambda: makeEntries(8)):
+        page = keep(SearchInterface())
+        page.resize(1000, 600)
+        page.show()
+        app.processEvents()
+
+        panel = page.favoritePanel
+
+        check('侧栏在对局视图右边',
+              panel.geometry().x() > page.gamesView.geometry().x(),
+              (panel.geometry().x(), page.gamesView.geometry().x()))
+        check('侧栏与对局视图顶部对齐',
+              abs(panel.geometry().y() - page.gamesView.geometry().y()) <= 1,
+              (panel.geometry().y(), page.gamesView.geometry().y()))
+        check('侧栏与对局视图同高',
+              abs(panel.height() - page.gamesView.height()) <= 1,
+              (panel.height(), page.gamesView.height()))
+
+        before = panel.width()
+        gamesBefore = page.gamesView.width()
+        page.resize(1600, 600)
+        app.processEvents()
+
+        check('窗口 1000 -> 1600 侧栏宽度不变',
+              panel.width() == before, (before, panel.width()))
+        check('多出来的宽度给对局视图',
+              page.gamesView.width() > gamesBefore,
+              (gamesBefore, page.gamesView.width()))
+        check('仍然不见横向滚动条',
+              panel.scroll.horizontalScrollBar().maximum() == 0,
+              panel.scroll.horizontalScrollBar().maximum())
+
+        page.close()
 
 
 def testConnectorConvert():
@@ -440,6 +536,8 @@ if __name__ == '__main__':
     testModeSwitch()
     testAramQueues()
     testFavoritePanel()
+    testFavoritePanelLayout()
+    testFavoriteSidebarPosition()
     testConnectorConvert()
     testFallbackPath()
 

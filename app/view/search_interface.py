@@ -605,7 +605,7 @@ class SearchInterface(SeraphineInterface):
 
         self.gamesView.emptyPage.picked.connect(self.__onHistoryPicked)
 
-        # 我的关注：常看的人放在搜索框下面，点一下直接进他的生涯
+        # 我的关注：右侧常驻一列，点一下直接进他的生涯（形态见 favorite_panel）
         self.favoritePanel = FavoritePanel(self)
         self.favoritePanel.openCareer.connect(
             lambda puuid: signalBus.toCareerInterface.emit(puuid))
@@ -682,8 +682,15 @@ class SearchInterface(SeraphineInterface):
         self.vBoxLayout.setSpacing(12)
         self.vBoxLayout.addWidget(self.__buildPageHead())
         self.vBoxLayout.addWidget(self.__buildSearchBar())
-        self.vBoxLayout.addWidget(self.favoritePanel)
-        self.vBoxLayout.addWidget(self.gamesView, 1)
+
+        # 下半区：对局视图占满左侧，关注侧栏钉在右侧（和客户端好友栏一个形态）。
+        # 侧栏不 stretch、也不给固定高度，跟着这一行被拉到和对局视图同高
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 0, 0)
+        bottom.setSpacing(12)
+        bottom.addWidget(self.gamesView, 1)
+        bottom.addWidget(self.favoritePanel)
+        self.vBoxLayout.addLayout(bottom, 1)
 
     def showEvent(self, event):
         """每次进这一页都补一次关注列表：别人可能在生涯页刚加过人"""

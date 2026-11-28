@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""我的关注（战绩查询页顶部那一条）
+"""我的关注（战绩查询页右侧那一列）
 
 只做「一眼看近况」：最近在玩什么英雄、战损、单双胜率、几连胜。点卡片进
 他的生涯页看具体对局 —— 这里再摊开 20 场会和下面的战绩查询撞在一起。
+
+形态是**竖排侧栏**（像客户端的好友列表），不是搜索框下面横铺的一条：关注位
+最多 20 个，横排第三个人就已经出屏了，横着永远看不全。
 
 数据每条 20 场（LCU 本地缓存，一次请求）+ 一次段位。某个人拉失败只让那张
 卡片显示 `--`，不影响其他人；结果在内存里缓存 `TTL` 秒，来回切页不会重复拉。
@@ -11,9 +14,9 @@ import asyncio
 import time
 from collections import OrderedDict
 
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QPushButton,
-                             QScrollArea, QVBoxLayout, QWidget)
+                             QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from app.common import favorites, theme
 from app.common.design_tokens import color, font, mono
@@ -136,19 +139,77 @@ def _streakText(summary) -> tuple:
     return '', 'textMuted'
 
 
+class _ElideLabel(QLabel):
+    """宽度不够时把尾部省略成 `…` 的单行标签
+
+    QLabel 自己只会硬裁 —— 中文被切一半比省略号难看得多。而且它的
+    `minimumSizeHint()` 直接等于 `sizeHint()`：名字一长就把卡片顶宽，固定宽度的
+    侧栏里立刻冒出横向滚动条。这里改两条：
+
+    - `minimumSizeHint()` 的宽给 0 —— 文字再长也只影响显示，不占最小宽度
+    - `sizeHint()` 按**完整文字**算并夹到 `maxWidth`，不按当前显示的那份算 ——
+      否则「省略 -> 变窄 -> 更短 -> 重排」会来回抖
+    """
+
+    def __init__(self, text: str = '', parent=None, maxWidth: int = 0):
+        super().__init__(text, parent)
+        self.__full = text or ''
+        self.__maxWidth = maxWidth or 0
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.__sync()
+
+    def fullText(self) -> str:
+        return self.__full
+
+    def setFullText(self, text: str):
+        """换文字：原文留着，实际显示的那份交给 __sync 按当前宽度重算"""
+        self.__full = text or ''
+        self.updateGeometry()
+        self.__sync()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def sizeHint(self) -> QSize:
+        # horizontalAdvance：QFontMetrics.width() 从 Qt 5.15 起已废弃
+        width = self.fontMetrics().horizontalAdvance(self.__full)
+
+        if self.__maxWidth:
+            width = min(width, self.__maxWidth)
+
+        return QSize(width, super().sizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.__sync()
+
+    def __sync(self):
+        metrics = self.fontMetrics()
+        text = metrics.elidedText(self.__full, Qt.ElideRight,
+                                  max(0, self.width()))
+
+        if text != super().text():
+            super().setText(text)
+
+
 class _FavoriteCard(QFrame):
-    """一张卡：名字 + 连胜徽标 / 三个英雄 + KDA · 单双胜率"""
+    """一张卡：名字 + 连胜徽标 / 三个英雄 + KDA · 单双胜率
+
+    高度固定 62，宽度跟着侧栏走 —— 侧栏是定宽的，卡片再定宽只会多出横向滚动条。
+    """
 
     opened = pyqtSignal(str)
     removed = pyqtSignal(str)
 
-    WIDTH = 248
     HEIGHT = 62
 
     def __init__(self, entry: dict, summary: dict = None, parent=None):
         super().__init__(parent)
         self.setObjectName('favoriteCard')
-        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setFixedHeight(self.HEIGHT)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip('点击查看他的生涯 · 右键取消关注')
         self.puuid = entry.get('puuid') or ''
@@ -157,20 +218,23 @@ class _FavoriteCard(QFrame):
         self.__labels = []
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setContentsMargins(9, 7, 9, 7)
         layout.setSpacing(3)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(4)
 
-        name = QLabel(entry.get('name') or '--', self)
-        name.setMaximumWidth(150)
-        tag = QLabel(f"#{entry['tagLine']}" if entry.get('tagLine') else '', self)
+        nameText = entry.get('name') or '--'
+        tagText = f"#{entry['tagLine']}" if entry.get('tagLine') else ''
 
-        top.addWidget(name)
+        name = _ElideLabel(nameText, self, maxWidth=130)
+        # 编号只留 4~5 位，#0001 那种（52px 刚好放下 #1002），再长就省略
+        tag = _ElideLabel(tagText, self, maxWidth=52)
+
+        top.addWidget(name, 1)
         top.addWidget(tag)
-        top.addStretch(1)
+        top.addSpacing(2)
 
         streakText, streakTone = _streakText(summary)
         streak = QLabel(streakText, self)
@@ -191,8 +255,9 @@ class _FavoriteCard(QFrame):
         else:
             kda = summary.get('kda') or 0
             rate = summary.get('soloRate')
+            # 分隔符挤一点：'· 单双 58%' 那种写法在 256 宽里会截掉最后的 '8%'
             metaText = f'KDA {kda:.1f}'
-            metaText += (f' · 单双 {rate}%' if rate is not None
+            metaText += (f' · 单双{rate}%' if rate is not None
                          else ' · 单双未定级')
 
         for champ in (summary or {}).get('champions') or []:
@@ -201,7 +266,7 @@ class _FavoriteCard(QFrame):
             if not icon:
                 continue
 
-            iconWidget = RoundIcon(icon, 18, borderWidth=0)
+            iconWidget = RoundIcon(icon, 16, borderWidth=0)
 
             if champ.get('name'):
                 rate = champ.get('wins', 0) * 100 // max(1, champ.get('games', 0))
@@ -209,12 +274,16 @@ class _FavoriteCard(QFrame):
                     f"{champ['name']} · {champ.get('games', 0)} 场 {rate}%")
 
             icons.addWidget(iconWidget)
-        icons.addStretch(1)
 
-        meta = QLabel(metaText, self)
+        # 这里不能再 addStretch：图标那边一撑开，右边这串 KDA 就被压成「KD…」。
+        # 留白交给 meta 自己的 stretch
+        meta = _ElideLabel(metaText, self)
+        # 右对齐交给 label 自己：addWidget 里带对齐标志的话，布局不会把多余宽度
+        # 给它，160px 的文字会被塞进一半的宽度里截掉「58%」
+        meta.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         bottom.addLayout(icons)
-        bottom.addWidget(meta, 1, Qt.AlignRight | Qt.AlignVCenter)
+        bottom.addWidget(meta, 1)
 
         layout.addLayout(top)
         layout.addLayout(bottom)
@@ -258,16 +327,22 @@ class _FavoriteCard(QFrame):
 
 
 class FavoritePanel(QWidget):
-    """搜索页顶部的关注条：没人时只留一句引导"""
+    """战绩查询页右侧的关注侧栏：没人时只留一句引导"""
 
     openCareer = pyqtSignal(str)
 
     TTL = 180
     PREFETCH = 3
 
+    # 侧栏定宽：跟着窗口伸缩的话，窗口一宽名字就飘到屏幕中间，不像列表了。
+    # 256 是「卡片里那串 KDA · 单双胜率」不用省略就能放下的最小值，再窄就得
+    # 截掉胜率（实测 240 宽下 card 内宽 206，图标 56 + 文字 160 已经放不下）
+    WIDTH = 256
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('favoritePanel')
+        self.setFixedWidth(self.WIDTH)
 
         self.__cache = {}
         self.__token = 0
@@ -290,19 +365,24 @@ class FavoritePanel(QWidget):
 
         self.hint = QLabel(
             '还没有关注的人 · 在任意生涯页点「关注」，这里就能看到他的近况', self)
+        # 侧栏窄，不折行的话这句会被截掉后半段
+        self.hint.setWordWrap(True)
+        self.hint.setAlignment(Qt.AlignLeft | Qt.AlignTop)
 
+        # 竖向列表的容器：宽高都由 QScrollArea 分配（widgetResizable），
+        # 自己 adjustSize 那条路走不通 —— 里面全是定高卡片，撑不出一个宽度来
         self.body = QWidget()
-        self.bodyLayout = QHBoxLayout(self.body)
+        self.bodyLayout = QVBoxLayout(self.body)
         self.bodyLayout.setContentsMargins(0, 0, 0, 0)
         self.bodyLayout.setSpacing(6)
-        self.bodyLayout.addStretch(1)
 
         self.scroll = QScrollArea(self)
-        self.scroll.setWidgetResizable(False)
+        # 这一行就是上一版空白的根因：widgetResizable(False) 时没人给 body 定尺寸，
+        # body 停在 0×0，父级 0 宽高把卡片全裁掉了
+        self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setFixedHeight(_FavoriteCard.HEIGHT + 4)
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setWidget(self.body)
         self.scroll.viewport().setStyleSheet('background: transparent;')
 
@@ -311,7 +391,8 @@ class FavoritePanel(QWidget):
         root.setSpacing(5)
         root.addLayout(head)
         root.addWidget(self.hint)
-        root.addWidget(self.scroll)
+        # 不给高度：面板在布局里被拉到和对局视图同高，scroll 吃掉剩下的
+        root.addWidget(self.scroll, 1)
 
         self.__applyStyle()
         theme.register(self)
@@ -433,7 +514,6 @@ class FavoritePanel(QWidget):
         self.__count.setText(f'{len(entries)} 人' if entries else '')
 
         if not hasAny:
-            self.body.setMinimumWidth(0)
             return
 
         for entry in entries:
@@ -445,8 +525,8 @@ class FavoritePanel(QWidget):
             self.bodyLayout.addWidget(card)
             self.__cards.append(card)
 
+        # 人少时让卡片贴顶，不要被拉成几张大卡
         self.bodyLayout.addStretch(1)
-        self.body.adjustSize()
 
     def __onRemove(self, puuid: str):
         favorites.remove(puuid)

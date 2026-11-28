@@ -535,8 +535,12 @@ class MainWindow(FluentWindow):
         self.mainWindowHide.connect(self.__onWindowHide)
 
     def __initWindow(self):
-        # 设计稿按 1240x840 出图, 最小档 1080x720 保证卡片还能退到紧凑高度
-        self.setMinimumSize(1080, 720)
+        # 设计稿按 1240x840 出图。最小档从 1080x720 抬到 1280x720：战绩查询页
+        # 右侧常驻了 256 宽的关注侧栏，1080 宽时对局详情只剩 612（视口 608），
+        # 而一行玩家数据最少要 620，右侧「参团率」会被裁掉（横向滚动条是关的）。
+        # 1280 宽下详情视口 625（导航展开，走最窄档）/ 812（导航收起），
+        # 行最小分别是 620 / 786，两种都不裁
+        self.setMinimumSize(1280, 720)
         self.setWindowIcon(QIcon("app/resource/images/logo.ico"))
         self.setWindowTitle("MMO战队训练助手")
 

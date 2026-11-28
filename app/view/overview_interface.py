@@ -1115,8 +1115,10 @@ class OverviewInterface(SeraphineInterface):
         QTimer.singleShot(0, self.__fitChampRows)
 
         # ── 宽度 ──
-        # viewport 宽度是逻辑像素, 窗口最小 1080, 所以断点贴着它定
-        narrow = w < 1090
+        # viewport 宽度是逻辑像素。窗口最小 1280、导航展开时视口约 1089，
+        # 断点留 15px 余量，避免在最小窗口边界反复翻档（原来贴着 1090，
+        # 窗口在 1280/1281 之间拖一下列就闪一次）
+        narrow = w < 1104
         veryNarrow = w < 1000
 
         for row in self.__todayRows + self.__recordRows:
@@ -1146,8 +1148,8 @@ class OverviewInterface(SeraphineInterface):
     def __recentText(self, wins: int, losses: int) -> str:
         """「6胜 4负」：数字 18px，单位压到 12px 弱灰（设计稿 .metric 的写法）
 
-        数字和单位之间不留空格 —— 1080 窗口下每个指标只有 72px，
-        「4 胜 5 负」要多花 18px，会把「胜」字挤掉。
+        数字和单位之间不留空格 —— 最小窗口（1280，导航展开）下每个指标只有
+        108px，「4 胜 5 负」要多花 18px，会把「胜」字挤掉。
         """
         unit = f"font-size:12px; color:{color('textMuted')}"
         return (f"{wins}<span style='{unit}'>胜</span> "

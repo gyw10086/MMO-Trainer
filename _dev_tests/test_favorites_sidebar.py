@@ -1,0 +1,707 @@
+# coding:utf-8
+"""我的关注 · 右侧竖排侧栏（v2.2.51）独立验收
+
+覆盖三件事：
+
+1. **上一版「标题在、下面一片空白」的回归锚点** —— 根因是
+   `QScrollArea.setWidgetResizable(False)` 时没人给 `body` 定尺寸，body 停在
+   0×0，8 张卡坐标排好了（`QRect(0,0,248,62)`）却被 0 尺寸父级裁掉。
+2. **侧栏形态** —— 定宽 256、贴在 gamesView 右边、同顶同高、宽度不随窗口变。
+3. **连带改动** —— 最小窗口 1080→1280、默认 windowSize 1134→1280、
+   `MatchDetailView` 在 1280 下是否还会裁掉「参团率」列。
+
+不连 LCU、不读写真 config.json（模块级 cfg 全部换成 FakeCfg；配置项只在
+临时文件上 load，结束时恢复真实文件的只读引用）、不碰真实客户端目录。
+
+运行: python _dev_tests/test_favorites_sidebar.py
+"""
+import inspect
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from PyQt5.QtCore import QSize  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
+
+app = QApplication(sys.argv)
+
+from app.common.qfluentwidgets import Theme, setTheme  # noqa: E402
+
+setTheme(Theme.DARK, save=False)
+
+from app.common import skin  # noqa: E402
+
+skin.install()
+skin.applyGlobal(app)
+
+import app.common.config as configMod  # noqa: E402
+
+_REAL_CFG = configMod.cfg
+_REAL_CONFIG_FILE = str(_REAL_CFG.file)
+
+
+class FakeCfg:
+    """只认 get/set，不落盘；属性透传给真实 cfg（拿到的是 ConfigItem 对象）"""
+
+    def __init__(self, real):
+        self._real = real
+        self.data = {}
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def get(self, item):
+        if id(item) in self.data:
+            return self.data[id(item)]
+
+        return getattr(item, 'value', None)
+
+    def set(self, item, value):
+        self.data[id(item)] = value
+
+
+def installFakeCfg():
+    """把所有 app.* 模块的模块级 cfg 换成 FakeCfg
+
+    `app.common.config` 自己保留真实对象（qconfig.load 要拿它做恢复），
+    其余模块都是 `from app.common.config import cfg`，各持一份引用。
+    """
+    fake = FakeCfg(_REAL_CFG)
+
+    for name, mod in list(sys.modules.items()):
+        if name.startswith('app.') and name != 'app.common.config':
+            if getattr(mod, 'cfg', None) is _REAL_CFG:
+                setattr(mod, 'cfg', fake)
+
+    return fake
+
+
+FAKE_CFG = installFakeCfg()
+
+from app.common import favorites as favoritesMod  # noqa: E402
+from app.components import favorite_panel as fpMod  # noqa: E402
+from app.components.match_detail_view import SummonerRow  # noqa: E402
+from app.view.search_interface import SearchInterface  # noqa: E402
+
+_failures = []
+_widgets = []
+_total = 0
+
+
+def check(name, ok, detail=''):
+    global _total
+    _total += 1
+    print(f'{"PASS" if ok else "FAIL"}  {name}'
+          + (f'  ({detail})' if detail else ''))
+
+    if not ok:
+        _failures.append(name)
+
+
+def keep(widget):
+    _widgets.append(widget)
+    return widget
+
+
+def pump(times=5):
+    for _ in range(times):
+        app.processEvents()
+
+
+def entries(count, nameLen=0):
+    """nameLen > 0 时给名字后面接一串长词（测省略逻辑用）"""
+    return [{'puuid': f'P{i}',
+             'name': f'示例召唤师{i}' + '很长的名字' * nameLen,
+             'tagLine': f'00{i}'}
+            for i in range(count)]
+
+
+def summoner(i):
+    return {
+        'summonerName': f'玩家{i}', 'puuid': f'p{i}', 'isCurrent': i == 0,
+        'championId': 64, 'championName': '盲僧', 'championIcon': '',
+        'rankInfo': True, 'tier': '钻石', 'division': 'II', 'lp': 78 + i,
+        'rankIcon': '', 'spell1Icon': '', 'spell2Icon': '',
+        'itemIcons': ['', '', '', '', '', '', ''],
+        'kills': 11 - i, 'deaths': 3, 'assists': 17 - i, 'cs': 190 + i,
+        'gold': 12000 + i * 100, 'runeIcon': '', 'champLevel': 16,
+        'demage': 28400 - i * 1500, 'subteamPlacement': None, 'isPublic': True,
+    }
+
+
+def team(win):
+    """一队 5 人的真实结构：teamBar 要的字段 + 5 条 summoner"""
+    return {
+        'win': win, 'bans': [], 'banNames': ['亚索'],
+        'baronKills': 1, 'dragonKills': 4, 'riftHeraldKills': 2, 'hordeKills': 1,
+        'towerKills': 9, 'inhibitorKills': 3, 'kills': 38, 'deaths': 19,
+        'assists': 62, 'gold': 54200,
+        'summoners': [summoner(i) for i in range(5)],
+    }
+
+
+GAME = {
+    'gameId': 7834210956, 'gameCreation': '2026-11-26 02:14',
+    'gameDuration': '32:41', 'modeName': '单双排位', 'mapName': '召唤师峡谷',
+    'queueId': 420, 'win': True, 'cherryResult': None, 'remake': False,
+    'teams': {100: team('Win'), 200: team('Fail')},
+}
+
+CARD_H, SPACING = fpMod._FavoriteCard.HEIGHT, 6
+
+
+def buildSearch(count, width, height):
+    """造一个带 count 个关注的战绩查询页（不打桩 save/toggle/remove）"""
+    with patch.object(fpMod.favorites, 'load', lambda: entries(count)):
+        page = keep(SearchInterface())
+        page.resize(width, height)
+        page.show()
+        pump()
+
+    return page
+
+
+# ============================================================ 1-A 回归锚点
+def testBodyRegressionAnchor():
+    """上一版 body 停在 0×0，8 张卡被裁光的四个锚点"""
+    page = buildSearch(8, 1280, 720)
+    panel = page.favoritePanel
+    cards = panel._FavoritePanel__cards
+    scroll = panel.scroll
+
+    check('8 人时有 8 张卡', len(cards) == 8, len(cards))
+    check('body 宽度 > 0（上一版是 0）',
+          panel.body.size().width() > 0, panel.body.size())
+    check('body 宽度等于视口宽度',
+          panel.body.width() == scroll.viewport().width(),
+          (panel.body.width(), scroll.viewport().width()))
+    check('横向滚动条最大值为 0', scroll.horizontalScrollBar().maximum() == 0,
+          scroll.horizontalScrollBar().maximum())
+    check('卡片竖排：x 相同、y 递增',
+          cards[0].geometry().x() == cards[1].geometry().x()
+          and cards[0].geometry().y() < cards[1].geometry().y(),
+          (cards[0].geometry(), cards[1].geometry()))
+    check('卡片纵向等距 = 高度 + spacing',
+          cards[1].geometry().y() - cards[0].geometry().y() == CARD_H + SPACING,
+          cards[1].geometry().y() - cards[0].geometry().y())
+    check(f'body 高 >= 8*(62+6)={8 * (CARD_H + SPACING)}，证明内容真被排布了',
+          panel.body.size().height() >= 8 * (CARD_H + SPACING),
+          panel.body.size().height())
+    check('最后一张卡落在 body 内（没被裁）',
+          cards[-1].geometry().bottom() <= panel.body.height(),
+          (cards[-1].geometry().bottom(), panel.body.height()))
+    check('8 张卡宽度都 > 0',
+          all(card.width() > 0 for card in cards),
+          [card.width() for card in cards])
+    check('卡片高度固定 62', all(card.height() == CARD_H for card in cards),
+          [card.height() for card in cards])
+    check('有人时不显示空态提示', panel.hint.isHidden(), panel.hint.isVisible())
+
+    page.close()
+
+
+# ============================================================ 1-B 侧栏形态
+def testSidebarShape():
+    """定宽侧栏：三档窗口宽度下宽度恒定，贴右、同顶、同高"""
+    page = buildSearch(8, 1000, 720)
+    panel = page.favoritePanel
+    widths = []
+
+    for width in (1000, 1280, 1600):
+        page.resize(width, 720)
+        pump()
+        widths.append(panel.width())
+
+        check(f'窗口 {width} 宽时侧栏贴在对局视图右边',
+              panel.geometry().x() > page.gamesView.geometry().x(),
+              (panel.geometry().x(), page.gamesView.geometry().x()))
+        check(f'窗口 {width} 宽时侧栏与对局视图顶部对齐',
+              panel.geometry().y() == page.gamesView.geometry().y(),
+              (panel.geometry().y(), page.gamesView.geometry().y()))
+        check(f'窗口 {width} 宽时侧栏与对局视图同高',
+              panel.height() == page.gamesView.height(),
+              (panel.height(), page.gamesView.height()))
+        check(f'窗口 {width} 宽时仍无横向滚动条',
+              panel.scroll.horizontalScrollBar().maximum() == 0,
+              panel.scroll.horizontalScrollBar().maximum())
+
+    check('1000/1280/1600 三档侧栏宽度恒定 256',
+          widths == [fpMod.FavoritePanel.WIDTH] * 3, widths)
+    check('侧栏宽度是固定的（min == max == 256）',
+          panel.minimumWidth() == panel.maximumWidth() == fpMod.FavoritePanel.WIDTH,
+          (panel.minimumWidth(), panel.maximumWidth()))
+    check('对局视图吃掉多出来的宽度（1600 时最宽）',
+          page.gamesView.width() > panel.width(), page.gamesView.width())
+
+    page.close()
+
+    # 竖向滚动：8 张卡 538px，撑不满 606 高的面板 —— 只有高度受限时才该出滚动条
+    page = buildSearch(8, 1280, 720)
+    panel = page.favoritePanel
+    full = panel.scroll.verticalScrollBar().maximum()
+
+    check('1280x720 下 8 人刚好放得下，不出竖向滚动条',
+          full == 0, full)
+    page.close()
+
+    # 高度受限的场景用独立面板量：放进页面里会被父布局拉回全高
+    with patch.object(fpMod.favorites, 'load', lambda: entries(8)):
+        shortPanel = keep(fpMod.FavoritePanel())
+        shortPanel.resize(fpMod.FavoritePanel.WIDTH, 400)
+        shortPanel.show()
+        pump()
+
+        contentNeed = 8 * CARD_H + 7 * SPACING
+        check('面板 400 高时 8 人可竖向滚动',
+              shortPanel.scroll.verticalScrollBar().maximum() > 0,
+              (shortPanel.height(),
+               shortPanel.scroll.verticalScrollBar().maximum()))
+        check(f'面板 400 高时 body 高 = 8 张卡所需 {contentNeed}',
+              shortPanel.body.height() >= contentNeed, shortPanel.body.height())
+        shortPanel.close()
+
+    with patch.object(fpMod.favorites, 'load', lambda: entries(1)):
+        single = keep(fpMod.FavoritePanel())
+        single.resize(fpMod.FavoritePanel.WIDTH, 400)
+        single.show()
+        pump()
+        check('只有 1 个人时不出竖向滚动条',
+              single.scroll.verticalScrollBar().maximum() == 0,
+              single.scroll.verticalScrollBar().maximum())
+        single.close()
+
+    page = buildSearch(favoritesMod.MAX_COUNT, 1280, 720)
+    panel = page.favoritePanel
+    check(f'{favoritesMod.MAX_COUNT} 人（上限）时横向滚动条仍为 0',
+          panel.scroll.horizontalScrollBar().maximum() == 0,
+          panel.scroll.horizontalScrollBar().maximum())
+    check(f'{favoritesMod.MAX_COUNT} 人时内容确实超出可视区（有竖向滚动条）',
+          panel.scroll.verticalScrollBar().maximum() > 0,
+          panel.scroll.verticalScrollBar().maximum())
+    page.close()
+
+
+def testElideLongName():
+    """名字超长只许省略，不许把卡片顶宽（_ElideLabel 的两条 hints）"""
+    page = buildSearch(3, 1280, 720)
+
+    with patch.object(fpMod.favorites, 'load', lambda: entries(3, nameLen=8)):
+        longPanel = keep(fpMod.FavoritePanel())
+        longPanel.resize(fpMod.FavoritePanel.WIDTH, 400)
+        longPanel.show()
+        pump()
+
+        check('超长名字也不出横向滚动条',
+              longPanel.scroll.horizontalScrollBar().maximum() == 0,
+              longPanel.scroll.horizontalScrollBar().maximum())
+        check('超长名字卡片宽度仍等于视口宽',
+              longPanel._FavoritePanel__cards[0].width() ==
+              longPanel.scroll.viewport().width(),
+              (longPanel._FavoritePanel__cards[0].width(),
+               longPanel.scroll.viewport().width()))
+        labels = longPanel._FavoritePanel__cards[0].findChildren(
+            fpMod._ElideLabel)
+        check('_ElideLabel 的最小宽为 0（不顶宽）',
+              all(label.minimumSizeHint().width() == 0 for label in labels),
+              [label.minimumSizeHint().width() for label in labels])
+        check('_ElideLabel 保留完整原文',
+              any('很长' in label.fullText() for label in labels),
+              [label.fullText()[:12] for label in labels])
+
+        longPanel.close()
+
+    page.close()
+
+
+# ============================================================ 1-C 空态
+def testEmptyState():
+    page = buildSearch(0, 1280, 720)
+    panel = page.favoritePanel
+
+    check('空名单时不崩（页面已构造）', isinstance(panel, fpMod.FavoritePanel))
+    check('空名单时显示引导语', panel.hint.isVisible(), panel.hint.isVisible())
+    check('空名单时看不到列表体',
+          not panel.scroll.isVisible(), panel.scroll.isVisible())
+    check('空名单时 0 张卡', len(panel._FavoritePanel__cards) == 0,
+          len(panel._FavoritePanel__cards))
+    check('空名单时侧栏宽度仍是 256',
+          panel.width() == fpMod.FavoritePanel.WIDTH, panel.width())
+    check('空名单时高度跟对局视图走',
+          panel.height() == page.gamesView.height(),
+          (panel.height(), page.gamesView.height()))
+    check('空名单时计数标签为空', panel._FavoritePanel__count.text() == '',
+          panel._FavoritePanel__count.text())
+
+    page.close()
+
+
+# ============================================================ 1-D 窗口尺寸
+def freshInstallSize():
+    """子进程 + 空 APPDATA：模拟「配置里没有 WindowSize 键」的新装
+
+    同一进程里再 qconfig.load 一次拿不到默认值 —— ConfigItem 是类属性，
+    上一次 load 的值会留在对象上，只有干净的进程才测得准。
+    """
+    tmpdir = tempfile.mkdtemp(prefix='seraphine_fresh_')
+    env = dict(os.environ)
+    env['APPDATA'] = tmpdir
+    code = (
+        "import sys; sys.path.insert(0, %r);"
+        "from app.common.config import cfg;"
+        "size = cfg.get(cfg.windowSize);"
+        "print('WINDOW', size.width(), size.height())" % ROOT
+    )
+    proc = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
+                          capture_output=True, text=True)
+
+    width, height = 0, 0
+    for line in proc.stdout.splitlines():
+        if line.startswith('WINDOW '):
+            _, w, h = line.split()
+            width, height = int(w), int(h)
+
+    written = []
+    for folder, _, files in os.walk(tmpdir):
+        for name in files:
+            written.append(os.path.join(folder, name))
+
+    return width, height, written, proc
+
+
+def testWindowSizeDefaults():
+    width, height, written, proc = freshInstallSize()
+
+    check('新装子进程正常退出', proc.returncode == 0, proc.stderr[-200:])
+    check('新装默认窗口宽 >= 1280（和最小尺寸对齐）', width >= 1280, width)
+    check('新装默认窗口高 = 826', height == 826, height)
+    check('启动读取配置不写盘（新装目录里没有 config.json）',
+          written == [], written)
+
+    tmpdir = tempfile.mkdtemp(prefix='seraphine_cfg_')
+    from qfluentwidgets.common.config import qconfig
+
+    try:
+        big = os.path.join(tmpdir, 'big.json')
+        with open(big, 'w', encoding='utf-8') as handle:
+            json.dump({'Personalization': {'WindowSize': '1427, 881'}}, handle)
+
+        qconfig.load(big, _REAL_CFG)
+        size = _REAL_CFG.get(_REAL_CFG.windowSize)
+        check('老配置 1427x881 原样保留（不被强制改）',
+              size == QSize(1427, 881), size)
+
+        before = open(big, encoding='utf-8').read()
+        for _ in range(3):
+            _REAL_CFG.get(_REAL_CFG.windowSize)
+        after = open(big, encoding='utf-8').read()
+        check('反复读取不改写老配置', before == after, len(after))
+
+        small = os.path.join(tmpdir, 'small.json')
+        with open(small, 'w', encoding='utf-8') as handle:
+            json.dump({'Personalization': {'WindowSize': '1080, 720'}}, handle)
+
+        qconfig.load(small, _REAL_CFG)
+        size = _REAL_CFG.get(_REAL_CFG.windowSize)
+        check('老配置 1080x720 读出来还是 1080（配置值不被偷偷改）',
+              size == QSize(1080, 720), size)
+
+        # 最小尺寸兜底：和 MainWindow.__initWindow 同样的构造
+        from app.view.main_window import MainWindow
+
+        probe = QWidget()
+        probe.setMinimumSize(1280, 720)
+        probe.resize(1080, 720)
+        probe.show()
+        pump()
+        check('resize(1080,720) 被最小尺寸兜到 1280x720',
+              probe.size() == QSize(1280, 720), probe.size())
+        probe.close()
+
+        source = inspect.getsource(MainWindow._MainWindow__initWindow)
+        check('MainWindow.__initWindow 里最小尺寸是 1280x720',
+              'setMinimumSize(1280, 720)' in source)
+    finally:
+        qconfig.load(_REAL_CONFIG_FILE, _REAL_CFG)
+
+
+# ============================================================ 1-E 持久化
+def testWindowSizePersistence():
+    """windowSize 只读不写：启动路径不许改老用户的值"""
+    from app.view.main_window import MainWindow
+
+    initSrc = inspect.getsource(MainWindow.__init__)
+    windowSrc = inspect.getsource(MainWindow._MainWindow__initWindow)
+    closeSrc = inspect.getsource(MainWindow.closeEvent)
+    filterSrc = inspect.getsource(MainWindow.eventFilter)
+
+    check('MainWindow.__init__ 只读 windowSize（无 cfg.set）',
+          'cfg.set(cfg.windowSize' not in initSrc
+          and 'cfg.set(self.windowSize' not in initSrc)
+    check('MainWindow.__initWindow 不写 windowSize',
+          'cfg.set(cfg.windowSize' not in windowSrc)
+    check('唯一的 windowSize 写盘在 closeEvent 里',
+          'cfg.set(cfg.windowSize, self.windowSize)' in closeSrc)
+    check('resize 时把当前尺寸记进 self.windowSize（关窗才落盘）',
+          'self.windowSize = self.size()' in filterSrc)
+
+    tmpdir = tempfile.mkdtemp(prefix='seraphine_persist_')
+    from qfluentwidgets.common.config import qconfig
+
+    try:
+        path = os.path.join(tmpdir, 'old.json')
+        payload = {'Personalization': {'WindowSize': '1427, 881'}}
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle)
+
+        before = open(path, encoding='utf-8').read()
+        digestBefore = os.stat(path).st_mtime_ns
+        qconfig.load(path, _REAL_CFG)
+        _REAL_CFG.get(_REAL_CFG.windowSize)
+        pump(1)
+        after = open(path, encoding='utf-8').read()
+        digestAfter = os.stat(path).st_mtime_ns
+
+        check('load + get 之后配置文件字节不变', before == after)
+        check('load + get 之后配置文件 mtime 不变',
+              digestBefore == digestAfter, (digestBefore, digestAfter))
+    finally:
+        qconfig.load(_REAL_CONFIG_FILE, _REAL_CFG)
+
+
+# ============================================================ 1-F 详情裁切
+def loadGame(page, width):
+    page.resize(width, 720)
+    pump()
+    page.gamesView.setLoadingPageEnable(False)   # 切到 infoPage 才会真正布局
+    pump()
+    detail = page.gamesView.gameDetailView
+    detail.updateGame(GAME)
+    pump()
+    return detail
+
+
+def testMatchDetailNoClip():
+    """1280 宽下对局详情不许再裁掉右侧「参团率」列"""
+    page = buildSearch(8, 1280, 720)
+    detail = loadGame(page, 1280)
+    scroll = detail._MatchDetailView__scroll
+    rows = detail.findChildren(SummonerRow)
+
+    check('10 名玩家行都渲染出来了', len(rows) == 10, len(rows))
+
+    viewport = scroll.viewport().width()
+    rowMin = min(row.minimumSizeHint().width() for row in rows)
+
+    check('1280 宽下详情视口 >= 800（落在 compact 0 档）',
+          viewport >= 800, viewport)
+    check('1280 宽下 compact 档位 = 0', detail._MatchDetailView__compact == 0,
+          detail._MatchDetailView__compact)
+    check('1280 宽下视口宽 >= 行最小宽（不裁）', viewport >= rowMin,
+          (viewport, rowMin))
+    check('1280 宽下详情无横向溢出',
+          scroll.horizontalScrollBar().maximum() == 0,
+          scroll.horizontalScrollBar().maximum())
+    check('1280 宽下玩家行宽度 = 视口宽 - 4',
+          rows[0].width() == viewport - 4, (rows[0].width(), viewport))
+
+    # 为了修窄档而收窄名字列，不能把宽窗口弄坏
+    for wide in (1600, 1920):
+        page.resize(wide, 800)
+        pump()
+        check(f'{wide} 宽下详情无横向溢出',
+              scroll.horizontalScrollBar().maximum() == 0,
+              scroll.horizontalScrollBar().maximum())
+
+    # 对照：改前的 1080 宽确实会裁（横向滚动条被设成 AlwaysOff，等于切掉内容）
+    page.resize(1080, 720)
+    pump()
+    oldViewport = scroll.viewport().width()
+    oldMin = min(row.minimumSizeHint().width() for row in rows)
+    oldOverflow = scroll.horizontalScrollBar().maximum()
+
+    check('对照：1080 宽下详情视口 < 行最小宽', oldViewport < oldMin,
+          (oldViewport, oldMin))
+    # 18 是 nameCol 还是 126 时的旧值。最窄档名字列收到 120 后行最小宽 626 -> 620，
+    # 溢出量随之变成 12。这里只断言「仍在溢出」这个性质，免得以后每调一次档位
+    # 就要改一遍写死的数字。
+    check('对照：1080 宽下详情仍横向溢出（＞0，说明窄窗口必须靠最小宽度 1280 兜住）',
+          oldOverflow > 0, oldOverflow)
+
+    page.close()
+
+
+def testMatchDetailNavExpanded():
+    """1280 宽窗口里，页面实际只拿到 1093（左侧导航自动展开占 186 + 1px 内缩）
+
+    真实宽度是用 FluentWindow 量的：window 1280 / nav 186 -> stackedWidget 1094、
+    页面 1093（收起时 nav 48 -> 页面 1231）。
+    """
+    page = buildSearch(8, 1280, 720)
+    detail = loadGame(page, 1280)
+    scroll = detail._MatchDetailView__scroll
+    rows = detail.findChildren(SummonerRow)
+
+    for pageWidth, note in ((1093, '导航展开（窗口 1280 的实际页面宽）'),
+                            (1231, '导航收起（窗口 1280 的实际页面宽）'),
+                            (1098, '导航展开 + 窗口 1285')):
+        page.resize(pageWidth, 720)
+        pump()
+        viewport = scroll.viewport().width()
+        rowMin = min(row.minimumSizeHint().width() for row in rows)
+        overflow = scroll.horizontalScrollBar().maximum()
+
+        check(f'{note}：页面 {pageWidth} 宽时详情视口 {viewport} / 行最小 {rowMin}，'
+              f'横向溢出 {overflow}px',
+              overflow == 0,
+              (viewport, rowMin, overflow))
+
+    page.close()
+
+
+def testWidestCardContent():
+    """最坏情况：20 人（body 被竖向滚动条挤到 242）+ 满文案 + 3 个英雄图标
+
+    `· 单双58%` 这段是卡片里最长的文字，256 -> 242 宽正是它可能被截掉的地方。
+    """
+    icon = os.path.join(ROOT, 'app', 'resource', 'images', 'baron-100.png')
+    entries20 = entries(favoritesMod.MAX_COUNT)
+    summary = {
+        'games': 20, 'kills': 120, 'deaths': 30, 'assists': 180, 'kda': 16.0,
+        'soloRate': 58, 'streak': 3,
+        'champions': [{'id': i, 'games': 3, 'wins': 2, 'name': '英雄',
+                       'icon': icon} for i in range(3)],
+    }
+
+    with patch.object(fpMod.favorites, 'load', lambda: entries20):
+        panel = keep(fpMod.FavoritePanel())
+        for entry in entries20:
+            panel._FavoritePanel__cache[entry['puuid']] = (9e18, summary)
+        panel.resize(fpMod.FavoritePanel.WIDTH, 400)
+        panel.show()
+        pump()
+        panel._FavoritePanel__rebuild(fpMod.favorites.load())
+        panel.resize(fpMod.FavoritePanel.WIDTH, 400)
+        pump()
+
+        card = panel._FavoritePanel__cards[0]
+        metas = [label for label in card.findChildren(fpMod._ElideLabel)
+                 if label.fullText().startswith('KDA')]
+
+        check('20 人时竖向滚动条挤窄 body',
+              panel.scroll.viewport().width() < fpMod.FavoritePanel.WIDTH,
+              panel.scroll.viewport().width())
+        check('最坏情况下仍无横向滚动条',
+              panel.scroll.horizontalScrollBar().maximum() == 0,
+              panel.scroll.horizontalScrollBar().maximum())
+        check('卡片里 3 个英雄图标都进来了',
+              len(card.findChildren(fpMod.RoundIcon)) >= 3,
+              len(card.findChildren(fpMod.RoundIcon)))
+        check('KDA · 单双58% 完整文案没被省略',
+              bool(metas) and metas[0].text() == metas[0].fullText(),
+              [(m.text(), m.fullText()) for m in metas])
+
+        panel.close()
+
+
+def testOverviewNarrowBoundary():
+    """连带影响：最小窗口抬到 1280 后，总览页 `narrow = w < 1104` 还触不触发
+
+    不改 overview_interface，只量数据。窗口 1280 时左侧导航自动展开占 186
+    （`__expandNavigationIfWide` 在 width >= 1240 展开），页面 1093、视口 1089。
+
+    断点原先贴着旧的 1080 最小窗反推成 1090，与 1089 只差 1px —— 拖窗口经过
+    1280 时总览页会反复翻档（列数闪一下）。现在挪到 1104，最小窗口稳定落在
+    窄档（余 15px），窗口 1295 以上才翻宽档。
+    """
+    import app.view.overview_interface as ovMod
+
+    fake = {
+        'version': '26.23', 'date': '2026-11-18', 'url': 'https://x',
+        'fetchedAt': 0, 'stale': False,
+        'items': [{'kind': '英雄', 'name': '安妮', 'title': '安妮：某改动 1 → 2',
+                   'date': '2026-11-18', 'url': 'https://x'}] * 5,
+    }
+
+    # 页面宽 = 窗口宽 - 导航宽 - 1px 内缩；视口 = 页面宽 - 4
+    for note, pageWidth, expectNarrow in (
+            ('导航展开（窗口 1280）', 1093, True),
+            ('导航展开（窗口 1290）', 1103, True),
+            ('导航收起（窗口 1280）', 1231, False)):
+        with patch.object(ovMod, 'loadPatchNotes', return_value=fake), \
+                patch.object(ovMod, 'readCache', return_value=dict(fake)):
+            view = keep(ovMod.OverviewInterface())
+            view.resize(pageWidth, 720)
+            view.show()
+            pump()
+
+            viewport = view.viewport().width()
+            narrow = view._OverviewInterface__compact
+            rows = (view._OverviewInterface__todayRows
+                    + view._OverviewInterface__recordRows)
+            clipped = [row.minimumSizeHint().width() for row in rows
+                       if row.minimumSizeHint().width() > row.width()]
+            headers = {name: view._OverviewInterface__colHeaders[name].isVisible()
+                       for name in ('补刀', '时长')}
+
+            check(f'{note}：页面 {pageWidth} 宽 -> 视口 {viewport}，'
+                  f'compact={narrow}', viewport == pageWidth - 4, viewport)
+            check(f'{note}：narrow 应为 {expectNarrow}',
+                  bool(narrow) == expectNarrow, narrow)
+            check(f'{note}：行内容没有被裁（min <= width）', clipped == [], clipped)
+            check(f'{note}：总览页无横向溢出',
+                  view.horizontalScrollBar().maximum() == 0,
+                  view.horizontalScrollBar().maximum())
+            check(f'{note}：补刀/时长 列显示状态 {headers}',
+                  headers['补刀'] == headers['时长'],
+                  headers)
+            view.close()
+
+    # 断点常量本身防回退：1104 与最小窗口视口 1089 之间留了 15px 余量
+    import inspect
+    src = inspect.getsource(ovMod.OverviewInterface)
+    check('narrow 断点已从 1090 挪到 1104（防回退）',
+          'w < 1104' in src and 'w < 1090' not in src,
+          [line.strip() for line in src.splitlines() if 'narrow = w <' in line])
+
+
+def dispose():
+    for widget in _widgets:
+        try:
+            widget.close()
+            widget.deleteLater()
+        except Exception:
+            pass
+
+    pump()
+
+
+if __name__ == '__main__':
+    testBodyRegressionAnchor()
+    testSidebarShape()
+    testElideLongName()
+    testEmptyState()
+    testWindowSizeDefaults()
+    testWindowSizePersistence()
+    testMatchDetailNoClip()
+    testMatchDetailNavExpanded()
+    testWidestCardContent()
+    testOverviewNarrowBoundary()
+
+    dispose()
+
+    print()
+    print(f'断言 {_total} 条，失败 {len(_failures)} 条')
+
+    if _failures:
+        print(f'FAILED: {_failures}')
+        sys.exit(1)
+
+    print('ALL PASS')
+    sys.exit(0)
