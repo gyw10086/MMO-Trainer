@@ -5,19 +5,41 @@
 样式和文案都不统一，用户也分不清「没数据」和「加载失败」。
 
 三个都在同一份 `components.qss` 里定义外观，尺寸由调用方给。
+
+关于 `expanding`
+----------------
+原来这三个是「按内容定高 + 最小高」的：`setMinimumHeight(height)` 之后交给
+父布局当普通控件摆放。放在面板列表区里就会出事 —— 面板被拉伸时，它们不跟着
+长高，空态文字挤在面板顶部，下面留一大片空白（[03] 好友动态 / [04] 我的战绩
+空数据时就是这样塌下去的）。
+
+`expanding=True`（默认）把它们改成 `Expanding / Expanding`：父布局把多余高度
+分给它们时它们会长高，内部的上下两根弹簧负责把文字按在正中间。调用方只要
+`layout.addWidget(state, 1)` 就能得到一个「始终和面板同高、内容居中」的占位。
 """
+
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+                             QVBoxLayout, QWidget)
 
 from app.common.design_tokens import color, font
 from app.common.qfluentwidgets import IndeterminateProgressRing
 
 
 class _StateBase(QWidget):
-    def __init__(self, title: str, hint: str = '', height: int = 120, parent=None):
+    def __init__(self, title: str, hint: str = '', height: int = 120,
+                 parent: QWidget = None, expanding: bool = True):
         super().__init__(parent)
         self.setObjectName('stateBase')
-        self.setMinimumHeight(height)
+
+        # height 只是「至少这么高」；传 0 表示完全交给父布局
+        self.setMinimumHeight(max(0, int(height)))
+
+        # Expanding：面板被拉伸时跟着长高，内部弹簧把文字钉在正中
+        if expanding:
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        else:
+            self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(16, 12, 16, 12)
@@ -44,13 +66,21 @@ class _StateBase(QWidget):
         self._hint.setText(hint)
         self._hint.setVisible(bool(hint))
 
+    def title(self) -> str:
+        """当前主文案（测试与「空态文案统一」用得上）"""
+        return self._title.text()
+
+    def hint(self) -> str:
+        return self._hint.text()
+
 
 class EmptyState(_StateBase):
     """没有数据。跟「加载失败」区分开：这里没有重试按钮，因为重试也没用"""
 
     def __init__(self, title: str = '还没有数据', hint: str = '',
-                 height: int = 120, parent=None):
-        super().__init__(title, hint, height, parent)
+                 height: int = 120, parent: QWidget = None,
+                 expanding: bool = True):
+        super().__init__(title, hint, height, parent, expanding)
         self.setObjectName('emptyState')
 
 
@@ -58,8 +88,9 @@ class LoadingState(_StateBase):
     """正在加载：转圈 + 一行说明"""
 
     def __init__(self, title: str = '正在加载…', hint: str = '',
-                 height: int = 120, parent=None):
-        super().__init__('', hint, height, parent)
+                 height: int = 120, parent: QWidget = None,
+                 expanding: bool = True):
+        super().__init__('', hint, height, parent, expanding)
         self.setObjectName('loadingState')
         self._title.hide()
 
@@ -77,6 +108,19 @@ class LoadingState(_StateBase):
         self.__label.setObjectName('stateTitle')
         self.__label.setAlignment(Qt.AlignCenter)
         self._layout.insertWidget(2, self.__label)
+        self.setLoadingText(title)
+
+    def setText(self, title: str, hint: str = ''):
+        """主文案写可见的那一个（`_title` 是隐藏占位，改它看不到）"""
+        super().setText(title, hint)
+        self.setLoadingText(title)
+
+    def setLoadingText(self, title: str):
+        """主文案（`_title` 是隐藏的占位，真正的字在转圈下面那个 label 上）"""
+        self.__label.setText(title)
+
+    def title(self) -> str:
+        return self.__label.text()
 
 
 class ErrorState(_StateBase):
@@ -87,9 +131,11 @@ class ErrorState(_StateBase):
 
     retry = pyqtSignal()
 
-    def __init__(self, title: str = '读取失败', hint: str = '客户端可能没响应，稍后重试',
-                 height: int = 120, parent=None):
-        super().__init__('', hint, height, parent)
+    def __init__(self, title: str = '读取失败',
+                 hint: str = '客户端可能没响应，稍后重试',
+                 height: int = 120, parent: QWidget = None,
+                 expanding: bool = True):
+        super().__init__('', hint, height, parent, expanding)
         self.setObjectName('errorState')
         self._title.hide()
 
@@ -120,3 +166,9 @@ class ErrorState(_StateBase):
     def setText(self, title: str, hint: str = ''):
         super().setText(title, hint)
         self.__label.setText(title)
+
+    def title(self) -> str:
+        return self.__label.text()
+
+    def retryButton(self) -> QPushButton:
+        return self.__button

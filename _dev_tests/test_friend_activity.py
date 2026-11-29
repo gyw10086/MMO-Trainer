@@ -446,8 +446,12 @@ check('空态时不放行', len(page._OverviewInterface__activityRows) == 0)
 tips = [label.text() for label in
         page._OverviewInterface__todayBox.parentWidget().findChildren(QLabel)
         if '关注' in (label.text() or '')]
+# 这个页面是直接构造出来的（没走 `updateInfo`，`__clientOnline` 还是 False），
+# 所以空态是「还没连上客户端」那条引导 —— v2.2.53 加的离线态。三条文案都算
+# 「给了引导语」，只要不是一片空白。
 check('空态给了引导语',
-      any('点「关注」' in text or '还没有关注' in text for text in tips), tips)
+      any('点「关注」' in text or '还没有关注' in text
+          or '启动客户端' in text for text in tips), tips)
 
 # 矮窗口：每页人数必须跟着面板高度缩，否则最后一行会被裁在面板外面
 from PyQt5.QtCore import QEventLoop, QTimer  # noqa: E402

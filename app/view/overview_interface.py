@@ -20,24 +20,29 @@ import asyncio
 import datetime
 import webbrowser
 
-from PyQt5.QtCore import QEvent, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
-                             QVBoxLayout, QWidget)
+                             QSizePolicy, QVBoxLayout, QWidget)
 
 from app.common.config import cfg
 from app.common.design_tokens import color, font, mono
+from app.common import favorites
 from app.common import theme
 from app.common.logger import logger
+from app.common.qfluentwidgets import (Action, CheckableMenu,
+                                       MenuIndicatorType)
 from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
 from app.components.friend_activity import (FriendActivityRow,
                                             loadFriendActivities)
 from app.components.game_row import GameRow
+from app.components.glyph_button import SortGlyphButton
 from app.components.pager import Pager
 from app.components.patch_news import MicroBadge, PatchNewsRow
 from app.components.segment import SegmentControl
 from app.components.panel import Panel
+from app.components.states import EmptyState, ErrorState, LoadingState
 from app.components.status_dot import StatusDot
 from app.components.rank_card import RankLine, splitRank
 from app.components.seraphine_interface import SeraphineInterface
@@ -51,6 +56,10 @@ MODES = [
     ('灵活', (440,)),
     ('乱斗', (450,)),
 ]
+
+# 好友动态的两种排序方式（与 cfg.activitySortMode 的选项一一对应）
+SORT_AUTO = 'auto'
+SORT_MANUAL = 'manual'
 
 # 段位 -> 估算的隐藏分基数（不是官方 MMR，仅用于横向比较）
 _MMR_BASE = {
@@ -221,9 +230,21 @@ class OverviewInterface(SeraphineInterface):
         self.__info = None
         self.__games = []
         self.__champions = []
+        # 「我自己那份数据」有没有到过。[04]/[05] 的空态要分三种：
+        # 还没加载完（loading）/ 没连客户端（别转圈）/ 确实没有（真空态）。
+        # 没有这个标志的话，软件刚打开那几秒会显示「这个模式下还没有对局记录」，
+        # 那是在说反话 —— 根本没加载完。
+        self.__infoLoaded = False
         # 好友动态：关注对象的近况（段位 / 连胜 / 队友 / 最近几局）
         self.__activity = []
         self.__activityToken = 0
+        # 三态：正在拉 / 拉失败 / 确实没人。原来只有「有没有数据」两种，
+        # 软件刚启动那几秒网络请求还没回来时，用户看到的是「还没有关注的人」——
+        # 那是错的，也是这次要修的第二件事
+        self.__activityLoading = False
+        self.__activityError = ''
+        # 排序方式：auto 按数据排、manual 按用户点 ↑↓ 定下的顺序
+        self.__activitySortMode = self.__loadSortMode()
         self.__records = []
         self.__mode = 0
         self.__clientOnline = False
@@ -299,6 +320,13 @@ class OverviewInterface(SeraphineInterface):
         root.setSpacing(12)
         root.addWidget(self.__statusBar)
         root.addLayout(columns, 1)
+
+        # [04]/[05] 一开始是空的（数据要等生涯页算完才送过来）。先画一遍空位，
+        # 否则这两块在首帧就是纯空白 —— 用户看到的比「加载中」更糟。
+        # 这时 __clientOnline 还是 False，画出来是「还没连上客户端」。
+        self.__refreshDataPlaceholders()
+        # [03] 同理：好友动态也要等网络，首帧不能是一块空版面
+        self.__renderActivity()
 
     def __buildStatusBar(self) -> QWidget:
         """状态条：客户端 / 账号 / 对局 —— 右侧自动刷新提示与刷新区
@@ -538,12 +566,29 @@ class OverviewInterface(SeraphineInterface):
         panel = Panel('03', '好友动态')
         panel.setMinimumHeight(150)
 
-        # 右上角：人数角标，点一下强制刷新（比再加一个按钮省地方）
+        # 右上角：手动排序提示 + 排序入口 + 人数角标
+        self.__sortHint = QLabel('手动排序')
+        # 走 theme.styled：色值拼在 qss 字符串里，切主题要重拼一次
+        theme.styled(self.__sortHint,
+                     lambda: f"color: {color('brand')}; " + mono(9))
+        self.__sortHint.setToolTip('当前按你点 ↑↓ 定下的顺序显示')
+        self.__sortHint.setVisible(self.__activitySortMode == SORT_MANUAL)
+        panel.addAction(self.__sortHint)
+
+        # 排序入口：自绘三横线图标（不依赖字体字符），点开是 RoundMenu
+        self.__sortButton = SortGlyphButton(20)
+        self.__sortButton.setToolTip('好友动态排序：自动 / 手动')
+        self.__sortButton.clicked.connect(self.__showSortMenu)
+        panel.addActionSpacing(6)
+        panel.addAction(self.__sortButton)
+
+        # 人数角标，点一下强制刷新（比再加一个按钮省地方）
         self.__activityCount = MicroBadge('0 人', 'textMuted')
         self.__activityCount.setToolTip('点击刷新好友动态')
         self.__activityCount.clicked.connect(
             lambda: self.__reloadActivity(force=True))
         self.__activityCount.setVisible(False)
+        panel.addActionSpacing(6)
         panel.addAction(self.__activityCount)
 
         self.__todayBox = QVBoxLayout()
@@ -650,6 +695,75 @@ class OverviewInterface(SeraphineInterface):
         # 关注名单变了立刻重画，不用等下一次生涯刷新
         signalBus.favoritesChanged.connect(
             lambda: self.__reloadActivity(force=True))
+        # 客户端上下线：[04]/[05] 的空位要跟着在「正在加载」和「还没连上」
+        # 之间切换，不能一直挂着转圈
+        signalBus.lolClientStarted.connect(lambda *_: self.__setClientFlag(True))
+        signalBus.lolClientEnded.connect(self.__onClientEnded)
+
+    def __onClientEnded(self):
+        """客户端断开：清掉上一条连接的数据，[01]/[03]/[04]/[05] 一起回到「还没连上」
+
+        不清数据的话，界面会一直显示上一条连接的战绩和好友近况，而状态条上写着
+        「未连接」，两处自相矛盾。四块必须一起清 —— 少清一块，用户就会看到
+        「未连接」配着「近 12 场 12 胜 0 负 100%」这种上一场连接的数字。
+        """
+        self.__setClientFlag(False)
+        self.__renderAccount('')
+        self.__resetCareer()
+
+        self.__infoLoaded = False
+        self.__info = None
+        self.__games = []
+        self.__champions = []
+        self.__records = []
+        self.__recordRows = []
+
+        # [03] 好友动态：数据是在线时拉的，断开后没有意义。趟号 +1 让在飞的那一趟
+        # 落地时被丢掉（否则它会把刚清空的行又画回来）。
+        # 排序方式是本地配置（cfg.activitySortMode），断开不影响
+        self.__activityToken += 1
+        self.__activity = []
+        self.__activityError = ''
+        self.__activityLoading = False
+
+        pager = getattr(self, '_OverviewInterface__recordsPager', None)
+
+        if pager is not None:
+            pager.setTotal(0)
+            self.__champPager.setTotal(0)
+
+        activityPager = getattr(self, '_OverviewInterface__activityPager', None)
+
+        if activityPager is not None:
+            activityPager.setTotal(0)
+
+        self.__renderActivity()
+
+    def __resetCareer(self):
+        """[01] 我的生涯 回到「未定级 / --」
+
+        和 [03]/[04]/[05] 同一个理由：断开后不该留着上一条连接的数字。
+        重连后 `updateInfo()` → `__updateCareer()` 会把这些全部重新写满。
+        """
+        # 段位：`RankLine.update(None)` 就是「未定级」态（首次渲染也走这条路）
+        self.__rankSolo.update(None)
+        self.__rankFlex.update(None)
+        # 灵活组排没数据时本来就隐藏（见 __updateCareer），这里保持一致
+        self.__rankFlex.setVisible(False)
+
+        self.__statRecent.setHint('近况')
+        self.__statRecent.setValue('--')
+        self.__statWinRate.setValue('--')
+        self.__statKda.setValue('--')
+        self.__statMmr.setValue('--')
+
+        # [05] 标题行右上角的「近 N 场」也是上一次连接算出来的，一起清
+        self.__champCount.setText('')
+
+        self.__recentRecord = None
+        # 右上角「N 分钟前更新」必须一起清，不然断开后还写着「5 分钟前更新」
+        self.__careerUpdatedAt = None
+        self.__refreshCareerMeta()
 
     def __onGameStatus(self, status: str):
         self.__gameStatus = status or 'None'
@@ -668,18 +782,44 @@ class OverviewInterface(SeraphineInterface):
         self.__setGameText(text, tone if tone != 'textSub' else 'textSub')
 
     def setClientOnline(self, online: bool, name: str = ''):
-        self.__clientOnline = online
+        """外部（主窗口）告诉我们客户端连没连上
+
+        断开走 `__onClientEnded()`：清数据 + [04]/[05] 回「还没连上客户端」。
+        只是切个标志位的话，用户会看到「未连接」配着一整套上一局的战绩。
+        """
+        if not online:
+            self.__onClientEnded()
+            return
+
+        self.__setClientFlag(True)
+        self.__renderAccount(name)
+
+    def __setClientFlag(self, online: bool):
+        """只切「客户端连没连上」的显示与 [04]/[05] 的空位，不动账号文字"""
+        self.__clientOnline = bool(online)
+
         if online:
             self.__clientDot.setTone('win')
             self.__clientText.setText('已连接')
             self.__clientText.setStyleSheet(f"color: {color('win')}; " + font(12))
-            self.__renderAccount(name)
         else:
             self.__clientDot.setTone('red')
             self.__clientText.setText('未连接')
             self.__clientText.setStyleSheet(f"color: {color('red')}; " + font(12))
-            self.__renderAccount('')
             self.__setGameText('空闲', 'textMuted')
+
+        # 数据还没到时，[04]/[05] 的空位文案跟着连接状态走：客户端断开后不能
+        # 还留着一个永远转下去的圈（用户没开客户端，转圈是在骗人）
+        if not self.__infoLoaded:
+            self.__refreshDataPlaceholders()
+
+    def __refreshDataPlaceholders(self):
+        """数据还没到时，按连接状态重画 [04] 我的战绩 / [05] 常用英雄 的空位"""
+        if not getattr(self, '_OverviewInterface__recordsPager', None):
+            return
+
+        self.__renderRecords()
+        self.__renderChampions()
 
     def __renderAccount(self, name: str):
         """`念尘词 #78063` 拆成「名字 + 弱灰 tag」：tag 是等宽小一号"""
@@ -713,6 +853,7 @@ class OverviewInterface(SeraphineInterface):
         if not info:
             return
 
+        self.__infoLoaded = True
         self.__info = info
         self.__games = (info.get('games') or {}).get('games') or []
         self.__champions = info.get('champions') or []
@@ -794,29 +935,194 @@ class OverviewInterface(SeraphineInterface):
         self.__reloadActivity()
 
     def __reloadActivity(self, force: bool = False):
-        """趟号 token：连点刷新只认最后一趟的结果"""
+        """重新拉一遍关注对象的近况
+
+        三种状态要分开处理，不能让「正在加载」显示成「还没有关注的人」：
+
+        * 名单是空的 → 直接空态，不发请求、不转圈（请求回来了也还是空）
+        * 有名单 → 立刻切 loading 态，等 `__loadActivity` 落地再换内容
+        * 拉失败 → ErrorState + 重试（重试就是再调一次本方法）
+
+        趟号 token：连点刷新只认最后一趟的结果。
+        """
         self.__activityToken += 1
         token = self.__activityToken
 
         try:
+            entries = favorites.load()
+        except Exception as e:
+            logger.warning(f'读取关注名单失败: {e}', 'Overview')
+            entries = []
+
+        if not entries:
+            # 没人可拉：把在飞的那一趟作废，直接空态
+            self.__activityLoading = False
+            self.__activityError = ''
+            self.__activity = []
+            self.__activityPager.setTotal(0)
+            self.__renderActivity()
+            return
+
+        self.__activityError = ''
+        # 已经有一屏数据时（自动刷新 / 手动刷新）不切 loading：那会让列表每分钟
+        # 闪一次白。只有「还没东西可看」（首次加载、上次失败）才用 loading 占位
+        self.__activityLoading = not self.__activity
+        self.__renderActivity()
+
+        try:
             asyncio.create_task(self.__loadActivity(token, force))
         except RuntimeError:
-            # 没有事件循环（测试 / 退出途中）：按已有数据画一遍就收工
+            # 没有事件循环（测试 / 退出途中）：不能一直挂着转圈，
+            # 按已有数据画一遍就收工
+            self.__activityLoading = False
             self.__renderActivity()
 
     async def __loadActivity(self, token: int, force: bool):
+        error = ''
+        rows = []
+
         try:
             rows = await loadFriendActivities(force)
         except Exception as e:
             logger.warning(f'好友动态加载失败: {e}', 'Overview')
-            return
+            error = '客户端可能没响应，稍后再试一次'
 
+        # 旧的一趟不许把新一趟的 loading 关掉
         if token != self.__activityToken:
             return
 
-        self.__activity = rows
-        # setTotal 自己会 emit pageChanged(0)，直接重画一次，不用再手动调
-        self.__activityPager.setTotal(len(rows))
+        self.__activityLoading = False
+        self.__activityError = error
+
+        if not error:
+            self.__activity = rows
+
+        # setTotal 自己会 emit pageChanged(0) → __renderActivity，
+        # 这里再调一次兜住「总数没变、pageChanged 没触发」的情况
+        self.__activityPager.setTotal(len(self.__activity))
+        self.__renderActivity()
+
+    # ---------------------------------------------------------------- 排序
+    @staticmethod
+    def __loadSortMode() -> str:
+        """读排序方式；配置读不到 / 值不认识时按自动排"""
+        try:
+            mode = str(cfg.get(cfg.activitySortMode) or SORT_AUTO)
+        except Exception:
+            mode = SORT_AUTO
+
+        return SORT_MANUAL if mode == SORT_MANUAL else SORT_AUTO
+
+    def activitySortMode(self) -> str:
+        return self.__activitySortMode
+
+    def __orderedActivity(self) -> list:
+        """按当前模式给出要显示的顺序（不动 favorites 文件）
+
+        自动排序：最近一局 → 连胜/连败绝对值 → KDA → 名字。
+        手动排序：就是 favorites 里的顺序（`self.__activity` 与之一致）。
+        """
+        items = list(self.__activity)
+
+        if self.__activitySortMode == SORT_MANUAL:
+            return items
+
+        return sorted(items, key=lambda item: (
+            -(item.get('lastGameAt') or 0),
+            -abs(item.get('streak') or 0),
+            -(item.get('kda') or 0),
+            item.get('name') or '',
+        ))
+
+    def __setActivitySortMode(self, mode: str):
+        mode = SORT_MANUAL if mode == SORT_MANUAL else SORT_AUTO
+
+        if mode != self.__activitySortMode:
+            self.__activitySortMode = mode
+
+            try:
+                cfg.set(cfg.activitySortMode, mode)
+            except Exception as e:
+                logger.warning(f'保存好友动态排序方式失败: {e}', 'Overview')
+
+        self.__sortHint.setVisible(mode == SORT_MANUAL)
+
+        # 已经画出来的行就地切 ↑↓ 的可见性，不重建（重建会重新解码头像）
+        for row in self.__activityRows:
+            row.setReorderMode(mode == SORT_MANUAL)
+
+        # 顺序本身变了（自动 ↔ 手动），整块重画一次
+        self.__renderActivity()
+
+    def __showSortMenu(self):
+        menu = self.__buildSortMenu()
+        # 从按钮下沿弹出来，别盖住按钮自己
+        origin = self.__sortButton.mapToGlobal(
+            QPoint(0, self.__sortButton.height() + 2))
+        menu.exec(origin)
+
+    def __buildSortMenu(self) -> CheckableMenu:
+        """排序菜单：自动 / 手动（单选）+ 分隔线 + 刷新
+
+        抽成独立方法是为了能在测试里拿到菜单对象检查勾选态 ——
+        `exec()` 会阻塞在事件循环里，测试里不该点开它。
+        """
+        menu = CheckableMenu(parent=self, indicatorType=MenuIndicatorType.RADIO)
+
+        auto = Action('自动排序', menu, checkable=True)
+        auto.setChecked(self.__activitySortMode == SORT_AUTO)
+        auto.triggered.connect(lambda: self.__setActivitySortMode(SORT_AUTO))
+        menu.addAction(auto)
+
+        manual = Action('手动排序', menu, checkable=True)
+        manual.setChecked(self.__activitySortMode == SORT_MANUAL)
+        manual.triggered.connect(lambda: self.__setActivitySortMode(SORT_MANUAL))
+        menu.addAction(manual)
+
+        menu.addSeparator()
+
+        refresh = Action('刷新好友动态', menu)
+        refresh.triggered.connect(lambda: self.__reloadActivity(force=True))
+        menu.addAction(refresh)
+
+        return menu
+
+    def __moveActivity(self, puuid: str, delta: int):
+        """手动排序：上移 / 下移一位，然后把**全量**顺序写回关注名单
+
+        注意写回的是跨页的完整顺序 —— 只写当前页的话，翻到第二页再调一次就会
+        把第一页的顺序覆盖掉。
+        """
+        order = [item.get('puuid') or '' for item in self.__activity]
+
+        if puuid not in order:
+            return
+
+        index = order.index(puuid)
+        target = index + delta
+
+        if target < 0 or target >= len(order):
+            return
+
+        order[index], order[target] = order[target], order[index]
+        byPuuid = {item.get('puuid') or '': item for item in self.__activity}
+        self.__activity = [byPuuid[key] for key in order if key in byPuuid]
+
+        try:
+            favorites.reorder(order)
+        except Exception as e:
+            # 存盘失败不影响这一屏的顺序，下次刷新会回到原样，记一条就够了
+            logger.warning(f'保存好友动态顺序失败: {e}', 'Overview')
+
+        # 移到别的页去了就跟着翻过去，否则用户会觉得「点了一下人没了」
+        size = max(1, self.__activityPager.perPage())
+        page = self.__activityPager.currentPage()
+
+        if target // size != page:
+            self.__activityPager.go(target // size)
+            return
+
+        self.__renderActivity()
 
     def __onModeChanged(self, index: int):
         self.__mode = index
@@ -841,16 +1147,14 @@ class OverviewInterface(SeraphineInterface):
             item = layout.takeAt(0)
             widget = item.widget()
             if widget:
+                # 先摘掉父级再 deleteLater：`deleteLater` 要等事件循环跑到
+                # DeferredDelete 才真正销毁，中间这段时间旧控件还挂在父级上
+                # 继续画 —— 连着重画两次（比如 updateInfo 之后紧跟
+                # __fitActivityRows）就会看到两套内容叠在一起
+                widget.setParent(None)
                 widget.deleteLater()
             elif item.layout():
                 self.__clear(item.layout())
-
-    def __emptyRow(self, text: str, height: int = 38) -> QLabel:
-        label = QLabel(text)
-        label.setFixedHeight(height)
-        label.setAlignment(Qt.AlignCenter)
-        label.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
-        return label
 
     def __renderActivity(self):
         self.__clear(self.__todayBox)
@@ -858,11 +1162,39 @@ class OverviewInterface(SeraphineInterface):
         # 旧「今日对战」的行列表留空：其它地方（含离线测试）还会遍历它
         self.__todayRows = []
 
+        # 三态优先：loading → error → empty。state 用 stretch=1 摆进列表区，
+        # 面板被拉伸时它跟着长高，内部弹簧把文案按在正中（原来是一个固定 60px
+        # 的 QLabel，面板一高，空文案就贴在上面、下面一大片空白）
+        if self.__activityLoading:
+            self.__activityCount.setVisible(False)
+            self.__todayBox.addWidget(self.__stateWidget(
+                LoadingState('正在加载好友动态…', '正在从客户端拉取关注对象的近况',
+                             height=0)), 1)
+            return
+
+        if self.__activityError:
+            self.__activityCount.setVisible(False)
+            state = self.__stateWidget(
+                ErrorState('好友动态没加载出来', self.__activityError, height=0))
+            state.retry.connect(lambda: self.__reloadActivity(force=True))
+            self.__todayBox.addWidget(state, 1)
+            return
+
         if not self.__activity:
             self.__activityCount.setVisible(False)
-            self.__todayBox.addWidget(self.__emptyRow(
-                '还没有关注的人 · 在任意生涯页点「关注」，这里就能看到他的近况',
-                60))
+            # 断开后没有数据，和「关注了 0 个人」是两件事：前者要告诉他去开客户端，
+            # 后者要告诉他去哪点「关注」
+            if not self.__clientOnline:
+                self.__todayBox.addWidget(self.__stateWidget(
+                    EmptyState('还没连上客户端',
+                               '启动客户端并登录后，这里会显示关注对象的近况',
+                               height=0)), 1)
+                return
+
+            self.__todayBox.addWidget(self.__stateWidget(
+                EmptyState('还没有关注的人',
+                           '在任意生涯页点「关注」，这里就能看到他的近况',
+                           height=0)), 1)
             return
 
         self.__activityCount.setText(f'{len(self.__activity)} 人')
@@ -870,16 +1202,57 @@ class OverviewInterface(SeraphineInterface):
 
         page = self.__activityPager.currentPage()
         size = self.__activityPager.perPage()
+        # 显示顺序按排序模式算；`self.__activity` 本身保持 favorites 的顺序，
+        # 手动排序才能一次写回全量顺序
+        ordered = self.__orderedActivity()
+        manual = self.__activitySortMode == SORT_MANUAL
+        total = len(ordered)
 
-        for item in self.__activity[page * size:(page + 1) * size]:
+        for offset, item in enumerate(ordered[page * size:(page + 1) * size]):
             row = FriendActivityRow(item)
             row.careerRequested.connect(self.openCareer)
             row.gameRequested.connect(self.__onActivityGame)
+            row.moveRequested.connect(self.__moveActivity)
+            row.setReorderMode(manual)
+            index = page * size + offset
+            row.setMoveState(canUp=index > 0, canDown=index < total - 1)
             self.__todayBox.addWidget(row)
             self.__activityRows.append(row)
 
         # 不加这根弹簧, QVBoxLayout 会把剩余高度平均摊到每行之间
         self.__todayBox.addStretch(1)
+
+    @staticmethod
+    def __stateWidget(state: QWidget) -> QWidget:
+        """三态控件的统一收尾：占满列表区、内容居中
+
+        `states._StateBase(expanding=True)` 本身已经是 Expanding 策略，这里再钉
+        一次是为了防调用方传了 `expanding=False`。配合调用处的
+        `addWidget(state, 1)`，面板被拉伸时三态会跟着长高 —— 这样面板高度由
+        外层 stretch 决定，不会因为「空态只有一个 60px 的 label」而塌下去。
+        """
+        state.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        return state
+
+    def __loadedPlaceholder(self, loadingTitle: str, loadingHint: str,
+                            emptyTitle: str, emptyHint: str) -> QWidget:
+        """[04]/[05] 的空位分三种，不能一律画成「没有数据」
+
+        1. 数据还没到（刚打开软件 / 刚登录）→ 转圈。这时候说「没有对局」
+           是骗人的，用户会以为战绩丢了；
+        2. 客户端没连上 → 「还没连上客户端」。**不能转圈**：用户没启动客户端
+           时一个永远转下去的圈比一句实话更糟；
+        3. 数据到了但确实是空 → 真空态。
+        """
+        if self.__infoLoaded:
+            return EmptyState(emptyTitle, emptyHint, height=0)
+
+        if self.__clientOnline:
+            return LoadingState(loadingTitle, loadingHint, height=0)
+
+        return EmptyState('还没连上客户端',
+                          '启动客户端并登录后，这里会显示你的对局记录',
+                          height=0)
 
     def __onActivityGame(self, game: dict, puuid: str):
         """点某一局 → 详情浮层
@@ -900,8 +1273,13 @@ class OverviewInterface(SeraphineInterface):
         self.__clear(self.__recordsBox)
 
         if not self.__records:
-            self.__recordsBox.addWidget(
-                self.__emptyRow('这个模式下还没有对局记录。', 60))
+            # 空态也占满列表区：面板高度由外层的 stretch 决定，
+            # 空态自己不撑开的话，面板看着就像缩水了
+            self.__recordsBox.addWidget(self.__stateWidget(
+                self.__loadedPlaceholder(
+                    '正在加载对局记录…', '客户端已连接，正在拉取最近的对局',
+                    '这个模式下还没有对局记录。',
+                    '换个模式看看，或者打完一局再刷新')), 1)
             return
 
         page = self.__recordsPager.currentPage()
@@ -920,7 +1298,10 @@ class OverviewInterface(SeraphineInterface):
         self.__clear(self.__champBox)
 
         if not self.__champions:
-            self.__champBox.addWidget(self.__emptyRow('还没有英雄记录。', 60))
+            self.__champBox.addWidget(self.__stateWidget(
+                self.__loadedPlaceholder(
+                    '正在加载常用英雄…', '客户端已连接，正在统计最近常用的英雄',
+                    '还没有英雄记录。', '打完一局之后这里会列出常用英雄')), 1)
             return
 
         page = self.__champPager.currentPage()

@@ -36,6 +36,8 @@ DARK = {
     'chipBg': '#12FFFFFF',
     'track': '#1AFFFFFF',
     'hover': '#0DFFFFFF',
+    # 按下态比悬停再深一档：只有 5% 白的 hover 被按下去几乎看不出反馈
+    'hoverStrong': '#24FFFFFF',
     'panel': '#09FFFFFF',
     'shadow': '#59000000',
 }
@@ -65,6 +67,8 @@ LIGHT = {
     'chipBg': '#0F0F141D',
     'track': '#140F141D',
     'hover': '#0A0F141D',
+    # 浅底上按下去要更明显，又不能压过 #line：取 12% 的墨色
+    'hoverStrong': '#1F0F141D',
     'panel': '#060F141D',
     'shadow': '#1415223A',
 }

@@ -105,3 +105,35 @@ def toggle(entry: dict) -> bool:
 
 def remove(puuid: str):
     save([item for item in load() if item['puuid'] != puuid])
+
+
+def reorder(puuids) -> list:
+    """按给定顺序重排名单，返回重排后的这份（已落盘）
+
+    `puuids` 是总览页 [03] 手动排序算出来的**全量**顺序。两条保护：
+
+    * 名单里没有的 puuid 直接忽略（他可能刚被取消关注）；
+    * `puuids` 里没提到的、名单里却有的人都**追加在末尾** —— 宁可顺序不完美，
+      也不能因为一次排序把关注的人弄丢。
+    """
+    items = load()
+    byPuuid = {item['puuid']: item for item in items}
+
+    ordered = []
+    seen = set()
+
+    for puuid in puuids or []:
+        puuid = str(puuid or '').strip()
+
+        if not puuid or puuid in seen:
+            continue
+
+        seen.add(puuid)
+        entry = byPuuid.get(puuid)
+
+        if entry is not None:
+            ordered.append(entry)
+
+    ordered.extend(item for item in items if item['puuid'] not in seen)
+    save(ordered)
+    return ordered

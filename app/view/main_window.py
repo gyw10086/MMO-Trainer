@@ -101,6 +101,12 @@ class MainWindow(FluentWindow):
         self.careerInterface = CareerInterface(self)
         self.searchInterface = SearchInterface(self)
         self.gameInfoInterface = GameInfoInterface(self)
+        # 页头切「按队列过滤」后要按新规则重拉一次当前对局。
+        # 过滤发生在数据层（拉战绩时就按队列筛，凑不够 11 场会往前翻页），
+        # 只重画 UI 是换不出来的。这里必须包一层 create_task ——
+        # 直接把 async def 交给页面，调用方不会 await，方法体一行都不执行
+        self.gameInfoInterface.reloadRequester = (
+            lambda: asyncio.create_task(self.__reloadGameInfo()))
         self.auxiliaryFuncInterface = AuxiliaryInterface(self)
         self.settingInterface = SettingInterface(self)
 
@@ -1424,6 +1430,65 @@ class MainWindow(FluentWindow):
         currentSummonerId = self.currentSummoner['summonerId']
         info = await parseAllyGameInfo(cSession, currentSummonerId, queueId, useSGP=True)
         self.gameInfoInterface.updateAllySummoners(info)
+
+    async def __reloadGameInfo(self):
+        """对局信息页切了「按队列过滤」→ 按当前阶段重拉一次
+
+        为什么不能只重画：过滤是在 `parseSummonerGameInfo` 里做的（拉战绩时
+        就按队列筛，凑不够 11 场会继续往前翻页）。已经拉到手的 11 场是过滤
+        后的结果，页面无论怎么重画都变不出别的队列来。
+
+        选人阶段重拉友方即可（敌方在这个阶段本来就只查英雄不查战绩）；
+        对局中两边都要重拉，否则一半卡片还是旧筛选。
+        """
+        try:
+            cSession = await connector.getChampSelectSession()
+        except Exception:
+            cSession = None
+
+        currentSummonerId = self.currentSummoner.get('summonerId')
+
+        if not currentSummonerId:
+            return
+
+        if cSession and cSession.get('myTeam'):
+            try:
+                gSession = await connector.getGameflowSession()
+                queueId = gSession['gameData']['queue']['id']
+            except Exception:
+                queueId = None
+
+            try:
+                info = await parseAllyGameInfo(
+                    cSession, currentSummonerId, queueId, useSGP=True)
+            except Exception as e:
+                logger.warning(f'切队列筛选后重拉友方失败: {e}', TAG)
+                return
+
+            self.gameInfoInterface.updateAllySummoners(info)
+            return
+
+        try:
+            gSession = await connector.getGameflowSession()
+        except Exception:
+            gSession = None
+
+        if not gSession or gSession.get('phase') not in ('GameStart',
+                                                         'InProgress'):
+            return
+
+        for side in ('ally', 'enemy'):
+            try:
+                info = await parseGameInfoByGameflowSession(
+                    gSession, currentSummonerId, side, useSGP=True)
+            except Exception as e:
+                logger.warning(f'切队列筛选后重拉 {side} 失败: {e}', TAG)
+                continue
+
+            if side == 'ally':
+                self.gameInfoInterface.updateAllySummoners(info)
+            else:
+                self.gameInfoInterface.updateEnemySummoners(info)
 
     # 英雄选择时，英雄改变 / 楼层改变时触发
     @asyncSlot(dict)

@@ -10,7 +10,7 @@
 数据由 `app/lol/game_data.py` 归一化后传入, 本模块不碰任何网络请求。
 """
 
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import (QColor, QPainter, QPainterPath, QPen, QPixmap)
 from PyQt5.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect,
                              QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
@@ -644,6 +644,8 @@ class PlayerCard(QFrame):
     clicked = pyqtSignal(dict)
     # 点了某一格战绩: (那一场的数据, 卡片自己)
     gameClicked = pyqtSignal(dict, object)
+    # 空战绩卡上点了「看全部」: 请求把队列筛选切回全部
+    filterCleared = pyqtSignal()
 
     # 窄窗降级阈值: 先砍标签, 再砍段位, 最后砍第三行, 保证"名字 + 胜率"永远可读
     BREAKPOINT_TAG = 400
@@ -738,6 +740,10 @@ class PlayerCard(QFrame):
         self.gamesSummaryLabel = QLabel(self)
         self.gamesSummaryLabel.setObjectName("GamesSummary")
         self.gamesSummaryLabel.setTextFormat(Qt.RichText)
+        # 空战绩时这行会变成「最近无双排记录 · 看全部」，要能点。
+        # QLabel 实例直接赋 mouseReleaseEvent 不生效（PyQt 调的是 C++
+        # 虚函数，不查实例字典），走 eventFilter 才拦得住
+        self.gamesSummaryLabel.installEventFilter(self)
 
         self.gamesBlock = QWidget(self)
         self.gamesBlock.setMinimumWidth(RecentGames.FULL_WIDTH)
@@ -1070,10 +1076,26 @@ class PlayerCard(QFrame):
             self.gamesSummaryLabel.setToolTip(
                 f'近 {len(games)} 场场均\n{stats}' if stats else '')
         else:
-            self.gamesSummaryLabel.setText(
-                f"<span style='color:{color('textMuted')}'>"
-                f"近{RecentGames.MAX}场 —</span>")
-            self.gamesSummaryLabel.setToolTip('')
+            hint = self.data.get('filterHint') or ''
+
+            if hint:
+                # 被队列筛选过滤空了：说清楚是「这个队列没有记录」，并给一条
+                # 回全部的路。不写这句的话，用户看到「近5场 —」会以为工具
+                # 没查到数据，其实是他自己刚把乱斗筛掉了
+                self.gamesSummaryLabel.setText(
+                    f"<span style='color:{color('textMuted')}'>"
+                    f"最近无{hint}记录</span>"
+                    f"<span style='color:{color('lineStrong')}'> · </span>"
+                    f"<span style='color:{color('brand')}'>看全部</span>")
+                self.gamesSummaryLabel.setToolTip(
+                    f'当前只看{hint}。点这里切回所有队列')
+                self.gamesSummaryLabel.setCursor(Qt.PointingHandCursor)
+            else:
+                self.gamesSummaryLabel.setText(
+                    f"<span style='color:{color('textMuted')}'>"
+                    f"近{RecentGames.MAX}场 —</span>")
+                self.gamesSummaryLabel.setToolTip('')
+                self.gamesSummaryLabel.setCursor(Qt.ArrowCursor)
 
         self.recentGames.setGames(games)
 
@@ -1215,6 +1237,22 @@ class PlayerCard(QFrame):
         self.__layoutForWidth(self.width())
 
     # ------------------------------------------------------------------ 交互
+
+    def eventFilter(self, obj, event):
+        """只拦战绩摘要行上的「看全部」
+
+        有筛选、且这个人过滤后一场都不剩时，摘要行会写成
+        「最近无排位记录 · 看全部」，点它把页面筛选切回全部。
+        没筛选时这行是普通文字，事件照常放过去（否则整卡点击会被吃掉）。
+        """
+        if obj is self.gamesSummaryLabel:
+            if event.type() == QEvent.MouseButtonRelease and self.data.get('filterHint'):
+                if event.button() == Qt.LeftButton:
+                    self.filterCleared.emit()
+                    event.accept()
+                    return True
+
+        return super().eventFilter(obj, event)
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):

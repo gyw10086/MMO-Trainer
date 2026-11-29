@@ -7,6 +7,7 @@ from PyQt5.QtCore import QObject
 
 from .exceptions import SummonerRankInfoNotFound
 from .positions import fromItems, fromSGP, lookup, resolve, resolveOne
+from .queue_filter import gameQueueId, resolveQueueIds
 from ..common.config import cfg, Language
 from ..common.logger import logger
 from ..lol.connector import connector
@@ -1065,7 +1066,10 @@ async def parseAllyGameInfo(session, currentSummonerId, queueID, useSGP=False):
                  for summoner in summoners}
     order = [summoner['summonerId'] for summoner in summoners]
 
-    return {'summoners': summoners, 'champions': champions, 'order': order, "isAram": session.get('benchEnabled', False)}
+    return {'summoners': summoners, 'champions': champions, 'order': order,
+            'isAram': session.get('benchEnabled', False),
+            # 页面要拿它做「跟随本局」的队列过滤与空态文案
+            'queueId': queueID}
 
 
 async def parseEnemyGameInfo(session):
@@ -1182,7 +1186,8 @@ async def parseGameInfoByGameflowSession(session, currentSummonerId, side, useSG
                  for summoner in summoners}
     order = [summoner['summonerId'] for summoner in summoners]
 
-    return {'summoners': summoners, 'champions': champions, 'order': order}
+    return {'summoners': summoners, 'champions': champions, 'order': order,
+            'queueId': queueId}
 
 
 GAME_ROLES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
@@ -1336,24 +1341,34 @@ async def parseSummonerGameInfo(item, queueId, currentSummonerId):
         origGamesInfo = await connector.getSummonerGamesByPuuid(
             puuid, 0, 14)
 
-        queueFilterList = cfg.get(cfg.queueFilter)
-        queueIds = queueFilterList.get(f"{queueId}")
-        if queueIds:
-            origGamesInfo["games"] = [
-                game for game in origGamesInfo["games"] if game["queueId"] in queueIds]
+        # 按对局信息页的筛选方式过滤（见 queue_filter.py）。
+        # `None` = 不过滤：全部模式，或本局队列认不出来 —— 两种都不该
+        # 把这个人最近的对局清掉
+        queueIds = resolveQueueIds(queueId)
+        # 过滤前一共多少场：过滤后变成 0 时，页面要靠它区分「被筛空了」
+        # 和「本来就没战绩」（敌方在选人阶段压根不查战绩）
+        gamesTotal = len(origGamesInfo["games"])
 
+        if queueIds is not None:
+            origGamesInfo["games"] = [
+                game for game in origGamesInfo["games"]
+                if gameQueueId(game) in queueIds]
+
+            # 过滤后不够 11 场就继续往前翻：只取 15 场的话，一个最近泡在
+            # 乱斗里的人切到「只看排位」会只剩一两场，看着像没数据
             begIdx = 15
             while len(origGamesInfo["games"]) < 11 and begIdx <= 70:
                 endIdx = begIdx + 5
                 new = (await connector.getSummonerGamesByPuuid(puuid, begIdx, endIdx))["games"]
 
                 for game in new:
-                    if game["queueId"] in queueIds:
+                    if gameQueueId(game) in queueIds:
                         origGamesInfo['games'].append(game)
 
                 begIdx = endIdx + 1
     except:
         gamesInfo = []
+        gamesTotal = 0
     else:
         games = origGamesInfo["games"][:11]
         positions = await resolve(puuid, games)
@@ -1393,6 +1408,8 @@ async def parseSummonerGameInfo(item, queueId, currentSummonerId):
         "level": summoner["summonerLevel"],
         "rankInfo": rankInfo,
         "gamesInfo": gamesInfo,
+        # 过滤前的总场次：页面用它判断「最近无 X 记录」是不是筛出来的
+        "gamesTotal": gamesTotal,
         "xpSinceLastLevel": summoner["xpSinceLastLevel"],
         "xpUntilNextLevel": summoner["xpUntilNextLevel"],
         "puuid": puuid,
@@ -1435,11 +1452,14 @@ async def getSummonerGamesInfoViaSGP(item, queueID, currentSummonerId):
     try:
         origGamesInfo = await connector.getSummonerGamesByPuuidViaSGP(puuid, 0, 14)
 
-        queueFilterList = cfg.get(cfg.queueFilter)
-        queueIds = queueFilterList.get(f"{queueID}")
-        if queueIds:
+        queueIds = resolveQueueIds(queueID)
+        # 同 LCU 路径：记下过滤前的场次，页面靠它区分「筛空了」和「本来没有」
+        gamesTotal = len(origGamesInfo["games"])
+
+        if queueIds is not None:
             origGamesInfo["games"] = [
-                game for game in origGamesInfo["games"] if game['json']["queueId"] in queueIds]
+                game for game in origGamesInfo["games"]
+                if gameQueueId(game) in queueIds]
 
             begIdx = 15
             while len(origGamesInfo["games"]) < 11 and begIdx <= 70:
@@ -1447,12 +1467,13 @@ async def getSummonerGamesInfoViaSGP(item, queueID, currentSummonerId):
                 new = (await connector.getSummonerGamesByPuuidViaSGP(puuid, begIdx, endIdx))["games"]
 
                 for game in new:
-                    if game['json']["queueId"] in queueIds:
+                    if gameQueueId(game) in queueIds:
                         origGamesInfo['games'].append(game)
 
                 begIdx = endIdx + 1
     except:
         gamesInfo = []
+        gamesTotal = 0
     else:
         games = origGamesInfo['games']
 
@@ -1523,6 +1544,7 @@ async def getSummonerGamesInfoViaSGP(item, queueID, currentSummonerId):
         "level": summoner["level"],
         "rankInfo": rankInfo,
         "gamesInfo": gamesInfo,
+        "gamesTotal": gamesTotal,
         "xpSinceLastLevel": summoner["expPoints"],
         "xpUntilNextLevel": summoner["expToNextLevel"],
         "puuid": puuid,

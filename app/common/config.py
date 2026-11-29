@@ -98,6 +98,14 @@ class Config(QConfig):
     # 「我的关注」名单，内容是 JSON 数组。用字符串存，坏了大不了当空表，
     # 不会连累整份配置加载失败
     favoritePlayers = ConfigItem("Functions", "FavoritePlayers", "[]")
+    # 好友动态（总览 [03]）的排序方式：
+    #   auto   = 最近一局 → 连胜/连败 → KDA → 名字，刷新时跟着数据重排
+    #   manual = 按用户点 ↑↓ 定下的顺序，存在上面的 FavoritePlayers 顺序里
+    # 用 OptionsConfigItem 而不是裸 ConfigItem：读到 "Auto" / 空串 / 手改错的
+    # 值时能自动纠正回 auto，不用在界面代码里到处判
+    activitySortMode = OptionsConfigItem(
+        "Functions", "ActivitySortMode", "auto",
+        OptionsValidator(["auto", "manual"]))
     apiConcurrencyNumber = RangeConfigItem("Functions", "ApiConcurrencyNumber", 1,
                                            RangeValidator(1, 100), restart=True)
 
@@ -297,6 +305,18 @@ class Config(QConfig):
     autoSetSummonerSpellSup = ConfigItem(
         "Functions", "AutoSetSummonerSpellSup", [54, 54])
 
+    # 对局信息页「按队列过滤战绩」的方式：
+    #   auto   = 跟随本局（打排位只看排位、打乱斗只看乱斗）—— 默认
+    #   all    = 不过滤
+    #   ranked = 只看排位（单双 + 灵活）
+    #   aram   = 只看大乱斗（450 / 2400 / 2450 同族）
+    #   custom = 走下面 queueFilter 那套细配规则
+    gameInfoQueueFilter = OptionsConfigItem(
+        "Functions", "GameInfoQueueFilter", "auto",
+        OptionsValidator(["auto", "all", "ranked", "aram", "custom"]))
+
+    # 细配规则：键是**本局**队列号，值是「只看这些队列」。只有
+    # gameInfoQueueFilter == "custom" 时才生效，否则一律按上面那五档走
     queueFilter = ConfigItem("Functions", "QueueFilter", {
         "420": [],
         "430": [],
@@ -308,7 +328,7 @@ class Config(QConfig):
 
 YEAR = 2023
 AUTHOR = "gyw10086"
-VERSION = "2.2.52"
+VERSION = "2.2.54"
 BETA = None
 
 # 首启安全说明的版本号：**加一条说明就把这个数 +1**，老用户下次启动会再看到一次

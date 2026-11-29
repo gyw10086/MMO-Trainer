@@ -204,6 +204,9 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
         'fateFlag': info.get('fateFlag'),
         'mains': topChampions(games),
         'games': games,
+        # 过滤前的总场次（0 = 这个人本来就没战绩，不是被筛掉的）
+        'gamesTotal': (info.get('gamesTotal')
+                       if info.get('gamesTotal') is not None else len(games)),
         'pickState': info.get('pickState') or '',
     }
 

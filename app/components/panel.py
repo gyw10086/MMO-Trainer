@@ -13,7 +13,8 @@ PyQt 里 Python 子类的 QSS 类名匹配不稳定，属性选择器是可靠�
 """
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
+                             QVBoxLayout, QWidget)
 
 from app.common.design_tokens import color, font, mono
 
@@ -37,6 +38,11 @@ class Panel(QFrame):
         super().__init__(parent)
         self.setProperty('panel', True)
         self.__primary = primary
+
+        # 纵向 Expanding：面板在布局里没人给 stretch 时（或者内容 sizeHint 很小
+        # 时）也能吃掉余量。默认的 Preferred 会让它停在 sizeHint 上 ——
+        # 「空数据时 [04] 我的战绩整块塌下去」就是这一层引起的
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
 
         if primary:
             self.setProperty('primary', True)

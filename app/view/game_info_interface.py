@@ -41,6 +41,9 @@ from app.lol.game_data import (alignByPosition, averageWinRate, buildBadges,
 from app.lol.opgg import opgg
 from app.lol.player_db import TAG_PRESETS, playerDB
 from app.lol.premade import detectGroups, groupsFromColors, mergeGroups
+from app.lol.queue_filter import (MODE_ALL, MODE_AUTO, MODE_LABELS,
+                                  currentMode, emptyHint, modeLabel,
+                                  queueLabel, resolveQueueIds)
 from app.lol.tools import parseSummonerOrder
 
 PHASE_TEXT = {
@@ -668,6 +671,8 @@ class TeamBoard(QFrame):
 
     cardClicked = pyqtSignal(dict, object)
     gameClicked = pyqtSignal(dict, object)
+    # 卡片上点了「看全部」—— 页面据此把队列筛选切回全部
+    filterCleared = pyqtSignal()
 
     def __init__(self, side: str, title: str, parent=None):
         super().__init__(parent)
@@ -680,6 +685,9 @@ class TeamBoard(QFrame):
         self.keys = []
         # 由页面按可用高度统一下发, 新建的卡片要跟着当前档位
         self.density = 'full'
+        # 当前队列筛选的说明（如「排位」）；空串 = 没筛选。
+        # 新卡统一从这里取，省得每条建卡路径各注入一遍
+        self.filterHint = ''
 
         self.__initWidget()
         self.__initLayout()
@@ -727,6 +735,20 @@ class TeamBoard(QFrame):
         """整列重建 (切换对局 / 换边时)"""
         keys = [c.get('key') for c in cards]
 
+        # 筛选说明先注进去：下面「还是同一批人」会走 updateCards，那条路径
+        # 不经过建卡循环，漏掉这一步就会一直带着上一次的提示。card 里带了
+        # 这个键，updateCards 的 {**旧, **新} 才会把它覆盖掉
+        for card in cards:
+            card['phase'] = phase
+
+            if 'filterHint' not in card:
+                # 只有「本来有战绩、被队列筛空了」才提示。敌方在选人阶段
+                # 压根不查战绩（gamesTotal 是 0），给他们挂「最近无排位记录
+                # · 看全部」会让人以为是筛选筛掉的
+                card['filterHint'] = (self.filterHint
+                                      if card.get('gamesTotal')
+                                      and not card.get('games') else '')
+
         # summonerId 缺失时每张卡的 key 都是 0，keys 看起来"没变"，
         # 走 updateCards 只会刷新 cardsByKey[0]（最后一张），其余四张
         # 停在上一局 —— 表现为"新开一局还是上一把的人"。
@@ -740,8 +762,6 @@ class TeamBoard(QFrame):
         self.__clearCards()
 
         for card in cards:
-            card['phase'] = phase
-
             widget = PlayerCard(self.side, self)
             widget.setCompact(cfg.get(cfg.gameInfoCompact))
             widget.setDensity(self.density)
@@ -750,6 +770,7 @@ class TeamBoard(QFrame):
                 lambda data, w=widget: self.cardClicked.emit(data, w))
             widget.gameClicked.connect(
                 lambda game, w=widget: self.gameClicked.emit(game, w))
+            widget.filterCleared.connect(self.filterCleared)
 
             self.cardsLayout.addWidget(widget)
 
@@ -1030,6 +1051,13 @@ class GameInfoInterface(SeraphineInterface):
         # 已经查过的英雄 (含查到空结果的), 不再重复请求
         self.counterDone = set()
 
+        # 本局队列：下拉里「跟随本局」的含义、空态文案都靠它。
+        # 由 updateAllySummoners / updateEnemySummoners 从数据里带回
+        self.queueId = 0
+        # 切换筛选后要不要重拉整页，由主窗口注入（见 queueFilterChanged）。
+        # 没注入时退化成「只重画不重拉」，测试里就是这种情况
+        self.reloadRequester = None
+
         self.__initWidget()
         self.__initLayout()
         self.__applyStyle()
@@ -1069,6 +1097,21 @@ class GameInfoInterface(SeraphineInterface):
             max(0, self.sortCombo.findData(cfg.get(cfg.gameInfoSort))))
         self.sortCombo.currentIndexChanged.connect(self.__onSortChanged)
 
+        # 战绩按队列过滤：默认「跟随本局」—— 打排位就只看这几个人的排位，
+        # 打乱斗就只看乱斗，不会把两种战绩混在一列里
+        self.filterCombo = ComboBox(self.container)
+
+        for mode, label in MODE_LABELS:
+            self.filterCombo.addItem(label, userData=mode)
+
+        self.filterCombo.setCurrentIndex(
+            max(0, self.filterCombo.findData(currentMode())))
+        self.filterCombo.setToolTip(
+            '按队列过滤每个人右边的近期战绩\n'
+            '「跟随本局」= 本局是排位只看排位，是大乱斗只看大乱斗')
+        self.filterCombo.currentIndexChanged.connect(
+            self.__onQueueFilterChanged)
+
         self.compactButton = TransparentTogglePushButton('紧凑', self.container)
         self.compactButton.setCheckable(True)
         self.compactButton.setChecked(cfg.get(cfg.gameInfoCompact))
@@ -1086,6 +1129,9 @@ class GameInfoInterface(SeraphineInterface):
         self.redBoard.cardClicked.connect(self.__onCardClicked)
         self.blueBoard.gameClicked.connect(self.__onGameClicked)
         self.redBoard.gameClicked.connect(self.__onGameClicked)
+        # 卡片上「最近无排位记录 · 看全部」→ 切回全部队列
+        self.blueBoard.filterCleared.connect(self.clearQueueFilter)
+        self.redBoard.filterCleared.connect(self.clearQueueFilter)
 
         self.setWidget(self.container)
         self.setWidgetResizable(True)
@@ -1104,6 +1150,7 @@ class GameInfoInterface(SeraphineInterface):
         header.addSpacing(2)
         header.addWidget(self.hintLabel)
         header.addStretch(1)
+        header.addWidget(self.filterCombo)
         header.addWidget(self.sortCombo)
         header.addWidget(self.compactButton)
 
@@ -1129,6 +1176,7 @@ class GameInfoInterface(SeraphineInterface):
         self.__tailStretch = layout.count() - 1
 
         self.__updateHeader()
+        self.__syncFilterCombo()
         self.__updateEmptyState()
 
     # ------------------------------------------------------------------ 样式
@@ -1274,8 +1322,13 @@ class GameInfoInterface(SeraphineInterface):
             return
 
         self.isAram = info.get('isAram', False)
+        self.queueId = info.get('queueId') or self.queueId
         self.allyChampions = info['champions']
         self.allyOrder = info['order']
+
+        # 先同步筛选说明，再建卡 —— setCards 只给还没有 filterHint 的卡
+        # 注入，晚一步就会带上上一次的旧提示
+        self.__syncFilterCombo()
 
         cards = [cardFromSummoner(s, 'blue') for s in info['summoners']]
 
@@ -1288,6 +1341,8 @@ class GameInfoInterface(SeraphineInterface):
         if not info or len(info['summoners']) > 5:
             return
 
+        self.queueId = info.get('queueId') or self.queueId
+        self.__syncFilterCombo()
         cards = [cardFromSummoner(s, 'red') for s in info['summoners']]
 
         # 敌方既没有分路也没有段位, 唯一有意义的定位是"第几手", 补上楼层号
@@ -1672,6 +1727,86 @@ class GameInfoInterface(SeraphineInterface):
                 [c['key'] for c in sortCards(blue, mode)])
             self.redBoard.reorder(
                 [c['key'] for c in sortCards(red, mode)])
+
+    def __onQueueFilterChanged(self, *_):
+        """切换「按队列过滤」
+
+        过滤是在**数据层**做的（`tools.parseSummonerGameInfo` 里会边过滤边
+        往前翻页，凑够 11 场），所以这里不能只重画 —— 必须让主窗口重新拉
+        一遍当前对局，否则会出现「切到只看排位，但列表还是刚才那批」。
+        """
+        mode = self.filterCombo.currentData() or MODE_AUTO
+        cfg.set(cfg.gameInfoQueueFilter, mode)
+        self.__syncFilterCombo()
+
+        if callable(self.reloadRequester):
+            self.reloadRequester()
+        else:
+            # 没有重拉通道（测试 / 已不在对局中）：文案改对就够了，
+            # 数据等下一次刷新自然按新规则过滤
+            self.__refreshSummary()
+
+    def __activeFilterHint(self) -> str:
+        """当前筛选**真的会过滤掉东西**时，返回给用户看的队列名；否则空串
+
+        `resolveQueueIds` 返回 None 的三个场合（全部模式 / 本局队列认不出 /
+        自定义规则没配）都算「没在过滤」，这时卡片不该写「最近无 X 记录」——
+        那会让人以为是被筛掉的，其实是本来就没有
+        """
+        mode = self.filterCombo.currentData() or MODE_AUTO
+
+        if resolveQueueIds(self.queueId, mode) is None:
+            return ''
+
+        return emptyHint(mode, self.queueId)
+
+    def __syncFilterCombo(self):
+        """给「跟随本局」补上本局队列名，用户不用自己猜现在看的是什么"""
+        index = self.filterCombo.findData(MODE_AUTO)
+
+        if index >= 0:
+            name = queueLabel(self.queueId)
+            label = f'跟随本局 · {name}' if name else '跟随本局'
+
+            try:
+                if self.filterCombo.itemText(index) != label:
+                    self.filterCombo.setItemText(index, label)
+            except Exception:
+                pass
+
+        hint = self.__activeFilterHint()
+        board = getattr(self, 'blueBoard', None)
+
+        if board is not None:
+            board.filterHint = hint
+            self.redBoard.filterHint = hint
+
+        self.filterCombo.setToolTip(
+            '按队列过滤每个人右边的近期战绩\n'
+            f'当前：{modeLabel(self.filterCombo.currentData())}'
+            + (f'（本局：{queueLabel(self.queueId)}）'
+               if queueLabel(self.queueId) else ''))
+
+    def filterHint(self) -> str:
+        """当前筛选的人话说明；没在过滤时是空串
+
+        注意不能直接 `emptyHint(...)` —— 「全部」模式和「本局队列认不出」
+        两种情况都不在过滤，给出「最近无 X 记录」会让人以为是被筛掉的
+        """
+        return self.__activeFilterHint()
+
+    def clearQueueFilter(self):
+        """卡片上「看全部」：切回全部模式并重拉
+
+        对外暴露成方法而不是让卡片直接改下拉，是因为卡片不该知道页面长什么样。
+        """
+        index = self.filterCombo.findData(MODE_ALL)
+
+        if index >= 0 and self.filterCombo.currentIndex() != index:
+            # 走 setCurrentIndex 会触发 __onQueueFilterChanged，存配置 + 重拉
+            self.filterCombo.setCurrentIndex(index)
+        else:
+            self.filterCombo.setCurrentIndex(index if index >= 0 else 0)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

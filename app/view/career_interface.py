@@ -40,6 +40,7 @@ from app.view.dialogs.teammates import TeammatesDialog
 from app.components.rank_card import RankCard
 from app.components.segment import SegmentControl
 from app.components.seraphine_interface import SeraphineInterface
+from app.components.states import EmptyState, LoadingState
 from app.lol.connector import connector
 from app.lol.positions import resolve as resolvePositions
 from app.lol.tools import (getRecentChampions, getRecentTeammates,
@@ -269,6 +270,11 @@ class CareerInterface(SeraphineInterface):
         self.__champRows = 5
         # 从「常用英雄」全部弹窗点进来的筛选；None = 不筛
         self.__champFilter = None
+        # 切到还没缓存的模式时的加载态（列表区显示 LoadingState，不是空态）
+        self.__gamesLoading = False
+        self.__gamesLoadingTitle = '对局'
+        # 最近队友是另一次异步统计：结果没回来前显示「正在统计」，不是「没有队友」
+        self.__teamLoading = True
         # 各队列的 20 场缓存：切回来不用重新拉。0 号（全部）走 allGames
         self.__modeCache = {}
         # 趟号：连点单双 / 灵活时，只有最后一趟的结果能落地
@@ -367,6 +373,10 @@ class CareerInterface(SeraphineInterface):
         root.addWidget(self.__buildRankRow())
         root.addWidget(self.__buildRecent())
         root.addLayout(self.__buildMain(), 1)
+
+        # 「最近队友」是另一次异步统计：先把加载态摆上，否则这块在数据回来前
+        # 是一片空白（看着像面板没加载出来）
+        self.__renderTeammates()
 
     def __buildIdentity(self) -> QWidget:
         bar = _PrimaryCard()
@@ -719,6 +729,7 @@ class CareerInterface(SeraphineInterface):
 
         self.setLoadingPageEnabled(True)
         self.recentTeammatesInfo = None
+        self.__teamLoading = True
 
         # 任何一步抛异常都要把 loading 页收掉：卡在转圈上比报错更像"点了没反应"；
         # 同时弹一条提示 —— 静默变空白比报错更难查（用户只会说「数据全没了」）
@@ -826,6 +837,10 @@ class CareerInterface(SeraphineInterface):
 
         if self.allGames:
             asyncio.create_task(self.__updateRecentTeammates())
+        else:
+            # 一场都没有：没有统计可做，直接收起加载态，别一直转圈
+            self.__teamLoading = False
+            self.__renderTeammates()
 
     # ------------------------------------------------------------------ 渲染
     def __identitySubText(self, total: int, wins: int, losses: int) -> str:
@@ -986,6 +1001,7 @@ class CareerInterface(SeraphineInterface):
         return games
 
     def __applyModeGames(self, games, champions=None):
+        self.__gamesLoading = False
         self.currentGames = list(games or [])
 
         if champions is not None:
@@ -1011,17 +1027,22 @@ class CareerInterface(SeraphineInterface):
         self.__renderGames()
 
     def __showModeLoading(self, index: int):
-        """切到还没缓存的队列时，列表区给一句「正在加载」，别留上一个模式的行"""
+        """切到还没缓存的队列时，列表区给一句「正在加载」，别留上一个模式的行
+
+        `__gamesLoading` 必须单独记：`pager.setTotal(0)` 会立刻 emit
+        `pageChanged(0)` → `__renderGames()`，没有这个标志的话加载文案在同一个
+        调用栈里就被「这个模式下还没有对局记录」覆盖掉了 —— 用户看到的永远是
+        空状态，不是加载中。
+        """
         title = self.MODES[index][0] if 0 <= index < len(self.MODES) else ''
 
+        self.__gamesLoading = True
+        self.__gamesLoadingTitle = title or '对局'
         self.currentGames = []
         self.champions = []
         self.filtered = []
 
-        self.__clear(self.gamesBox)
-        self.gamesBox.addWidget(self.__emptyRow(f'正在加载{title}…', 80))
-        self.gamesBox.addStretch(1)
-
+        # setTotal 自己会重画一次列表区（loading 态占满列表区、文字居中）
         self.pager.setTotal(0)
         self.__renderSummary()
         self.__renderRecent()
@@ -1031,8 +1052,18 @@ class CareerInterface(SeraphineInterface):
         self.__clear(self.gamesBox)
         self.__rows = []
 
+        if self.__gamesLoading:
+            self.gamesBox.addWidget(
+                LoadingState(f'正在加载{self.__gamesLoadingTitle}…',
+                             '正在向客户端请求这个模式的对局', height=0), 1)
+            return
+
         if not self.filtered:
-            self.gamesBox.addWidget(self.__emptyRow('这个模式下还没有对局记录', 80))
+            # 空态不是「一个 80px 的死标签」：它要吃掉列表区的所有高度，
+            # 否则面板被拉伸时下面会空出一大块、看着像列表没加载完
+            self.gamesBox.addWidget(
+                EmptyState('这个模式下还没有对局记录',
+                           '换个模式看看，或者打完一局再刷新', height=0), 1)
             return
 
         page = self.pager.currentPage()
@@ -1051,7 +1082,9 @@ class CareerInterface(SeraphineInterface):
 
         self.__champMore.setEnabled(bool(self.champions))
         if not self.champions:
-            self.champBox.addWidget(self.__emptyRow('还没有英雄记录', 60))
+            self.champBox.addWidget(
+                EmptyState('还没有英雄记录', '打完一局之后这里会列出常用英雄',
+                           height=0), 1)
             return
 
         self.champCount.setText(f'{len(self.champions)} 个')
@@ -1106,9 +1139,20 @@ class CareerInterface(SeraphineInterface):
         info = self.recentTeammatesInfo or {}
         summoners = info.get('summoners') or []
 
+        if self.__teamLoading:
+            # 队友是另一次异步统计，第一次结果没回来之前不能画成「没有队友」
+            self.teamBox.addWidget(
+                LoadingState('正在统计最近队友…', '按最近的对局找出同队最多的人',
+                             height=0), 1)
+            self.teamCount.setText('')
+            self.__teamMore.setEnabled(False)
+            return
+
         if not summoners:
-            self.teamBox.addWidget(self.__emptyRow(
-                f'最近 {len(self.allGames)} 场没有重复队友', 60))
+            self.teamBox.addWidget(
+                EmptyState(f'最近 {len(self.allGames)} 场没有重复队友',
+                           '和朋友一起排几局，这里会列出同队最多的人',
+                           height=0), 1)
             self.teamCount.setText('')
             self.__teamMore.setEnabled(False)
             return
@@ -1268,6 +1312,7 @@ class CareerInterface(SeraphineInterface):
         except Exception:
             self.recentTeammatesInfo = None
 
+        self.__teamLoading = False
         self.__renderTeammates()
 
     # ------------------------------------------------------------------ 工具
@@ -1277,15 +1322,10 @@ class CareerInterface(SeraphineInterface):
             item = layout.takeAt(0)
             widget = item.widget()
             if widget:
+                # 先摘父级再 deleteLater：删除要等事件循环，这中间旧控件还会
+                # 画在自己的位置上（同一轮里重画两次就是两套内容叠着）
+                widget.setParent(None)
                 widget.deleteLater()
-
-    @staticmethod
-    def __emptyRow(text: str, height: int = 60) -> QLabel:
-        label = QLabel(text)
-        label.setFixedHeight(height)
-        label.setAlignment(Qt.AlignCenter)
-        label.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
-        return label
 
 
 class _TeamRow(QWidget):

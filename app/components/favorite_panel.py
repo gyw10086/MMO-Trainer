@@ -23,6 +23,7 @@ from app.common.design_tokens import color, font, mono
 from app.common.logger import logger
 from app.common.signals import signalBus
 from app.components.champion_icon_widget import RoundIcon
+from app.components.states import EmptyState
 from app.lol.connector import connector
 
 TAG = 'Favorites'
@@ -363,11 +364,14 @@ class FavoritePanel(QWidget):
         head.addStretch(1)
         head.addWidget(self.refreshButton)
 
-        self.hint = QLabel(
-            '还没有关注的人 · 在任意生涯页点「关注」，这里就能看到他的近况', self)
-        # 侧栏窄，不折行的话这句会被截掉后半段
-        self.hint.setWordWrap(True)
-        self.hint.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        # 空态：没人时这一块整块顶上来居中，而不是贴一条「还没有关注的人」
+        # 然后下面空一大片。`hint` 这个名字保留（外部测试与样式都按它取），
+        # 只是从「一行 QLabel」换成了统一的三态控件。
+        self.hint = EmptyState(
+            '还没有关注的人',
+            '在任意生涯页点「关注」，这里就能看到他的近况',
+            height=0, parent=self)
+        self.hint.setObjectName('favoritePanelEmpty')
 
         # 竖向列表的容器：宽高都由 QScrollArea 分配（widgetResizable），
         # 自己 adjustSize 那条路走不通 —— 里面全是定高卡片，撑不出一个宽度来
@@ -390,7 +394,9 @@ class FavoritePanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(5)
         root.addLayout(head)
-        root.addWidget(self.hint)
+        # 给 stretch=1：空态时它吃掉整块高度、文字居中；有人时它被隐藏，
+        # 空间全给下面那个 scroll
+        root.addWidget(self.hint, 1)
         # 不给高度：面板在布局里被拉到和对局视图同高，scroll 吃掉剩下的
         root.addWidget(self.scroll, 1)
 
@@ -411,7 +417,8 @@ class FavoritePanel(QWidget):
     def __applyStyle(self, *_):
         self.__title.setStyleSheet(f"color: {color('text')}; " + font(12, bold=True))
         self.__count.setStyleSheet(f"color: {color('textMuted')}; " + mono(10))
-        self.hint.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
+        # 空态的文字颜色由 components.qss 的 #stateTitle / #stateHint 管
+        # （qss 按主题分目录，切主题由库统一重刷），这里不能再拼字符串覆盖
         self.refreshButton.setStyleSheet(
             f"QPushButton {{ color: {color('textMuted')}; background: transparent;"
             f"  border: 1px solid {color('lineStrong')}; padding: 0 8px;"

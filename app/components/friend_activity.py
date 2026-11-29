@@ -15,6 +15,7 @@ SGP 用不了时（外服 / 没拿到 entitlements token）退回 LCU：段位�
 英雄、战损照常，「和谁玩」留空 —— 比编一个出来强。
 """
 import asyncio
+import datetime
 import json
 import time
 
@@ -26,6 +27,7 @@ from app.common import favorites, theme
 from app.common.design_tokens import color, font, mono
 from app.common.logger import logger
 from app.components.champion_icon_widget import RoundIcon
+from app.components.glyph_button import ChevronButton
 from app.lol.connector import connector
 from app.lol.tools import translateTier
 
@@ -44,6 +46,54 @@ QUEUE_NAMES = {
     450: '大乱斗', 490: '快速匹配', 700: '斗魂', 720: '斗魂',
     1700: '斗魂', 1900: '无限火力', 2400: '大乱斗',
 }
+
+# ISO8601 的几种常见写法。LCU 给的是第三种（带毫秒 + Z），SGP 偶尔给纯日期
+_STAMP_FORMATS = ('%Y-%m-%dT%H:%M:%S.%fZ', '%Y-%m-%dT%H:%M:%SZ',
+                  '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S')
+
+
+def _gameStamp(game: dict) -> int:
+    """一局的开始时间（毫秒时间戳），认不出返回 0
+
+    SGP 给的是 `gameCreation`（int 毫秒），LCU 给的是 `gameCreationDate`
+    （ISO8601 字符串）。原来直接 `game.get('gameCreation') or
+    game.get('gameCreationDate') or 0` 当排序键 —— 两种数据混在一起时
+    int 和 str 比较会抛 `TypeError: '<' not supported`，整块好友动态直接空白。
+    这里统一收敛成 int，排序和「最近一局」都用它。
+    """
+    value = game.get('gameCreation')
+
+    if not value:
+        value = game.get('gameCreationDate')
+
+    if isinstance(value, bool):
+        return 0
+
+    if isinstance(value, (int, float)):
+        return int(value)
+
+    text = str(value or '').strip()
+
+    if not text:
+        return 0
+
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        pass
+
+    for pattern in _STAMP_FORMATS:
+        try:
+            moment = datetime.datetime.strptime(text, pattern)
+        except ValueError:
+            continue
+
+        # 字符串里没写时区，按本地时间解释：SGP/LCU 都给 UTC，但只用来排序和
+        # 「最近一局」排序键，差几个时区不影响先后关系
+        return int(moment.timestamp() * 1000)
+
+    return 0
+
 
 
 def _value(participant: dict, key: str):
@@ -124,8 +174,9 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
         if isinstance(game, dict) and game.get('participants'):
             games.append(game)
 
-    games.sort(key=lambda item: item.get('gameCreation')
-               or item.get('gameCreationDate') or 0, reverse=True)
+    # 统一用 _gameStamp 取时间：`gameCreation` 是 int 毫秒、
+    # `gameCreationDate` 是 ISO 字符串，直接比较会 TypeError
+    games.sort(key=_gameStamp, reverse=True)
 
     recent = []
     mates = {}
@@ -243,6 +294,8 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
         'games': counted,
         'streak': streak,
         'queueLabel': _queueLabel(lastQueue),
+        # 最近一局的时间戳（毫秒），「自动排序」第一关键字；没有对局就是 0
+        'lastGameAt': _gameStamp(games[0]) if games else 0,
         'recent': recent,
         'mate': mate,
     }
@@ -405,6 +458,53 @@ class _MiniGame(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class _MoveColumn(QWidget):
+    """手动排序用的 ↑↓ 小列（16px 宽，贴在最近战绩小格左边）
+
+    只在「手动排序」模式下显示；`setVisible(False)` 就够，不用重建整行 ——
+    重建行会让已经拿到的头像重新解码，列表还会闪一下。
+    """
+
+    WIDTH = 16
+    BUTTON = 16
+
+    up = pyqtSignal()
+    down = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName('moveColumn')
+        self.setFixedWidth(self.WIDTH)
+
+        self.__up = ChevronButton('up', self.BUTTON, 2, self)
+        self.__up.setToolTip('上移一位')
+        self.__down = ChevronButton('down', self.BUTTON, 2, self)
+        self.__down.setToolTip('下移一位')
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addStretch(1)
+        layout.addWidget(self.__up, 0, Qt.AlignHCenter)
+        layout.addWidget(self.__down, 0, Qt.AlignHCenter)
+        layout.addStretch(1)
+
+        self.__up.clicked.connect(self.up)
+        self.__down.clicked.connect(self.down)
+
+    def setUpEnabled(self, enable: bool):
+        self.__up.setEnabled(bool(enable))
+
+    def setDownEnabled(self, enable: bool):
+        self.__down.setEnabled(bool(enable))
+
+    def upButton(self) -> ChevronButton:
+        return self.__up
+
+    def downButton(self) -> ChevronButton:
+        return self.__down
+
+
 class FriendActivityRow(QFrame):
     """一个人一块：头像 / 名字+段位+动态标签 / 最近几局 / KDA"""
 
@@ -412,6 +512,8 @@ class FriendActivityRow(QFrame):
 
     careerRequested = pyqtSignal(str)
     gameRequested = pyqtSignal(dict, str)
+    # 手动排序：(puuid, -1 上移 / +1 下移)
+    moveRequested = pyqtSignal(str, int)
 
     def __init__(self, summary: dict, parent=None):
         super().__init__(parent)
@@ -516,6 +618,13 @@ class FriendActivityRow(QFrame):
             empty = QLabel('—', self)
             games.addWidget(empty)
 
+        # 手动排序的 ↑↓：贴在最近战绩小格左侧，auto 模式下整列隐藏
+        self.__moves = _MoveColumn(self)
+        self.__moves.setVisible(False)
+        self.__moves.up.connect(lambda: self.moveRequested.emit(puuid, -1))
+        self.__moves.down.connect(lambda: self.moveRequested.emit(puuid, 1))
+
+        layout.addWidget(self.__moves, 0, Qt.AlignVCenter)
         layout.addLayout(games)
 
         self.__labels = [
@@ -535,6 +644,24 @@ class FriendActivityRow(QFrame):
             self.careerRequested.emit(self.summary['puuid'])
 
         super().mouseReleaseEvent(event)
+
+    # ---- 手动排序 ----
+    def setReorderMode(self, manual: bool):
+        """切换 ↑↓ 列的可见性（不重建行：重建会让头像重新解码、列表闪一下）"""
+        manual = bool(manual)
+        self.__moves.setVisible(manual)
+        self.setToolTip(
+            '点击查看他的生涯 · 点右侧小格看那一局的详情 · ↑↓ 调整顺序'
+            if manual
+            else '点击查看他的生涯 · 点右侧小格看那一局的详情')
+
+    def setMoveState(self, canUp: bool, canDown: bool):
+        """第一个人的 ↑ / 最后一个人的 ↓ 置灰：点了也不会动，别给假反馈"""
+        self.__moves.setUpEnabled(canUp)
+        self.__moves.setDownEnabled(canDown)
+
+    def moveColumn(self) -> _MoveColumn:
+        return self.__moves
 
     def applyTheme(self):
         self.__applyStyle()

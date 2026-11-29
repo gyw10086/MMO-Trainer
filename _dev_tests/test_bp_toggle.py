@@ -42,6 +42,30 @@ from app.common.signals import signalBus  # noqa: E402
 from app.lol.bp_counters import bpCounters  # noqa: E402
 from app.view.bp_overlay_controller import BpOverlayController  # noqa: E402
 
+# 这个文件是**故意**用真实 cfg 反复 set 再复原的（要验证设置卡和 controller
+# 都挂在同一个 ConfigItem 上 —— 身份断言，不能换成假 cfg）。
+#
+# 但 `cfg.set` 默认会走 `QConfig.save()`，而 save 是**全量**写盘：它会把每一个
+# ConfigItem（包括从未赋值、只有默认值的新配置项）都写进 config.json。于是
+# 「跑测试前后的 config.json 哈希必须一致」这条会挂，而且如果进程被硬杀
+# （段错误 / EXIT=139 / `os._exit`），atexit 那类兜底根本不会执行，新配置项就
+# 永久留在用户文件里了。
+#
+# 正确做法（与 test_nav_theme.py 一致）：把 `QConfig.set` 换成强制
+# `save=False` 的版本 —— 值照样写进内存、`valueChanged` 照样发、对象身份不变，
+# 只是不落盘。彻底不依赖「事后还原」。
+from qfluentwidgets.common.config import QConfig  # noqa: E402
+
+_originalSet = QConfig.set
+
+
+def _noSaveSet(self, item, value, save=True, copy=True):
+    return _originalSet(self, item, value, save=False, copy=copy)
+
+
+QConfig.set = _noSaveSet
+
+
 _failures = []
 
 
