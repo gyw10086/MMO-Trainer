@@ -84,7 +84,11 @@ def testVersionCompare():
 
 
 def testReleaseFirst():
-    """有 Release 时优先用它，清单不参与"""
+    """两边都有更新时，取版本号大的那个
+
+    真实场景：仓库里留过一个旧 Release（v2.2.48），之后每版只写清单。
+    如果「有 Release 就用 Release」，那个旧 Release 会把后面每一版都盖住。
+    """
     g = build(
         manifest={'version': '9.9.9', 'notes': '清单里的'},
         release={'tag_name': 'v8.8.8', 'body': 'Release 里的',
@@ -93,21 +97,41 @@ def testReleaseFirst():
 
     info = g.checkUpdate()
 
-    check('有 Release 时用 Release 的信息',
-          info.get('tag_name') == 'v8.8.8' and info.get('body') == 'Release 里的',
-          str((info.get('tag_name'), info.get('body'))))
-    check('Release 分支不带 source 标记', 'source' not in info,
-          str(info.keys()))
+    check('清单比 Release 新时用清单', info.get('tag_name') == 'v9.9.9',
+          str(info.get('tag_name')))
+    check('说明也用清单的', info.get('body') == '清单里的', str(info.get('body')))
+
+    # 反过来：Release 更新时用 Release
+    g2 = build(
+        manifest={'version': '8.8.8'},
+        release={'tag_name': 'v9.9.9', 'body': 'Release 里的',
+                 'html_url': 'https://example.com/release'},
+    )
+
+    info2 = g2.checkUpdate()
+
+    check('Release 比清单新时用 Release', info2.get('tag_name') == 'v9.9.9',
+          str(info2.get('tag_name')))
+    check('Release 来源不带 source 标记', 'source' not in info2,
+          str(info2.keys()))
 
 
-def testReleaseOlderFallsBackToNothing():
-    """Release 存在但版本旧 -> 无提示，不会被清单救回来"""
+def testReleaseOlderStillChecksManifest():
+    """Release 比本地旧时，清单里的新版仍然要能提示出来
+
+    这就是修掉的那个 bug：以前 Release 一命中就直接 return None，
+    仓库里留个旧 Release 就把后面所有版本都盖住了，而且完全静默。
+    """
     g = build(
-        manifest={'version': '9.9.9'},
+        manifest={'version': '9.9.9', 'notes': '清单里的'},
         release={'tag_name': 'v0.0.1', 'body': ''},
     )
 
-    check('Release 更旧时视为无更新', g.checkUpdate() is None)
+    info = g.checkUpdate()
+
+    check('Release 更旧时用清单',
+          isinstance(info, dict) and info.get('tag_name') == 'v9.9.9',
+          str(info))
 
 
 def testNothing():
@@ -211,7 +235,7 @@ def main():
     testSameOrOlder()
     testVersionCompare()
     testReleaseFirst()
-    testReleaseOlderFallsBackToNothing()
+    testReleaseOlderStillChecksManifest()
     testNothing()
     testForbidden()
     testBadManifest()

@@ -73,51 +73,62 @@ class Github:
         检查版本更新
         @return: 有更新 -> info, 无更新 -> None
 
-        两条路，按可靠性排序：
+        两个来源都看，**取版本号大的那个**：
 
-        1. GitHub Releases —— 有 Release 时最完整，弹窗能直接下载 zip 自动更新
+        1. GitHub Releases —— 有 Release 时下载信息最完整
         2. 仓库里的 `data/update.json` —— 没发 Release 也能通知到用户。
-           走 jsDelivr（raw 在国内容易被墙），只是普通文件，不需要 API 权限
+           走 jsDelivr / raw，只是普通文件，不需要 API 权限
 
-        以前只查 Releases，仓库一直没发过 Release，`/releases/latest` 永远 404，
-        结果就是「检查更新」永远显示已是最新。
+        为什么不是「有 Release 就用 Release，否则看清单」：仓库里只要躺过
+        一个旧 Release（v2.2.48），它的版本号就永远比本地小，函数直接返回
+        None，连清单都不读 —— 之后每一版都提示不出来，而且是静默的。
         """
-        info = self.getReleasesInfo()
+        candidates = []
 
-        if isinstance(info, dict) and info.get("tag_name"):
-            ver_info = self.__getVersionInfo()
-            info["forbidden"] = ver_info.get("forbidden", False)
+        release = self.getReleasesInfo()
 
-            # 只有远端**比本地新**才提示。用版本元组比较而不是字符串不等,
-            # 否则用户装了更新的内测版后, 反而会被"更新"回旧版本
-            remote = self.__parseVersion(info["tag_name"])
-            local = self.__parseVersion(VERSION)
+        if isinstance(release, dict) and release.get("tag_name"):
+            candidates.append(release)
 
-            return info if remote > local else None
-
-        # 没有 Release（或 API 连不上）：读仓库清单兜底
         manifest = self.__fetchUpdateManifest()
 
-        if not manifest:
-            return None
+        if manifest and manifest.get('version'):
+            candidates.append({
+                'tag_name': f"v{str(manifest.get('version')).lstrip('vV')}",
+                'body': manifest.get('notes') or '',
+                'html_url': (manifest.get('url')
+                             or f'https://github.com/{self.user}/{self.repositories}'),
+                'assets': manifest.get('assets') or [],
+                # 下游弹窗按 Releases 的字段名读，这里补齐成同一种形状
+                'published_at': manifest.get('published') or '',
+                'source': 'manifest',
+                'forbidden': bool(manifest.get('forbidden', False)),
+            })
 
-        remote = self.__parseVersion(manifest.get('version'))
         local = self.__parseVersion(VERSION)
+        best = None
+        bestVersion = None
 
-        if remote <= local:
+        for info in candidates:
+            # 只有远端**比本地新**才参与比较。用版本元组而不是字符串不等，
+            # 否则用户装了更新的内测版后，反而会被"更新"回旧版本
+            version = self.__parseVersion(info.get('tag_name'))
+
+            if version <= local:
+                continue
+
+            if bestVersion is None or version > bestVersion:
+                best = info
+                bestVersion = version
+
+        if best is None:
             return None
 
-        # 下游更新弹窗按 Releases 的字段名读，这里补齐成同一种形状
-        return {
-            'tag_name': f"v{str(manifest.get('version') or '').lstrip('vV')}",
-            'body': manifest.get('notes') or '',
-            'html_url': (manifest.get('url')
-                         or f'https://github.com/{self.user}/{self.repositories}'),
-            'assets': manifest.get('assets') or [],
-            'forbidden': bool(manifest.get('forbidden', False)),
-            'published_at': manifest.get('published') or '',
-            'source': 'manifest',
-        }
+        # Release 来源的 forbidden 是远端另给的一份名单；清单来源的写在清单里
+        if best.get('source') != 'manifest':
+            best["forbidden"] = self.__getVersionInfo().get("forbidden", False)
+
+        return best
 
     def __fetchUpdateManifest(self):
         """读仓库里的更新清单 `data/update.json`
