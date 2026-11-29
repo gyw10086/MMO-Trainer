@@ -1,15 +1,15 @@
 {
-  "version": "2.2.55",
+  "version": "2.2.56",
   "published": "2026-11-29",
-  "notes": "## 本次更新\n\n- [新增] **BP 浮窗上直接展开 / 收起**：以前想收起只能右键菜单里找「收起成 5 条」，界面上一个按钮都没有；收起之后也没有任何提示说这里还能展开。现在展开时每张卡标题栏最右有个 ∧，点一下整排收成 5 条；折叠时每条右端有个 ∨，点整条也能展开。图标是用 QPainter 画的折线，不依赖字体；悬停会提亮、鼠标变手型\n- [优化] **收起 / 展开时不再「往左甩」**：拖过的浮窗记的是左上角坐标，宽度从 1584 收到 944 时左上角不动，整排会往左缩掉一大截，看着像被挪走了。现在按视觉中心对齐，收起和展开是对称的一对，来回点不会越点越偏\n",
+  "notes": "## 本次更新\n\n- [修复] **BP 对位浮窗一打开就闪退**：2.2.55 给卡片加了收起键，但「等待敌方锁定」那种空格子漏改了一处绘制调用 —— 选人刚开始时 5 个格子全是空的，所以浮窗一弹出来就崩，而且崩得没有任何提示。现在已经修好；同时补上了「空阵容 / 半阵容也要画一遍」的测试，这类改动以后会被提前挡住\n",
   "url": "https://github.com/gyw10086/MMO-Trainer",
   "assets": [
     {
-      "name": "MMO-Trainer-2.2.55.zip",
-      "size": 10940084,
-      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.2.55.zip",
+      "name": "MMO-Trainer-2.2.56.zip",
+      "size": 10940470,
+      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.2.56.zip",
       "mirrors": [
-        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.2.55.zip"
+        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.2.56.zip"
       ]
     }
   ]
