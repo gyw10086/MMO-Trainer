@@ -585,8 +585,10 @@ class BpOverlay(QWidget):
                    Qt.AlignVCenter, '等待敌方锁定')
 
         # 还没锁人的格子也要能收起 —— 5 张卡里少一个按钮会显得坏了
-        self.__paintIconButton(p, x + w - HEAD_BTN - HEAD_BTN_INSET,
-                               f'collapse:{idx}', 'up')
+        self.__paintIconButton(
+            p, QRect(x + w - HEAD_BTN - HEAD_BTN_INSET, 2,
+                     HEAD_BTN, CARD_HEAD_H - 4),
+            f'collapse:{idx}', 'up')
 
         p.setPen(QColor('#2A2F36'))
         p.setFont(font(11))
