@@ -233,19 +233,25 @@ def testHitTest():
     check('卡片之间的间隙不算任何卡',
           hit(QPoint(O.CARD_W + 2, 60)) == '',
           hit(QPoint(O.CARD_W + 2, 60)))
-    check('刷新键在标题栏最右',
-          hit(QPoint(O.CARD_W - 12, 10)) == 'refresh:0',
+    check('收起键在标题栏最右',
+          hit(QPoint(O.CARD_W - 12, 10)) == 'collapse:0',
           hit(QPoint(O.CARD_W - 12, 10)))
+    check('刷新键给收起键让位后仍在标题栏',
+          hit(QPoint(O.CARD_W - 50, 10)) == 'refresh:0',
+          hit(QPoint(O.CARD_W - 50, 10)))
     check('卡片下方空白不算卡片',
           hit(QPoint(60, O.PANEL_H + 5)) == '',
           hit(QPoint(60, O.PANEL_H + 5)))
 
-    # 空卡片的右上角不该有刷新键
+    # 空卡片最右仍然是「收起」（每张卡都有），但刷新键不该响应
     w.setRoster(ROSTER[:1])
+    emptyX = 3 * (O.CARD_W + O.CARD_GAP)
+    check('空卡片最右也是收起键',
+          hit(QPoint(emptyX + O.CARD_W - 12, 10)) == 'collapse:3',
+          hit(QPoint(emptyX + O.CARD_W - 12, 10)))
     check('空卡片右上角不响应刷新',
-          hit(QPoint(3 * (O.CARD_W + O.CARD_GAP) + O.CARD_W - 12, 10))
-          == 'card:3',
-          hit(QPoint(3 * (O.CARD_W + O.CARD_GAP) + O.CARD_W - 12, 10)))
+          hit(QPoint(emptyX + O.CARD_W - 50, 10)) == 'card:3',
+          hit(QPoint(emptyX + O.CARD_W - 50, 10)))
 
     w.deleteLater()
 

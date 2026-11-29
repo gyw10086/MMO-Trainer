@@ -20,8 +20,9 @@
 """
 import time
 
-from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRegion
+from PyQt5.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap,
+                         QPolygonF, QRegion)
 from PyQt5.QtWidgets import QApplication, QMenu, QWidget
 
 from app.common.config import cfg
@@ -45,6 +46,13 @@ SEC_H = 18
 LINE_H = 21
 ROWS_PER_SIDE = 5
 PANEL_H = CARD_HEAD_H + SEC_H + LINE_H * ROWS_PER_SIDE + 8         # 165
+
+# 卡片头部右侧的图标按钮：22×22 热区，视觉折线只占中间 16px。
+# 展开态每张卡最右是「收起」，刷新键左移一档给它在让位。
+HEAD_BTN = 22
+HEAD_BTN_INSET = 12      # 最右按钮到卡片右边线的距离
+HEAD_BTN_GAP = 6         # 收起键和刷新键之间留的缝
+CHEVRON_ARM_RATIO = 0.30  # 和 components/glyph_button.py 同一个比例，看着是一套
 
 # 折叠态：5 条细条，只留头像 + 名字
 BAR_W = 184
@@ -153,6 +161,13 @@ class BpOverlay(QWidget):
         self.__dragOrigin = None
         self.__dragged = False
         self.__pressHit = ''
+        # 鼠标停在哪个按钮上（'collapse:2' / 'bar:0' …）。只有它变了才重绘，
+        # 不然每个 mouseMove 都 update 一次，5 张卡全量自绘太浪费
+        self.__hoverHit = ''
+
+        # 没有 setMouseTracking，不按键移动鼠标就收不到 mouseMoveEvent，
+        # 图标按钮永远不会有悬停反馈
+        self.setMouseTracking(True)
 
         self.__timer = QTimer(self)
         self.__timer.setInterval(TICK_IDLE)
@@ -235,12 +250,25 @@ class BpOverlay(QWidget):
         if collapsed == self.collapsed:
             return
 
+        before = self.width()
         self.collapsed = collapsed
 
         if persist:
             cfg.set(cfg.bpOverlayCollapsed, collapsed)
 
         self.resizeToFit()
+
+        # 拖过的浮窗记的是左上角。宽度从 1584 收到 944，左上角不动的话整条
+        # 会往左缩掉一大半，看着像被甩走了 —— 按中心挪回去。收起和展开是
+        # 对称的一对，来回点不会累积漂移。
+        if self.__offset and before and self.k:
+            dx, dy = self.__offset
+            dx += (before - self.width()) / 2.0 / self.k
+            self.__offset = (dx, dy)
+
+            if persist:
+                cfg.set(cfg.bpOverlayOffset, f'{dx:.1f},{dy:.1f}')
+
         self.__follow(force=True)
         self.collapsedChanged.emit(collapsed)
         self.update()
@@ -538,13 +566,13 @@ class BpOverlay(QWidget):
         p.drawLine(x + 1, CARD_HEAD_H, x + w - 2, CARD_HEAD_H)
 
         if not active:
-            self.__paintPending(p, x, slot, mine)
+            self.__paintPending(p, x, idx, slot, mine)
             return
 
-        self.__paintCardHead(p, x, slot, mine)
+        self.__paintCardHead(p, x, idx, slot, mine)
         self.__paintCardBody(p, x, slot)
 
-    def __paintPending(self, p, x, slot, mine):
+    def __paintPending(self, p, x, idx, slot, mine):
         """还没锁人的格子：虚线占位，让人知道这张卡在等谁"""
         w, h = CARD_W, PANEL_H
 
@@ -553,15 +581,19 @@ class BpOverlay(QWidget):
 
         p.setPen(DIM)
         p.setFont(font(11))
-        p.drawText(QRect(x + 42, 2, w - 56, CARD_HEAD_H - 4),
+        p.drawText(QRect(x + 42, 2, w - 82, CARD_HEAD_H - 4),
                    Qt.AlignVCenter, '等待敌方锁定')
+
+        # 还没锁人的格子也要能收起 —— 5 张卡里少一个按钮会显得坏了
+        self.__paintIconButton(p, x + w - HEAD_BTN - HEAD_BTN_INSET,
+                               f'collapse:{idx}', 'up')
 
         p.setPen(QColor('#2A2F36'))
         p.setFont(font(11))
         p.drawText(QRect(x + 8, CARD_HEAD_H + 2, w - 16, h - CARD_HEAD_H - 8),
                    Qt.AlignCenter, '—')
 
-    def __paintCardHead(self, p, x, slot, mine):
+    def __paintCardHead(self, p, x, idx, slot, mine):
         w = CARD_W
         pm = self.__icon(slot['id'])
 
@@ -576,11 +608,11 @@ class BpOverlay(QWidget):
         lane = laneName(slot.get('lane'))
         p.setPen(TEXT3)
         p.setFont(font(10))
-        p.drawText(QRect(x + 138, 2, 50, CARD_HEAD_H - 4),
+        p.drawText(QRect(x + 138, 2, 46, CARD_HEAD_H - 4),
                    Qt.AlignVCenter, lane or '—')
 
         if mine:
-            r = QRect(x + 190, 9, 58, 17)
+            r = QRect(x + 186, 9, 56, 17)
             p.fillRect(r, QColor(227, 178, 60, 26))
             p.setPen(QPen(QColor(138, 114, 51, 200), 1))
             p.drawRect(r)
@@ -588,11 +620,69 @@ class BpOverlay(QWidget):
             p.setFont(font(9.5))
             p.drawText(r, Qt.AlignCenter, '你的对位')
 
-        # 单张卡的刷新键：5 个人里只有一个人数据不对时，不用整批重拉
-        p.setPen(TEXT3)
-        p.setFont(font(12))
-        p.drawText(QRect(x + w - 34, 2, 22, CARD_HEAD_H - 4),
-                   Qt.AlignCenter, '⟳')
+        # 单张卡的刷新键：5 个人里只有一个人数据不对时，不用整批重拉。
+        # 收起键占了最右，它往左让一档（两个键之间留 6px，不和徽标贴脸）
+        self.__paintIconButton(
+            p, QRect(x + CARD_W - HEAD_BTN * 2 - HEAD_BTN_INSET - HEAD_BTN_GAP,
+                     2, HEAD_BTN, CARD_HEAD_H - 4),
+            f'refresh:{idx}', 'refresh')
+
+        # 收起键：窗口级操作，5 张卡都画 —— 每张卡都在手边，不用跨屏找
+        self.__paintIconButton(
+            p, QRect(x + w - HEAD_BTN - HEAD_BTN_INSET, 2,
+                     HEAD_BTN, CARD_HEAD_H - 4),
+            f'collapse:{idx}', 'up')
+
+    def __paintIconButton(self, p, rect, hit, kind):
+        """小图标按钮：热区按 rect 算，视觉只占中间一圈
+
+        悬停时提亮 + 垫一层浅底，不然用户根本不知道那里能点。
+        """
+        hot = (self.__hoverHit == hit)
+
+        if hot:
+            p.fillRect(rect.adjusted(1, 3, -1, -3), QColor(255, 255, 255, 16))
+
+        if kind == 'up':
+            self.__paintChevron(p, rect.adjusted(3, 7, -3, -7), 'up',
+                                TEXT if hot else TEXT3)
+        else:
+            p.setPen(TEXT if hot else TEXT3)
+            p.setFont(font(12))
+            p.drawText(rect, Qt.AlignCenter, '⟳')
+
+    @staticmethod
+    def __chevronPoints(rect, direction):
+        """V 形折线的三个点，几何和 glyph_button.ChevronButton 一致
+
+        `up` 是收起（∧），`down` 是展开（∨）。
+        """
+        cx = rect.x() + rect.width() / 2.0
+        cy = rect.y() + rect.height() / 2.0
+        arm = min(rect.width(), rect.height()) * CHEVRON_ARM_RATIO
+        reach = arm * 0.6
+
+        if direction == 'up':
+            pts = [(cx - arm, cy + reach), (cx, cy - reach),
+                   (cx + arm, cy + reach)]
+        else:
+            pts = [(cx - arm, cy - reach), (cx, cy + reach),
+                   (cx + arm, cy - reach)]
+
+        return QPolygonF([QPointF(px, py) for px, py in pts])
+
+    def __paintChevron(self, p, rect, direction, color):
+        """自绘折线箭头
+
+        不写 `∧` / `∨` 字符：分页条那两个 `‹` `›` 就是这么翻车的 —— 字体链
+        里没字形时 Qt 会回退成别的字，画出来是两根竖线。
+        """
+        pen = QPen(color, 2)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline(self.__chevronPoints(rect, direction))
 
     def __paintCardBody(self, p, x, slot):
         state = slot.get('state') or 'ready'
@@ -691,7 +781,8 @@ class BpOverlay(QWidget):
             p.drawRect(x + 10, 9, 20, 20)
             p.setPen(DIM)
             p.setFont(font(11))
-            p.drawText(QRect(x + 38, 0, w - 46, h), Qt.AlignVCenter, '待锁定')
+            p.drawText(QRect(x + 38, 0, w - 70, h), Qt.AlignVCenter, '待锁定')
+            self.__paintExpandCue(p, x, idx)
             return
 
         pm = self.__icon(slot['id'])
@@ -701,9 +792,21 @@ class BpOverlay(QWidget):
 
         p.setPen(TEXT)
         p.setFont(font(12, True))
-        p.drawText(QRect(x + 40, 0, w - 50, h), Qt.AlignVCenter,
+        p.drawText(QRect(x + 40, 0, w - 78, h), Qt.AlignVCenter,
                    self.__elide(p, slot.get('name') or f"英雄 {slot['id']}",
-                                w - 54))
+                                w - 82))
+        self.__paintExpandCue(p, x, idx)
+
+    def __paintExpandCue(self, p, x, idx):
+        """折叠条右端的展开箭头
+
+        点整条也能展开（`__hitTest` 返回 bar:N），这个箭头是给「这里能点」
+        一个视觉依据 —— 之前收起来之后，界面上没有任何提示说还能展开。
+        """
+        rect = QRect(x + BAR_W - HEAD_BTN - 8, 0, HEAD_BTN, BAR_H)
+        hot = (self.__hoverHit == f'bar:{idx}')
+        self.__paintChevron(p, rect.adjusted(3, 11, -3, -11), 'down',
+                            TEXT if hot else TEXT3)
 
     @staticmethod
     def __elide(p, text, width):
@@ -741,9 +844,16 @@ class BpOverlay(QWidget):
 
         slot = self.enemies[idx] if idx < len(self.enemies) else None
 
-        if (y <= CARD_HEAD_H and slot and slot.get('id')
-                and localX >= CARD_W - 34):
-            return f'refresh:{idx}'
+        if y <= CARD_HEAD_H:
+            # 收起键在最右，每张卡都有 —— 还没锁人的格子也得能收起来
+            if localX >= CARD_W - HEAD_BTN - HEAD_BTN_INSET:
+                return f'collapse:{idx}'
+
+            # 刷新键只有锁了人的卡才有意义，空卡那一格留给整卡点击
+            if (slot and slot.get('id')
+                    and localX >= CARD_W - HEAD_BTN * 2 - HEAD_BTN_INSET
+                    - HEAD_BTN_GAP):
+                return f'refresh:{idx}'
 
         return f'card:{idx}'
 
@@ -762,6 +872,7 @@ class BpOverlay(QWidget):
 
     def mouseMoveEvent(self, event):
         if self.__dragFrom is None:
+            self.__updateHover(event.pos())
             return
 
         delta = event.globalPos() - self.__dragFrom
@@ -769,8 +880,39 @@ class BpOverlay(QWidget):
         if not self.__dragged and delta.manhattanLength() < 4:
             return
 
+        # 拖起来就不再显示悬停态，不然图标一直亮着，看着像被按住了
+        if self.__hoverHit:
+            self.__hoverHit = ''
+            self.setCursor(Qt.ArrowCursor)
+            self.update()
+
         self.__dragged = True
         self.move(self.__dragOrigin + delta)
+
+    def __updateHover(self, pos):
+        """鼠标在按钮上时提亮 + 变手型；只有按钮类热区给反馈
+
+        整张卡 / 整条折叠条也是可点的，但它们占的地方太大，鼠标过一下就
+        整块亮起来，反而像界面在闪。
+        """
+        hit = self.__hitTest(pos)
+        hot = (hit if hit.startswith('collapse:')
+               or hit.startswith('refresh:')
+               or hit.startswith('bar:') else '')
+
+        if hot != self.__hoverHit:
+            self.__hoverHit = hot
+            self.setCursor(Qt.PointingHandCursor if hot else Qt.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, event):
+        # 鼠标甩出窗口时收不到最后那次 mouseMove，得自己把悬停态清掉
+        if self.__hoverHit:
+            self.__hoverHit = ''
+            self.setCursor(Qt.ArrowCursor)
+            self.update()
+
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.LeftButton or self.__dragFrom is None:
@@ -783,12 +925,17 @@ class BpOverlay(QWidget):
         self.__dragOrigin = None
         self.__dragged = False
         self.__pressHit = ''
+        self.__hoverHit = ''
 
         if dragged:
             self.__saveOffset()
             return
 
-        if hit.startswith('refresh:'):
+        if hit.startswith('collapse:'):
+            # 收起整个浮窗，不是单收一张 —— 宽度是按 5 张一起算的，
+            # 单收一张剩下的会歪
+            self.setCollapsed(True)
+        elif hit.startswith('refresh:'):
             index = int(hit.split(':', 1)[1])
             slot = self.enemies[index] if index < len(self.enemies) else None
 
