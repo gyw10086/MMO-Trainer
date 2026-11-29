@@ -11,7 +11,7 @@ League of Legends match history viewer & champion select (BP) assistant — 基�
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)](#)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-PyQt5%20%2B%20PyQt--Fluent--Widgets-41CD52)](#)
-[![Version](https://img.shields.io/badge/version-2.2.54-E3B23C)](#)
+[![Version](https://img.shields.io/badge/version-2.2.55-E3B23C)](#)
 
 </div>
 
@@ -57,7 +57,7 @@ League of Legends match history viewer & champion select (BP) assistant — 基�
 
 到 [**Releases**](../../releases/latest) 下载：
 
-- **已有旧版**：直接在程序里点「检查更新」升级；也可以下载 `MMO-Trainer-2.2.54.zip` 拖进程序窗口覆盖。更新包固定放在 [`release` 分支](../../tree/release)，10 MB 左右
+- **已有旧版**：直接在程序里点「检查更新」升级；也可以下载 `MMO-Trainer-2.2.55.zip` 拖进程序窗口覆盖。更新包固定放在 [`release` 分支](../../tree/release)，10 MB 左右
 - **第一次使用**：先到 [**Releases**](../../releases/latest) 下任意一版 standalone 包，解压到任意目录，双击 `MMO-Trainer.exe`（不需要装 Python），再在程序里点「检查更新」升到最新
 
 杀软报毒时先核对哈希：更新机制只做「下载 + 解压覆盖」，不写注册表、不开机自启、不注入进程。
