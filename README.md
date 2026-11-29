@@ -11,7 +11,7 @@ League of Legends match history viewer & champion select (BP) assistant — 基�
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)](#)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-PyQt5%20%2B%20PyQt--Fluent--Widgets-41CD52)](#)
-[![Version](https://img.shields.io/badge/version-2.2.48-E3B23C)](#)
+[![Version](https://img.shields.io/badge/version-2.2.54-E3B23C)](#)
 
 </div>
 
@@ -31,8 +31,8 @@ League of Legends match history viewer & champion select (BP) assistant — 基�
 
 | 模块 | 能做什么 |
 | --- | --- |
-| **总览** | 自己的段位、近 20 场胜率、场均 KDA、平均评分；最近对局一屏看完（英雄 / KDA / 伤害 / 金币 / 评分 / 时间） |
-| **对局信息** | 十名玩家的英雄、段位、胜率一览；双方阵容对照，含**对位胜率**（上单打上单、打野对打野） |
+| **总览** | 自己的段位、近 20 场胜率、场均 KDA、平均评分；**好友动态**一栏看关注对象最近在干什么（段位 / 连胜连败 / 最近和谁一起玩 / 最近几局战绩），点人进生涯、点某一局看详情；右侧是自己的对局列表与常用英雄 |
+| **对局信息** | 十名玩家的英雄、段位、胜率一览；双方阵容对照，含**对位胜率**（上单打上单、打野对打野）；战绩按队列过滤，默认「跟随本局」——打排位只看排位、打乱斗只看乱斗，也能切成全部或只看某一类 |
 | **BP 对位浮窗** | 选人阶段自动浮在客户端上方，**一个敌人一张卡**，每张卡列出该英雄最怕 / 最好打的 10 个对位；可拖动、可折叠、单卡刷新 |
 | **生涯** | 任意玩家（含自己）的段位、常用英雄、近期表现、最近队友；「单双 / 灵活 / 大乱斗」各自拉对应队列的最近 20 场 |
 | **战绩查询** | 按召唤师名 / 编号查人，带历史记录；双排、多排用同一颜色标注；顶部「我的关注」一眼看常看的人近况（常用英雄 / 战损 / 单双胜率 / 连胜），点一下进他的生涯 |
@@ -57,10 +57,10 @@ League of Legends match history viewer & champion select (BP) assistant — 基�
 
 到 [**Releases**](../../releases/latest) 下载：
 
-- `MMO-Trainer-2.2.48-standalone.zip` —— 第一次用，解压到任意目录，双击 `MMO-Trainer.exe`，不需要装 Python
-- `MMO-Trainer-2.2.48-update.zip` —— 已有旧版，拖进程序窗口即可更新
+- **已有旧版**：直接在程序里点「检查更新」升级；也可以下载 `MMO-Trainer-2.2.54.zip` 拖进程序窗口覆盖。更新包固定放在 [`release` 分支](../../tree/release)，10 MB 左右
+- **第一次使用**：先到 [**Releases**](../../releases/latest) 下任意一版 standalone 包，解压到任意目录，双击 `MMO-Trainer.exe`（不需要装 Python），再在程序里点「检查更新」升到最新
 
-发布页同时给出两个包的 SHA256；杀软报毒时先核对哈希。
+杀软报毒时先核对哈希：更新机制只做「下载 + 解压覆盖」，不写注册表、不开机自启、不注入进程。
 
 ### 方式二：从源码运行
 
