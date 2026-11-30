@@ -102,10 +102,12 @@ class OverlaySpy:
 
 
 def session(gameId=880001, myLane='MIDDLE', myCell=2):
-    """一个最小可用的选人会话"""
+    """一个最小可用的选人会话（征召：有 ban 动作，浮窗才该出现）"""
     return {
         'gameId': gameId,
         'localPlayerCellId': myCell,
+        'actions': [[{'type': 'ban', 'completed': True}],
+                    [{'type': 'pick', 'completed': False}]],
         'myTeam': [
             {'cellId': 1, 'championId': 1, 'selectedPosition': 'TOP'},
             {'cellId': myCell, 'championId': 7, 'selectedPosition': myLane},

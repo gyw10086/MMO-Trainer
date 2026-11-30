@@ -16,6 +16,7 @@ from app.common.logger import logger
 from app.common.signals import signalBus
 from app.lol.bp_counters import bpCounters
 from app.lol.connector import connector
+from app.lol.queue_filter import ARAM_FAMILY
 from app.view.bp_overlay import BpOverlay, lane101, laneName
 
 TAG = 'BpOverlay'
@@ -26,6 +27,63 @@ TAG = 'BpOverlay'
 
 # LCU 认的五个分路写法（它用 UTILITY 而不是 SUPPORT）
 LCU_LANES = ('TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY')
+
+# 选人阶段根本没有 BP 的队列。
+# 大乱斗家族（450 / 2400 / 2450）是系统发牌，只有换牌没有禁选；斗魂竞技场、
+# 无限火力、云顶这些同样没有 ban。这些队列的 session 里只有 pick 动作，
+# 敌方阵容在选人阶段根本看不到 —— 浮窗挂出来就是 5 个空位。
+NO_BP_QUEUES = ARAM_FAMILY | frozenset({
+    720, 1700,            # 斗魂竞技场（含旧号）
+    1090, 1100, 1110, 1130, 1160,  # 云顶之弈（没有选人阶段，兜底）
+    1900,                 # 无限火力
+})
+
+# 一定带禁选的队列（征召 / 排位 / 快速匹配）。
+# 兜底用：个别客户端版本第一帧的 `actions` 还没把 ban 动作下发全，
+# 光看动作会把排位浮窗误藏；有队列号就以队列号为准。
+DRAFT_QUEUES = frozenset({400, 420, 440, 480, 490})
+
+
+def banPhaseState(data):
+    """→ `(known, allowed)`
+
+    * `known=False`  ：这一帧还看不出有没有 BP（刚进选人，`actions` 和队列号
+                      都还没下发）。此时别急着下结论，等下一帧
+    * `known=True`   ：已经确定，`allowed` 就是这局要不要显示浮窗
+
+    判据是 `actions` 里有没有 `type == 'ban'` 的动作：
+    征召 / 排位 / 快速匹配有 ban；大乱斗 / 斗魂 / 无限火力只有 pick（大乱斗
+    甚至是系统发牌），自然就是 False。以后新模式只要带 ban 就自动显示，
+    不用再维护白名单。
+    """
+    if not isinstance(data, dict):
+        return True, False
+
+    queueId = data.get('queueId')
+
+    if isinstance(queueId, int) and queueId in NO_BP_QUEUES:
+        return True, False
+
+    if isinstance(queueId, int) and queueId in DRAFT_QUEUES:
+        return True, True
+
+    groups = [group for group in (data.get('actions') or []) if group]
+
+    if not groups:
+        return False, False
+
+    for group in groups:
+        for action in group or []:
+            if (isinstance(action, dict)
+                    and str(action.get('type') or '').lower() == 'ban'):
+                return True, True
+
+    return True, False
+
+
+def hasBanPhase(data) -> bool:
+    """这局选人有没有 BP（禁选）阶段（未知时按「没有」处理）"""
+    return banPhaseState(data)[1]
 
 
 def laneOfPlayer(player):
@@ -138,6 +196,13 @@ class BpOverlayController(QObject):
         # 否则每一帧选人事件都要打 5 个请求
         self.loadedIds = ()
         self.loadedLane = ''
+        # 这一局有没有 BP。没有（大乱斗之类）就整局不显示浮窗：
+        # 光靠 __onSession 第一帧判断不够 —— __onPhase 收到 ChampSelect
+        # 也会主动 show，所以把结论记下来，两处都读它。
+        # bpKnown=False 表示「还没看清」（刚进选人、actions 没下发），
+        # 这时不要拿 bpAllowed 去否决显示，否则中途打开开关会白等一帧
+        self.bpAllowed = False
+        self.bpKnown = False
 
         # PyQt5 用 connect 挂 async def 只会生成一个没人 await 的协程,
         # 方法体一行都不跑 —— 所以这里一律经 __spawn 转成 task
@@ -180,10 +245,19 @@ class BpOverlayController(QObject):
 
     # ---------------------------------------------------------------- 会话
     async def __onSession(self, event):
+        data = (event or {}).get('data') or {}
+        known, allowed = banPhaseState(data)
+
         if not cfg.get(cfg.bpOverlayEnabled):
+            # 关着开关时进来的会话也要记住「这局有没有 BP」，否则用户中途
+            # 打开会先闪一下空面板。注意别在这里改 bpAllowed：开着的时候
+            # 下面那段要靠「新旧值不同」判断要不要补 show
+            if known:
+                self.bpKnown = True
+                self.bpAllowed = allowed
+
             return
 
-        data = (event or {}).get('data') or {}
         key = sessionKeyOf(data)
 
         if not key:
@@ -199,8 +273,27 @@ class BpOverlayController(QObject):
             self.loadedIds = ()
             self.loadedLane = ''
             self.dismissedKey = ''
+            self.bpKnown = known
+            self.bpAllowed = allowed
             self.overlay.clearAll()
-            self.overlay.showOverlay()
+
+            if allowed:
+                self.overlay.showOverlay()
+            else:
+                # 大乱斗 / 斗魂 / 无限火力这类没有禁选：窗口根本不露，
+                # 否则用户看到的是 5 个永远填不满的空位
+                self.overlay.hideOverlay()
+        elif known and allowed != self.bpAllowed:
+            # 刚进选人时 `actions` 可能还没下发，下一帧才看得出有没有 ban
+            self.bpAllowed = allowed
+
+            if allowed and self.dismissedKey != self.sessionKey:
+                self.overlay.showOverlay()
+            elif not allowed:
+                self.overlay.hideOverlay()
+
+        if not self.bpAllowed:
+            return
 
         if self.dismissedKey == self.sessionKey:
             return
@@ -392,6 +485,10 @@ class BpOverlayController(QObject):
         if self.phase != 'ChampSelect':
             return
 
+        # 这局已经确定没有 BP（大乱斗之类）：打开开关也不显示
+        if self.bpKnown and not self.bpAllowed:
+            return
+
         # 用户主动在设置里打开，说明这局还想要：之前手动「关闭本局」不作数了
         self.dismissedKey = ''
         self.overlay.showOverlay()
@@ -421,7 +518,7 @@ class BpOverlayController(QObject):
                 self.__spawn(self.__resync())
                 return
 
-            if self.dismissedKey != self.sessionKey:
+            if self.dismissedKey != self.sessionKey and self.bpAllowed:
                 self.overlay.showOverlay()
             return
 
@@ -430,6 +527,8 @@ class BpOverlayController(QObject):
         self.token += 1
         self.sessionKey = ''
         self.dismissedKey = ''
+        self.bpAllowed = False
+        self.bpKnown = False
         self.seenIds = set()
         self.targetId = 0
         self.lane = ''

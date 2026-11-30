@@ -426,7 +426,11 @@ def testNoRepeatRequest():
                     opggRegion='cn')
 
     def session(gameId, team):
+        # actions 里必须有 ban 动作：没有禁选的队列（大乱斗之类）现在整局
+        # 都不显示浮窗，见 bp_overlay_controller.hasBanPhase
         return {'data': {'gameId': gameId, 'localPlayerCellId': 2,
+                         'actions': [[{'type': 'ban', 'completed': True}],
+                                     [{'type': 'pick', 'completed': False}]],
                          'myTeam': [{'cellId': 2, 'selectedPosition': 'MIDDLE'}],
                          'theirTeam': team}}
 
