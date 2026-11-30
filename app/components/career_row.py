@@ -24,12 +24,20 @@ from app.common.design_tokens import color, font, mono
 from app.components.patch_news import ElidedLabel
 
 # 队列 → 两字缩写（设计稿「单双」「乱斗」这一列只有 44px）
+# 2400 / 2450 是「海克斯大乱斗」这类同图不同号的乱斗队列：漏了它们，
+# 常打海克斯的人在这一列看到的就是空白（实测某个号近 20 场有 19 场是 2400）
 QUEUE_SHORT = {
     420: '单双', 440: '灵活',
     400: '匹配', 430: '匹配', 490: '快速',
-    450: '乱斗', 720: '斗魂', 1700: '斗魂', 1900: '无限',
-    0: '自定义',
+    450: '乱斗', 2400: '乱斗', 2450: '乱斗',
+    720: '斗魂', 1700: '斗魂', 1900: '无限',
+    # 「自定义」三个字在总览 [04] 的 20px 模式列里放不下（9px 等宽下 2 字
+    # 18px 刚好、3 字 27px 会被裁），这里压成两字
+    0: '自定',
 }
+
+# 认不出的队列退到这个文案：列表里留空比写「其他」更像加载失败
+QUEUE_SHORT_FALLBACK = '其他'
 
 # 位置两字化：LCU 有时给中文全称，有时给英文 lane
 POSITION_TEXT = {
@@ -39,6 +47,21 @@ POSITION_TEXT = {
     'BOTTOM': '下路', 'BOT': '下路', 'ADC': '下路', '下路': '下路', '下': '下路',
     'UTILITY': '辅助', 'SUPPORT': '辅助', '辅助': '辅助', '辅': '辅助',
 }
+
+
+def queueShort(queueId, default: str = QUEUE_SHORT_FALLBACK) -> str:
+    """队列号 → 两字缩写，认不出返回 `default`
+
+    和 `modeText()` 的区别：`modeText()` 还有「从模式名里截两个字」的兜底
+    （云顶之弈 → 云顶），那是给生涯表格 48px 的模式列用的；总览 [04] 的模式
+    标签只有 20px，宁可统一显示「其他」，也不要每行长度不一样把列撑歪。
+    """
+    try:
+        queueId = int(queueId)
+    except (TypeError, ValueError):
+        return default
+
+    return QUEUE_SHORT.get(queueId, default)
 
 
 def modeText(game: dict) -> str:

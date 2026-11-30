@@ -34,6 +34,49 @@ ARAM_FAMILY = frozenset({450, 2400, 2450})
 
 RANKED_FAMILY = frozenset({QUEUE_SOLO, QUEUE_FLEX})
 
+
+def aramQueueIds() -> tuple:
+    """「查大乱斗战绩」要覆盖的队列号
+
+    = 固定的 `ARAM_FAMILY` + 客户端队列表里同在嚎哭深渊（`mapId == 12`）的
+    其它队列。只写死 450 的话，打了 114 场「海克斯大乱斗」（2400）的人切到
+    大乱斗页签永远是空的。按 mapId 动态收，客户端以后加新模式也不用改代码。
+    """
+    ids = set(ARAM_FAMILY)
+
+    try:
+        # 延迟导入：connector 依赖 cfg / 信号，模块级导入会把循环拉进来
+        from app.lol.connector import connector
+        queues = getattr(connector.manager, 'queues', None) or {}
+    except Exception:
+        queues = {}
+
+    for queueId, data in queues.items():
+        if not isinstance(data, dict) or data.get('mapId') != 12:
+            continue
+
+        try:
+            ids.add(int(queueId))
+        except (TypeError, ValueError):
+            continue
+
+    return tuple(sorted(ids))
+
+
+def expandQueues(queueIds) -> tuple:
+    """队列集合里含 450（大乱斗）时，把同图的其它队列号一起补进来
+
+    总览 [04] 和生涯页的两个「大乱斗」页签共用这一份规则。各自写一份的下场
+    是：一处补了 2400、另一处忘了，同一个用户在一个页面能查到海克斯大乱斗、
+    换个页面就是空的 —— 看起来像两个不同的 bug。
+    """
+    queueIds = tuple(queueIds or ())
+
+    if QUEUE_ARAM not in queueIds:
+        return queueIds
+
+    return tuple(sorted(set(queueIds) | set(aramQueueIds())))
+
 # 下拉选项 → 文案。顺序就是下拉里的顺序
 MODE_LABELS = (
     ('auto', '跟随本局'),

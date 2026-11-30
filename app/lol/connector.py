@@ -738,28 +738,89 @@ class LolClientConnector(QObject):
         }]
         return normalized
 
+    # 深翻页的上限：25 页 × 每页 20 场 = 500 场。
+    # 大乱斗 / 特殊模式在最近一两百场里可能一场都没有（实测某个号近 20 场
+    # 全是 2400，420 要往前翻 190 场才出现），6 页（120 场）根本凑不满。
+    MAX_QUEUE_SCAN_PAGES = 25
+
+    @classmethod
+    def __normalizeMatchlist(cls, data):
+        """把 matchlist / SGP 的 `games` 归一化成 `list[dict]`
+
+        这个字段的形状不可靠：
+          * `list[dict]`         —— 文档写的样子
+          * `dict`               —— 本机实测
+            `/lol-match-history/v1/products/lol/{puuid}/matches` 返回的就是
+            `{"games": {"0": "{...}", "1": "{...}"}}`（key 是下标、value 是
+            JSON 字符串）
+          * 元素本身是 JSON 字符串 —— SGP 某些版本
+
+        旧代码直接 `[g for g in games if g.get('queueId') in queueIds]`，遇到
+        dict 就是在遍历 key（str）→ `AttributeError`，还会被上层的 `except`
+        吞掉，用户看到的是「0 条、日志里什么都没有」。所以三种形状全部收，
+        解析失败的单场跳过，不抛。
+        """
+        if isinstance(data, dict):
+            # 有 `games` 就取里面那层；没有就当成「下标 → 对局」的容器
+            inner = data.get('games') if 'games' in data else data
+        else:
+            inner = data
+
+        if isinstance(inner, dict):
+            inner = list(inner.values())
+
+        if not isinstance(inner, (list, tuple)):
+            return []
+
+        result = []
+
+        for item in inner:
+            if isinstance(item, str):
+                try:
+                    item = json.loads(item)
+                except (TypeError, ValueError):
+                    continue
+
+            if isinstance(item, dict):
+                result.append(item)
+
+        return result
+
     async def getRecentGamesByQueues(self, puuid, queueIds, count=20,
-                                     pageSize=20, maxPages=6):
+                                     pageSize=20, maxPages=None, stats=None):
         """按队列取最近 `count` 场，拿不到就少给（不抛）
 
         LCU 的 matchlist 只缓存最近 20 场，而且**不支持队列过滤**：实测
         `begIndex=20` 仍然返回同一页，传 `queueId` / `queue` 直接把结果变成空。
         所以「切到单双就要 20 场单双」只能去 SGP 的 SUMMARY 上分页翻，
-        一页 20 场，凑够就停。
+        一页 20 场，**凑够 `count` 就停**，翻到 `MAX_QUEUE_SCAN_PAGES` 页为止。
+        某一页空 / 抛异常就收工，返回已经拿到的（宁可少给，不能把整块清空）。
 
         SGP 用不了（外服 / 没拿到 token）时退回 LCU：只能在那 20 场里筛，
         结果可能不足 `count`，界面按实际条数展示。
+
+        @param stats: 可选出参 dict，回填 `pages`（翻了几页）和 `scanned`
+                      （实际看过多少场）。空态文案要用它说「往前翻了 N 场
+                      没有单双」，不传不影响结果。
         """
         queueIds = tuple(queueIds or ())
+
+        if stats is not None:
+            stats.setdefault('pages', 0)
+            stats.setdefault('scanned', 0)
 
         if not queueIds:
             return []
 
+        limit = (self.MAX_QUEUE_SCAN_PAGES if maxPages is None
+                 else max(1, int(maxPages)))
+
         if self.inTencent and getattr(self, 'sgpToken', None):
             picked = []
             seen = set()
+            pages = scanned = 0
 
-            for page in range(max(1, maxPages)):
+            for page in range(limit):
                 beg = page * pageSize
 
                 try:
@@ -769,10 +830,15 @@ class LolClientConnector(QObject):
                     logger.warning(f'按队列拉取第 {page} 页失败: {e}', TAG)
                     break
 
-                games = (data or {}).get('games') or []
+                games = self.__normalizeMatchlist(data)
 
                 if not games:
+                    # 空页 = 没有更早的记录了（也可能是这一页被限流），
+                    # 把已经拿到的返回去，别把界面清空
                     break
+
+                pages = page + 1
+                scanned += len(games)
 
                 for item in games:
                     game = item.get('json') or {}
@@ -782,6 +848,9 @@ class LolClientConnector(QObject):
                             game = json.loads(game)
                         except ValueError:
                             continue
+
+                    if not isinstance(game, dict):
+                        continue
 
                     gameId = game.get('gameId')
 
@@ -800,10 +869,15 @@ class LolClientConnector(QObject):
 
                     picked.append(normalized)
 
-                    if len(picked) >= count:
-                        return picked
+                # 命中即停：凑够了就别再翻下一批，实测每页 < 100ms 但没人想等
+                if len(picked) >= count:
+                    break
 
-            return picked
+            if stats is not None:
+                stats['pages'] = pages
+                stats['scanned'] = scanned
+
+            return picked[:count]
 
         try:
             data = await self.getSummonerGamesByPuuid(puuid, 0, pageSize - 1)
@@ -811,8 +885,15 @@ class LolClientConnector(QObject):
             logger.warning(f'队列筛选退回 LCU 失败: {e}', TAG)
             return []
 
-        games = (data or {}).get('games') or []
-        return [g for g in games if g.get('queueId') in queueIds][:count]
+        # 兜底也只能筛这 20 场，形状还可能是 dict，先归一化再筛
+        games = self.__normalizeMatchlist(data)
+        picked = [g for g in games if g.get('queueId') in queueIds][:count]
+
+        if stats is not None:
+            stats['pages'] = 1 if games else 0
+            stats['scanned'] = len(games)
+
+        return picked
 
     @retry()
     async def getGameDetailByGameId(self, gameId):

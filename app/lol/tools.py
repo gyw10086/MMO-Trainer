@@ -330,6 +330,45 @@ async def parseGameData(game, positions=None):
     }
 
 
+async def parseGameRows(rawGames, puuid=''):
+    """把 matchlist 的原始对局解析成「列表行」要的字段
+
+    单场解析失败只跳过这一场 —— 一场数据结构异常（对局刚好在结算、
+    SGP 少字段）不该让整块战绩变空。
+
+    总览 [04] 和生涯页共用这一份：各写一遍的话，同一场比赛在两个页面上的
+    分路 / 评分会对不上，而两个页面是并排能看到的。
+
+    @param rawGames: `connector.getRecentGamesByQueues()` 之类拿到的原始对局
+    @param puuid:    只用来解析分路；留空则跳过这一步
+    """
+    if not rawGames:
+        return []
+
+    positions = {}
+
+    if puuid:
+        try:
+            # 本模块顶部导入的就是 `resolve`（positions.py 里的原名）。
+            # 别写成 `resolvePositions` —— 那是 career_interface 里
+            # `from app.lol.positions import resolve as resolvePositions` 的别名，
+            # 抄过来忘了改名就是 NameError，还会被下面的 except 吞掉，
+            # 表现成「SGP 的 teamPosition 全没用上、20 行分路全空白」
+            positions = await resolve(puuid, rawGames)
+        except Exception as e:
+            logger.warning(f'解析分路失败: {e}', 'Tools')
+
+    games = []
+
+    for game in rawGames:
+        try:
+            games.append(await parseGameData(game, positions))
+        except Exception as e:
+            logger.warning(f'解析对局失败: {e}', 'Tools')
+
+    return games
+
+
 async def parseGameDetailData(puuid, game):
     queueId = game['queueId']
     mapId = game['mapId']

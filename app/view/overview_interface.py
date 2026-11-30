@@ -36,7 +36,7 @@ from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
 from app.components.friend_activity import (FriendActivityRow,
                                             loadFriendActivities)
-from app.components.game_row import GameRow
+from app.components.game_row import GameRow, MODE_W as GAME_MODE_W
 from app.components.glyph_button import SortGlyphButton
 from app.components.pager import Pager
 from app.components.patch_news import MicroBadge, PatchNewsRow
@@ -46,10 +46,15 @@ from app.components.states import EmptyState, ErrorState, LoadingState
 from app.components.status_dot import StatusDot
 from app.components.rank_card import RankLine, splitRank
 from app.components.seraphine_interface import SeraphineInterface
+from app.lol.connector import connector
 from app.lol.patch_notes import (NEWS_HOME, PatchNotesUnavailable,
                                  loadPatchNotes, readCache)
+from app.lol.queue_filter import expandQueues
+from app.lol.tools import getRecentChampions, parseGameRows
 
-# 队列筛选：0=全部，其余按 queueId 归类
+# 队列筛选：None=全部，其余按 queueId 归类
+# 「乱斗」这里只写 450 —— 2400 / 2450（海克斯大乱斗）靠 `expandQueues()`
+# 在查询时按 mapId 补进来。写死在这张表里的话，客户端一加新乱斗队列就又漏。
 MODES = [
     ('全部', None),
     ('单双', (420,)),
@@ -247,6 +252,29 @@ class OverviewInterface(SeraphineInterface):
         self.__activitySortMode = self.__loadSortMode()
         self.__records = []
         self.__mode = 0
+        # [04] 的「按队列真查」
+        # --------------------
+        # 原来切「单双」只是在生涯页送来的最近 20 场里做减法
+        # （`[g for g in games if g['queueId'] in queueIds]`）。用户近 20 场是
+        # 19 场海克斯大乱斗 + 1 场灵活，切单双必然是 0 条 —— 他看到的空态不是
+        # 「没打过单双」，是「这 20 场里没有单双」。
+        # 现在非「全部」的页签都和生涯页一样单独按队列去翻（见 __loadModeGames）：
+        #   __modeCache   页签序号 -> 那个队列的 N 场（切回来不重拉）
+        #   __modeToken   趟号：连点两个页签时只有最后一趟能落地
+        #   __modeLoading 正在翻页（列表区显示 LoadingState，不留上一个模式的行）
+        #   __modeError   翻页失败（ErrorState + 重试，和「确实没打过」分开）
+        #   __modeScanned 这一趟实际看了多少场（空态文案要说「往前翻了 N 场」）
+        self.__modeCache = {}
+        self.__modeToken = 0
+        self.__modeLoading = False
+        self.__modeError = ''
+        self.__modeScanned = 0
+        # 当前这份数据是谁的。换人时必须清掉按模式的缓存，否则会拿上一个人
+        # 的单双战绩顶着新名字显示
+        self.__puuid = ''
+        # 「全部」的常用英雄由生涯页算好送来；切到单双 / 灵活 / 乱斗时按那批
+        # 对局重算，切回「全部」再还原 —— 不能就地覆盖 __champions
+        self.__allChampions = []
         self.__clientOnline = False
         self.__gameStatus = 'None'
         self.__todayRows = []
@@ -640,6 +668,7 @@ class OverviewInterface(SeraphineInterface):
         headLayout.addSpacing(2)
         self.__colHeaders = {}
         for text, width, align in (('英雄 / 分路', 0, Qt.AlignLeft),
+                                   ('模式', GAME_MODE_W, Qt.AlignCenter),
                                    ('KDA', 58, Qt.AlignRight),
                                    ('补刀', 36, Qt.AlignRight),
                                    ('时长', 38, Qt.AlignRight),
@@ -654,6 +683,9 @@ class OverviewInterface(SeraphineInterface):
                 headLayout.addWidget(label, 1)
             else:
                 headLayout.addWidget(label)
+        # 模式列只在「全部」页签显示（其它页签整列都是同一个队列，写出来是废话）。
+        # 这里跟着每一帧一起切，不然会出现「行里有模式、表头没有」的错位
+        self.__colHeaders['模式'].setVisible(False)
         panel.body.addWidget(header)
 
         self.__recordsBox = QVBoxLayout()
@@ -715,8 +747,19 @@ class OverviewInterface(SeraphineInterface):
         self.__info = None
         self.__games = []
         self.__champions = []
+        self.__allChampions = []
         self.__records = []
         self.__recordRows = []
+
+        # [04] 按模式的缓存 / 在飞的那一趟 / 加载态，全部一起清：
+        # 断开后既不能留着上一条连接的单双战绩，也不能留着那个页签的错误文案。
+        # 趟号 +1 让在飞的那一趟落地时被丢掉。
+        self.__modeToken += 1
+        self.__modeCache.clear()
+        self.__modeLoading = False
+        self.__modeError = ''
+        self.__modeScanned = 0
+        self.__puuid = ''
 
         # [03] 好友动态：数据是在线时拉的，断开后没有意义。趟号 +1 让在飞的那一趟
         # 落地时被丢掉（否则它会把刚清空的行又画回来）。
@@ -856,11 +899,26 @@ class OverviewInterface(SeraphineInterface):
         self.__infoLoaded = True
         self.__info = info
         self.__games = (info.get('games') or {}).get('games') or []
-        self.__champions = info.get('champions') or []
+        self.__allChampions = info.get('champions') or []
+
+        # 换了个人：按模式的缓存是上一个人的队列，必须整批丢掉。
+        # 中途换了人还要让在飞的那一趟作废（趟号 +1），否则它落地时会把
+        # 新人的页面写成旧人的战绩
+        puuid = info.get('puuid') or ''
+        identityChanged = bool(puuid) and puuid != self.__puuid
+
+        if identityChanged:
+            self.__puuid = puuid
+            self.__modeCache.clear()
+            self.__modeToken += 1
 
         self.__updateCareer(info)
         self.__updateToday()
-        self.__updateRecords()
+        # refresh=True：生涯页刚重新拉过数据，按模式的缓存也该跟着作废。
+        # keepRows 只在「还是同一个人定时刷新」时为真 —— 换人时必须清行进 loading，
+        # 否则上一个人的 20 行会一直挂在新名字下（新请求再失败就永久停在那儿，
+        # 既没有错误提示也没有重试入口）
+        self.__updateRecords(refresh=True, keepRows=not identityChanged)
         self.__updateChampions()
 
     def __updateCareer(self, info: dict):
@@ -1125,20 +1183,165 @@ class OverviewInterface(SeraphineInterface):
         self.__renderActivity()
 
     def __onModeChanged(self, index: int):
+        """切页签 = 换一批数据，不是「在刚才那 20 场里做减法」
+
+        趟号在这里 +1：连点「单双 → 灵活」时，先发出去的那一趟回来得晚，
+        落地就会把灵活的行盖成单双的。
+        """
         self.__mode = index
+        self.__modeToken += 1
         self.__updateRecords()
 
-    def __updateRecords(self):
+    def __modeQueueIds(self):
+        """当前页签要查的队列集合（`None` = 全部，不按队列查）
+
+        「乱斗」交给 `expandQueues()` 按 mapId=12 补 2400 / 2450 这些同图队列，
+        和生涯页共用同一份规则。
+        """
+        if not 0 <= self.__mode < len(MODES):
+            return None
+
         queueIds = MODES[self.__mode][1]
+
+        if not queueIds:
+            return None
+
+        return expandQueues(queueIds)
+
+    def __modeLabel(self) -> str:
+        if 0 <= self.__mode < len(MODES):
+            return MODES[self.__mode][0]
+
+        return '该模式'
+
+    def __updateRecords(self, refresh: bool = False, keepRows: bool = True):
+        """按当前页签决定 [04] 显示什么
+
+        @param refresh:  数据刚被重新拉过（生涯页刷新 / 换了个人）。缓存作废重拉。
+        @param keepRows: 重拉期间是否把屏上已有的行先留着。同一个人定时刷新时
+                         留着（别每分钟闪一次白）；**换人时必须 False** ——
+                         上一个人的行挂在新名字下，再说「刷新失败就保留旧行」
+                         就会永久停在那儿。
+        """
+        queueIds = self.__modeQueueIds()
+
         if queueIds is None:
+            # 「全部」：就是生涯页送来的近 N 场，再在本地做减法只会自相矛盾
+            self.__modeLoading = False
+            self.__modeError = ''
+            self.__modeScanned = 0
             self.__records = list(self.__games)
-        else:
-            self.__records = [g for g in self.__games if g.get('queueId') in queueIds]
+            self.__champions = list(self.__allChampions)
+            self.__recordsPager.setTotal(len(self.__records))
+            self.__updateChampions()
+            return
+
+        if refresh:
+            self.__modeCache.pop(self.__mode, None)
+
+        cached = self.__modeCache.get(self.__mode)
+
+        if cached is not None:
+            self.__applyModeRecords(cached)
+            return
+
+        self.__startModeLoad(tuple(queueIds), keepRows=refresh and keepRows)
+
+    def __startModeLoad(self, queueIds: tuple, keepRows: bool = False):
+        """发起一趟「按队列翻页」
+
+        没有事件循环（单测 / 退出途中）时不能一直挂着转圈：直接落成错误态，
+        用户还能点重试。
+        """
+        self.__modeError = ''
+        # 换模式时上一批行必须让位（否则「单双」页签下挂着乱斗的行）；
+        # 同模式的刷新则保留旧行，避免每分钟闪一次白
+        self.__modeLoading = not keepRows
+
+        if not keepRows:
+            self.__records = []
+            # [05] 一起清：留着上一个模式的常用英雄，「单双」页签正文是转圈、
+            # 右边却是乱斗英雄，比空着更让人困惑
+            self.__champions = []
+            self.__recordsPager.setTotal(0)
+            self.__updateChampions()
+
+        try:
+            asyncio.create_task(self.__loadModeGames(
+                self.__mode, queueIds, self.__modeToken))
+        except RuntimeError:
+            self.__modeLoading = False
+            self.__modeError = '当前没有可用的网络环境，稍后再试一次'
+
+        self.__renderRecords()
+
+    async def __loadModeGames(self, index: int, queueIds: tuple, token: int):
+        """按队列往前翻，直到凑够 `cfg.careerGamesNumber` 场或翻到上限"""
+        puuid = self.__puuid
+        count = max(1, int(cfg.get(cfg.careerGamesNumber) or 20))
+        stats = {}
+        games = []
+        error = ''
+
+        try:
+            rawGames = await connector.getRecentGamesByQueues(
+                puuid, queueIds, count, stats=stats)
+            games = await parseGameRows(rawGames, puuid)
+        except Exception as e:
+            logger.warning(f'按队列加载战绩失败: {e}', 'Overview')
+            error = '客户端可能没响应，稍后再试一次'
+
+        # 连点两个页签 / 中途换人：只有最后一趟能落地
+        if token != self.__modeToken or puuid != self.__puuid:
+            return
+
+        self.__modeLoading = False
+        self.__modeScanned = int(stats.get('scanned') or 0)
+
+        if error:
+            # 屏上已经有这个模式的行（刷新失败）→ 留着旧行，别换成一块错误提示：
+            # 一次网络抖动不该把用户正在看的 20 场清空。真的空着才把错误摆出来
+            if self.__records:
+                logger.warning('刷新按队列战绩失败，保留上一次的结果', 'Overview')
+                error = ''
+
+            self.__modeError = error
+            self.__renderRecords()
+            return
+
+        self.__modeError = ''
+        self.__modeCache[index] = games
+        # 用户可能已经切走了，缓存照写（下次切回来是热的），但不改当前这一屏
+        if index == self.__mode:
+            self.__applyModeRecords(games)
+            return
+
+        self.__renderRecords()
+
+    def __applyModeRecords(self, games):
+        """把某个队列的结果摆到 [04] / [05] 上
+
+        [05] 必须跟着变：[04] 写着「单双 12 场」、右边却还是乱斗的常用英雄，
+        是两处自相矛盾 —— 用户看到会以为英雄统计坏了。
+        """
+        self.__modeLoading = False
+        self.__modeError = ''
+        self.__records = list(games or [])
+        self.__champions = getRecentChampions(self.__records) if self.__records else []
         self.__recordsPager.setTotal(len(self.__records))
+        self.__updateChampions()
+
+    def __retryMode(self):
+        """错误态上的「重试」：把缓存清掉再走一遍（同一趟号，页签没变）"""
+        self.__modeCache.pop(self.__mode, None)
+        self.__modeToken += 1
+        self.__updateRecords()
 
     def __updateChampions(self):
-        # 设计稿这一格只写「近 20 场」，英雄个数在下面的分页条里
-        self.__champCount.setText(f'近 {len(self.__games)} 场')
+        # 设计稿这一格只写「近 N 场」，英雄个数在下面的分页条里。
+        # N 必须和 [04] 当前页签同一个口径，否则会出现「单双 12 场」配乱斗英雄
+        self.__champCount.setText(f'近 {len(self.__records)} 场'
+                                  if self.__records else '')
         self.__champPager.setTotal(len(self.__champions))
 
     # ---------------------------------------------------------------- 渲染
@@ -1269,24 +1472,70 @@ class OverviewInterface(SeraphineInterface):
 
         self.activityDetailRequested.emit(dict(game or {}), context, puuid)
 
+    def __emptyRecordText(self) -> tuple:
+        """[04] 的空态文案：分「全部」和「某个模式」两种写法
+
+        某个模式必须带上扫描深度：用户切到单双看到空白，第一反应是「我明明
+        打过」。说清「往前翻了 137 场都没有」，他才不会以为战绩丢了。
+        """
+        if self.__mode == 0:
+            return ('这个模式下还没有对局记录。',
+                    '换个模式看看，或者打完一局再刷新')
+
+        label = self.__modeLabel()
+
+        if self.__modeScanned:
+            return (f'最近 {self.__modeScanned} 场里没有{label}对局',
+                    '已经往前翻过更早的战绩了；打完一局再刷新就有了')
+
+        return (f'还没有{label}对局记录', '打完一局再刷新就有了')
+
     def __renderRecords(self):
         self.__clear(self.__recordsBox)
+        # 行列表必须在这里就清空：三态分支都直接 return，只在「画行」那一段
+        # 重置的话，切到加载态后外面还留着上一批已经 deleteLater 的行的引用
+        # （`__fitRecordRows` 会去 setCompact 那些已销毁的对象）
+        self.__recordRows = []
+
+        # 模式列只在「全部」显示：其它页签整列都是同一个队列，写出来是废话；
+        # 表头跟着行一起进退，否则会出现「行里有模式、表头没有」的错位
+        showMode = self.__mode == 0
+        header = self.__colHeaders.get('模式')
+
+        if header is not None:
+            header.setVisible(showMode)
+
+        # 三态优先：loading → error → empty。和 [03] 好友动态同一套写法，
+        # 「正在翻页」不能显示成「没有对局」
+        if self.__modeLoading:
+            self.__recordsBox.addWidget(self.__stateWidget(
+                LoadingState('正在翻找这个模式的对局…',
+                             '最近几场不一定是这个模式，会一直往前翻',
+                             height=0)), 1)
+            return
+
+        if self.__modeError:
+            state = self.__stateWidget(
+                ErrorState('这个模式的战绩没加载出来', self.__modeError, height=0))
+            state.retry.connect(self.__retryMode)
+            self.__recordsBox.addWidget(state, 1)
+            return
 
         if not self.__records:
             # 空态也占满列表区：面板高度由外层的 stretch 决定，
             # 空态自己不撑开的话，面板看着就像缩水了
+            emptyTitle, emptyHint = self.__emptyRecordText()
             self.__recordsBox.addWidget(self.__stateWidget(
                 self.__loadedPlaceholder(
                     '正在加载对局记录…', '客户端已连接，正在拉取最近的对局',
-                    '这个模式下还没有对局记录。',
-                    '换个模式看看，或者打完一局再刷新')), 1)
+                    emptyTitle, emptyHint)), 1)
             return
 
         page = self.__recordsPager.currentPage()
         size = self.__recordsPager.perPage()
         self.__recordRows = []
         for game in self.__records[page * size:(page + 1) * size]:
-            row = GameRow(game, 'full')
+            row = GameRow(game, 'full', showMode=showMode)
             row.clicked.connect(self.detailRequested)
             row.setCompact(self.__compact)
             self.__recordsBox.addWidget(row)

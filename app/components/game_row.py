@@ -10,7 +10,12 @@
 
 2026-11 改版：原来是「英雄名 + 第二行 分路·模式」的两行排法，12px 名字
 挤在 10px 副行上面，看着累。按设计稿 `.game-row` 改成单行——分路缩成
-10px 跟在名字后面（.gr-lane），模式由面板头的分段控件表达，不再重复。
+10px 跟在名字后面（.gr-lane）。
+
+模式原来交给面板头的分段控件表达（「切到单双就是单双」，行里不必重复）。
+但「全部」页签里队列是混的，一行 2400 大乱斗挨着一行 420 单双，光看英雄
+根本分不出来 —— 所以给「全部」加了一个可选的 20px 模式列，其余页签
+（本身已按队列筛过）不显示，见 `showMode`。
 
 字段全部来自 `parseGameData()`，没有额外请求。
 """
@@ -21,6 +26,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
 
 from app.common.design_tokens import color, font, mono
 from app.common import theme
+from app.components.career_row import queueShort
 
 # 位置缩写：LCU 给的是中文全称或英文 lane
 POSITION_SHORT = {
@@ -36,6 +42,9 @@ CS_W = 36
 DUR_W = 38
 SCORE_W = 52
 BADGE_W, BADGE_H = 20, 16
+# 模式列：两个字 + 9px 等宽，20px 够放；[04] 面板在 1280 窗口下只有
+# 330~360px，这一列再宽一点英雄名就要开始被挤
+MODE_W = 20
 
 
 class GameRow(QFrame):
@@ -43,8 +52,11 @@ class GameRow(QFrame):
 
     variant
     ------
-    'full'  : 英雄 分路 ─ KDA ─ 补刀 ─ 时长 ─ 结果   （我的战绩、生涯）
+    'full'  : 英雄 分路 [模式] ─ KDA ─ 补刀 ─ 时长 ─ 结果   （我的战绩、生涯）
     'today' : 时间 ─ 英雄 分路 ─ KDA ─ 评分 ─ 结果   （今日对战）
+
+    `showMode` 默认关闭：页签本身已经限定了队列（切到单双就都是单双），
+    行里再写一遍是废话。只有「全部」页签队列是混的，才需要这一列。
 
     「今日对战」不显示 LP 增减：LCU 不返回每局 LP 变化，
     编一个数字出来会让用户拿它当真实依据。改用自算的 0-10 评分。
@@ -53,10 +65,11 @@ class GameRow(QFrame):
     clicked = pyqtSignal(dict)
 
     def __init__(self, game: dict, variant: str = 'full',
-                 parent: QWidget = None):
+                 parent: QWidget = None, showMode: bool = False):
         super().__init__(parent)
         self.game = game or {}
         self.variant = variant
+        self.showMode = bool(showMode)
         self.setProperty('gameRow', True)
         # 设计稿：[03] 今日对战 44px（news-item 规格），[04] 我的战绩 36px；
         # 这里统一留 2px 余量，12px 正文上下不顶格
@@ -94,6 +107,14 @@ class GameRow(QFrame):
         nameBox.addWidget(self.__lane, 0, Qt.AlignVCenter)
         nameBox.addStretch(1)
         layout.addLayout(nameBox, 1)
+
+        # 模式列：9px 是这套界面的最小字号（结果徽标同款），单行不换行
+        self.__mode = QLabel('', self)
+        self.__mode.setFixedWidth(MODE_W)
+        self.__mode.setAlignment(Qt.AlignCenter)
+        self.__mode.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
+        self.__mode.setVisible(self.showMode)
+        layout.addWidget(self.__mode, 0, Qt.AlignVCenter)
 
         self.__kda = QLabel('', self)
         self.__kda.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -148,6 +169,11 @@ class GameRow(QFrame):
         self.__lane.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
         self.__lane.setVisible(bool(position))
 
+        # 模式列：认不出的队列退回「其他」，绝不留空 —— 空着一列会被当成
+        # 「这行没解析出来」
+        if self.showMode:
+            self.__mode.setText(queueShort(g.get('queueId')))
+
         if self.variant == 'today':
             stamp = g.get('time') or ''
             clock = stamp.split(' ')[-1][:5] if ' ' in stamp else ''
@@ -172,8 +198,16 @@ class GameRow(QFrame):
             f'color: {accent}; border: 1px solid {accent}66; '
             f'background: {accent}14; ' + font(9, bold=True))
 
+    def modeLabelText(self) -> str:
+        """模式列上的两字缩写；不显示模式列（或还没填）时是空字符串"""
+        return self.__mode.text() if self.showMode else ''
+
     def setCompact(self, compact: bool):
-        """窄窗口下把补刀 / 时长 / 评分藏掉，这几列是「值得知道」不是「必须知道」"""
+        """窄窗口下把补刀 / 时长 / 评分藏掉，这几列是「值得知道」不是「必须知道」
+
+        模式列不参与收列：它就是「全部」页签里唯一能区分队列的信息，
+        藏了等于把人变回「一堆看不出模式的行」。
+        """
         self.__stat.setVisible(not compact)
         duration = getattr(self, '_GameRow__duration', None)
         if duration is not None:

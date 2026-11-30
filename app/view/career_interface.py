@@ -42,9 +42,9 @@ from app.components.segment import SegmentControl
 from app.components.seraphine_interface import SeraphineInterface
 from app.components.states import EmptyState, LoadingState
 from app.lol.connector import connector
-from app.lol.positions import resolve as resolvePositions
+from app.lol.queue_filter import expandQueues
 from app.lol.tools import (getRecentChampions, getRecentTeammates,
-                           parseDetailRankInfo, parseGameData,
+                           parseDetailRankInfo, parseGameRows,
                            parseSummonerData)
 
 TAG = 'Career'
@@ -938,23 +938,17 @@ class CareerInterface(SeraphineInterface):
         """页签 -> 队列号
 
         「大乱斗」不能只认 450：海克斯大乱斗是 2400 / 2450 这些**同图不同号**
-        的队列，只写 450 的话这个页签对打了海克斯的人永远是空的。按 mapId=12
-        （嚎哭深渊）把同图队列一次性收进来，以后加新模式也不用再改这里。
+        的队列，只写 450 的话这个页签对打了海克斯的人永远是空的。
+
+        规则本身在 `queue_filter.expandQueues()`，和总览 [04] 共用一份 ——
+        两处各写一遍，改了一处忘了另一处，用户就会「总览查得到、生涯查不到」。
         """
         queueIds = self.MODES[index][1]
 
-        # 只有「大乱斗」这一档包含 450，用它当判据比按标题字符串比更稳
-        if not queueIds or 450 not in queueIds:
+        if not queueIds:
             return queueIds
 
-        ids = set(queueIds)
-        queues = getattr(connector.manager, 'queues', None) or {}
-
-        for queueId, data in queues.items():
-            if isinstance(data, dict) and data.get('mapId') == 12:
-                ids.add(queueId)
-
-        return tuple(ids)
+        return expandQueues(queueIds)
 
     async def __loadModeGames(self, index: int, queueIds: tuple, token: int):
         puuid = self.puuid
@@ -978,27 +972,10 @@ class CareerInterface(SeraphineInterface):
     async def __parseGames(self, puuid: str, rawGames: list) -> list:
         """把原始对局解析成列表行要的字段
 
-        单场解析失败只跳过这一场 —— 一场数据结构异常不该让整块变空。
+        实现在 `tools.parseGameRows()`，总览 [04] 按队列查战绩时用的是同一份：
+        两处各写一遍，同一场比赛在生涯页和总览页上的分路 / 评分会不一样。
         """
-        if not rawGames:
-            return []
-
-        positions = {}
-
-        try:
-            positions = await resolvePositions(puuid, rawGames)
-        except Exception as e:
-            logger.warning(f'按队列解析分路失败: {e}', TAG)
-
-        games = []
-
-        for game in rawGames:
-            try:
-                games.append(await parseGameData(game, positions))
-            except Exception as e:
-                logger.warning(f'按队列解析对局失败: {e}', TAG)
-
-        return games
+        return await parseGameRows(rawGames, puuid)
 
     def __applyModeGames(self, games, champions=None):
         self.__gamesLoading = False
