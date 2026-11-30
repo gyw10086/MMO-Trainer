@@ -20,6 +20,11 @@ from app.components.match_detail_view import MatchDetailView, fmtK, rankText  # 
 
 passed = failed = 0
 
+# 截图落到项目外的 design/，别写死盘符（搬目录/换机器都得能用）
+SHOT_DIR = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), '..', '..', 'design'))
+os.makedirs(SHOT_DIR, exist_ok=True)
+
 
 def settle():
     """离屏下布局要转几圈才稳定；顺便把上一场 deleteLater 的旧行回收掉"""
@@ -106,14 +111,14 @@ check('两个队伍块', len(blocks) == 2, len(blocks))
 sides = [l.text() for l in view.findChildren(QLabel, 'teamSide')]
 check('蓝红双方', sides == ['蓝方', '红方'], sides)
 
-view.grab().save('E:/seraphine/design/detail-offscreen.png')
+view.grab().save(os.path.join(SHOT_DIR, 'detail-offscreen.png'))
 
 # 窄屏收列
 view.resize(660, 700)
 settle()
 csVisible = any(l.isVisible() for l in view.findChildren(QLabel, 'rowNum') if not l.text().endswith('%'))
 check('窄屏收起补刀列', not csVisible)
-view.grab().save('E:/seraphine/design/detail-offscreen-narrow.png')
+view.grab().save(os.path.join(SHOT_DIR, 'detail-offscreen-narrow.png'))
 
 # 斗魂竞技场 8 队
 cherry = dict(game, queueId=1700, cherryResult=1, teams={

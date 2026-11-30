@@ -195,8 +195,8 @@ def loadPublish():
     if _publish:
         return _publish[0]
 
-    # E:\seraphine\--Seraphine-main\--Seraphine-main -> E:\seraphine\launcher
-    launcher = os.path.join(os.path.dirname(os.path.dirname(ROOT)), 'launcher')
+    # F:\code\MMO-Trainer\source -> F:\code\MMO-Trainer\release
+    launcher = os.path.join(os.path.dirname(ROOT), 'release')
 
     if launcher not in sys.path:
         sys.path.insert(0, launcher)

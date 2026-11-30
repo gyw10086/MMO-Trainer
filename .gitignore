@@ -26,7 +26,7 @@ log
 venv
 seraphine
 
-# 忽略本地启动器产物 (exe 由 E:\seraphine\launcher\build.py 打出来)
+# 忽略本地启动器产物 (exe 由 F:\code\MMO-Trainer\release\build.py 打出来)
 Seraphine.exe
 MMO战队训练帮手.exe
 launcher.json
