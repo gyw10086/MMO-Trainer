@@ -36,7 +36,7 @@ from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
 from app.components.friend_activity import (FriendActivityRow,
                                             loadFriendActivities)
-from app.components.game_row import GameRow, MODE_W as GAME_MODE_W
+from app.components.game_row import GameRow, LP_W as GAME_LP_W, MODE_W as GAME_MODE_W
 from app.components.glyph_button import SortGlyphButton
 from app.components.layout_util import clearLayout
 from app.components.pager import Pager
@@ -48,6 +48,7 @@ from app.components.status_dot import StatusDot
 from app.components.rank_card import RankLine, splitRank
 from app.components.seraphine_interface import SeraphineInterface
 from app.lol.connector import connector
+from app.lol.lp_tracker import lpTracker
 from app.lol.patch_notes import (NEWS_HOME, PatchNotesUnavailable,
                                  loadPatchNotes, readCache)
 from app.lol.queue_filter import expandQueues
@@ -670,6 +671,7 @@ class OverviewInterface(SeraphineInterface):
         self.__colHeaders = {}
         for text, width, align in (('英雄 / 分路', 0, Qt.AlignLeft),
                                    ('模式', GAME_MODE_W, Qt.AlignCenter),
+                                   ('胜点', GAME_LP_W, Qt.AlignRight),
                                    ('KDA', 58, Qt.AlignRight),
                                    ('补刀', 36, Qt.AlignRight),
                                    ('时长', 38, Qt.AlignRight),
@@ -1528,8 +1530,10 @@ class OverviewInterface(SeraphineInterface):
         page = self.__recordsPager.currentPage()
         size = self.__recordsPager.perPage()
         self.__recordRows = []
-        for game in self.__records[page * size:(page + 1) * size]:
-            row = GameRow(game, 'full', showMode=showMode)
+        # 胜点：按当前页的 gameId 批量查一次再注入副本，别每行读一次文件
+        pageGames = self.__records[page * size:(page + 1) * size]
+        for game in lpTracker.attach(pageGames):
+            row = GameRow(game, 'full', showMode=showMode, showLp=True)
             row.clicked.connect(self.detailRequested)
             row.setCompact(self.__compact)
             self.__recordsBox.addWidget(row)

@@ -1,10 +1,10 @@
 # coding:utf-8
 """生涯页「逐场记录」的表格行
 
-设计稿 S8 的逐场记录是一张**单行表格**，一行里横向摆 9 列：
+设计稿 S8 的逐场记录是一张**单行表格**，一行里横向摆 10 列：
 
-    色条 · 头像 · 英雄 104 · 分路 34 · 模式 48 · KDA 78 · 补刀 44 ·
-    伤害 48 · 评分 36 · 时长 42 · 时间 50 · ▸
+    色条 · 头像 · 英雄 104 · 分路 34 · 模式 48 · 胜点 44 · KDA 78 ·
+    补刀 44 · 伤害 48 · 评分 36 · 时长 42 · 时间 50 · ▸
 
 和总览 [04] 的 `GameRow` 不是一回事：那边面板只有 38% 宽，
 英雄名和模式只能上下两行；这边面板有 62% 宽，两行反而把 38px 的行塞满了，
@@ -14,6 +14,7 @@
 整体上调 1px：名字 13、数字列 11、评分与 KDA 12，行高跟着 38 → 40。
 
 窄窗口下按「次要信息先走」的顺序收列：伤害 → 时长 → 补刀 → 时间。
+**胜点列不参与收列**：它是本表新增的主角，最后一个才该被藏。
 """
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
@@ -22,6 +23,10 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
 
 from app.common.design_tokens import color, font, mono
 from app.components.patch_news import ElidedLabel
+from app.lol.lp_tracker import PLACEHOLDER, deltaText, toInt
+
+# 胜点列宽（「+22」三个字符，11px 等宽刚好）
+LP_W = 44
 
 # 队列 → 两字缩写（设计稿「单双」「乱斗」这一列只有 44px）
 # 2400 / 2450 是「海克斯大乱斗」这类同图不同号的乱斗队列：漏了它们，
@@ -116,6 +121,27 @@ def scoreTone(score: float) -> str:
     return color('red')
 
 
+def deltaTone(delta) -> str:
+    """胜点差 → 颜色
+
+    正数绿（`win`）、负数红（`red`）、0 用 `textSub`（`+0` 要读得出
+    「有数据、确实没变」，不能和查不到的 `—` 混成一片灰）、
+    没有数据用 `textMuted`。
+    """
+    value = toInt(delta)
+
+    if value is None:
+        return color('textMuted')
+
+    if value > 0:
+        return color('win')
+
+    if value < 0:
+        return color('red')
+
+    return color('textSub')
+
+
 class CareerRow(QFrame):
     """40px 单行战绩
 
@@ -156,8 +182,10 @@ class CareerRow(QFrame):
 
         self.__lane = self.__cell(34, Qt.AlignLeft, mono(11))
         self.__mode = self.__cell(48, Qt.AlignLeft, mono(11))
+        self.__lp = self.__cell(LP_W, Qt.AlignRight, mono(11))
         layout.addWidget(self.__lane)
         layout.addWidget(self.__mode)
+        layout.addWidget(self.__lp)
 
         self.__kda = self.__cell(78, Qt.AlignRight, mono(12))
         layout.addWidget(self.__kda)
@@ -215,6 +243,14 @@ class CareerRow(QFrame):
         self.__mode.setText(modeText(g))
         self.__mode.setStyleSheet(f"color: {color('textMuted')}; " + mono(11))
 
+        # 胜点：只有排位（420/440）有意义。查不到就是「—」，
+        # 不用平均值估算、也不隐藏整列 —— 隐藏会让人以为这功能不存在
+        delta = toInt(g.get('lpDelta'))
+        self.__lp.setText(g.get('lpText') or deltaText(delta))
+        self.__lp.setStyleSheet(f"color: {deltaTone(delta)}; " + mono(11))
+        self.__lp.setToolTip(
+            '本局胜点变化' if delta is not None else '这一局没有胜点记录')
+
         kills = g.get('kills', 0)
         deaths = g.get('deaths', 0)
         assists = g.get('assists', 0)
@@ -249,10 +285,14 @@ class CareerRow(QFrame):
         self.setToolTip(
             f"{g.get('championName', '')} · {g.get('name', '')}\n"
             f"{kills}/{deaths}/{assists} · {g.get('cs', 0)} 刀 · "
-            f"{damageText(g.get('damage'))} 伤害 · {g.get('duration', '')}")
+            f"{damageText(g.get('damage'))} 伤害 · {g.get('duration', '')}"
+            + (f" · 胜点 {deltaText(delta)}" if delta is not None else ''))
 
     def setCompact(self, level: int = 0):
-        """窄窗口收列：1 = 去伤害，2 = 再去时长，3 = 再去补刀和时间"""
+        """窄窗口收列：1 = 去伤害，2 = 再去时长，3 = 再去补刀和时间
+
+        胜点列不收：它是这张表新增的主角，宁可先藏伤害 / 补刀。
+        """
         self.__damage.setVisible(level < 1)
         self.__duration.setVisible(level < 2)
         self.__cs.setVisible(level < 3)

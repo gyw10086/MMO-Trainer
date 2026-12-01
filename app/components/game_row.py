@@ -18,6 +18,10 @@
 （本身已按队列筛过）不显示，见 `showMode`。
 
 字段全部来自 `parseGameData()`，没有额外请求。
+
+2026-12：新增可选的「胜点」列（`showLp`，默认关，[04] 我的战绩打开）。
+宽度只有 24px，`+22` / `-18` / `—` 三种文案最多三个字符，8~9px 等宽右对齐。
+数据由页面渲染前从 `lp_tracker` 批量注入到 game dict 的副本里，这里只负责画。
 """
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
@@ -26,7 +30,8 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
 
 from app.common.design_tokens import color, font, mono
 from app.common import theme
-from app.components.career_row import queueShort
+from app.components.career_row import deltaTone, queueShort
+from app.lol.lp_tracker import deltaText, toInt
 
 # 位置缩写：LCU 给的是中文全称或英文 lane
 POSITION_SHORT = {
@@ -45,6 +50,10 @@ BADGE_W, BADGE_H = 20, 16
 # 模式列：两个字 + 9px 等宽，20px 够放；[04] 面板在 1280 窗口下只有
 # 330~360px，这一列再宽一点英雄名就要开始被挤
 MODE_W = 20
+# 胜点列：24px，和 MODE_W 同级。[04] 在 1280 窗口下可用宽度只有 330~380px，
+# 加完这一列不能让英雄名被挤成省略号（实测行最小宽 327 → 359，
+# 1280 下拿到 460、1089 下拿到 388，都还有余量）
+LP_W = 24
 
 
 class GameRow(QFrame):
@@ -58,18 +67,24 @@ class GameRow(QFrame):
     `showMode` 默认关闭：页签本身已经限定了队列（切到单双就都是单双），
     行里再写一遍是废话。只有「全部」页签队列是混的，才需要这一列。
 
-    「今日对战」不显示 LP 增减：LCU 不返回每局 LP 变化，
-    编一个数字出来会让用户拿它当真实依据。改用自算的 0-10 评分。
+    `showLp` 同样默认关闭：只有「我的战绩」[04] 打开。胜点由
+    `lp_tracker` 在应用运行期间采集（按 gameId 存），查不到的显示「—」。
+    外服没有 SGP、没有 `cumulativeLp`，所以整列都是「—」，这是预期行为。
+
+    「今日对战」不显示 LP 增减：一局刚打完时胜点还没结算，编一个数字出来
+    会让用户拿它当真实依据。改用自算的 0-10 评分。
     """
 
     clicked = pyqtSignal(dict)
 
     def __init__(self, game: dict, variant: str = 'full',
-                 parent: QWidget = None, showMode: bool = False):
+                 parent: QWidget = None, showMode: bool = False,
+                 showLp: bool = False):
         super().__init__(parent)
         self.game = game or {}
         self.variant = variant
         self.showMode = bool(showMode)
+        self.showLp = bool(showLp)
         self.setProperty('gameRow', True)
         # 设计稿：[03] 今日对战 44px（news-item 规格），[04] 我的战绩 36px；
         # 这里统一留 2px 余量，12px 正文上下不顶格
@@ -115,6 +130,14 @@ class GameRow(QFrame):
         self.__mode.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
         self.__mode.setVisible(self.showMode)
         layout.addWidget(self.__mode, 0, Qt.AlignVCenter)
+
+        # 胜点列：右对齐、9px 等宽，`+22` / `-18` / `—` 最多三个字符
+        self.__lp = QLabel('', self)
+        self.__lp.setFixedWidth(LP_W)
+        self.__lp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.__lp.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
+        self.__lp.setVisible(self.showLp)
+        layout.addWidget(self.__lp, 0, Qt.AlignVCenter)
 
         self.__kda = QLabel('', self)
         self.__kda.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -174,6 +197,14 @@ class GameRow(QFrame):
         if self.showMode:
             self.__mode.setText(queueShort(g.get('queueId')))
 
+        # 胜点：非排位 / 没记录都是「—」；0 显示 `+0`（不是 `-0`）
+        if self.showLp:
+            delta = toInt(g.get('lpDelta'))
+            self.__lp.setText(g.get('lpText') or deltaText(delta))
+            self.__lp.setStyleSheet(f"color: {deltaTone(delta)}; " + mono(9))
+            self.__lp.setToolTip(
+                '本局胜点变化' if delta is not None else '这一局没有胜点记录')
+
         if self.variant == 'today':
             stamp = g.get('time') or ''
             clock = stamp.split(' ')[-1][:5] if ' ' in stamp else ''
@@ -202,11 +233,18 @@ class GameRow(QFrame):
         """模式列上的两字缩写；不显示模式列（或还没填）时是空字符串"""
         return self.__mode.text() if self.showMode else ''
 
+    def lpLabelText(self) -> str:
+        """胜点列文案；不显示胜点列（或还没填）时是空字符串"""
+        return self.__lp.text() if self.showLp else ''
+
     def setCompact(self, compact: bool):
         """窄窗口下把补刀 / 时长 / 评分藏掉，这几列是「值得知道」不是「必须知道」
 
         模式列不参与收列：它就是「全部」页签里唯一能区分队列的信息，
         藏了等于把人变回「一堆看不出模式的行」。
+
+        胜点列也不参与：它就是这次需求的主角（「加了或减少多少胜点」），
+        宁可先藏补刀 / 时长。
         """
         self.__stat.setVisible(not compact)
         duration = getattr(self, '_GameRow__duration', None)

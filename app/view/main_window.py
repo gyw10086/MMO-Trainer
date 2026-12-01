@@ -52,6 +52,7 @@ from app.lol.exceptions import (SummonerGamesNotFound, RetryMaximumAttempts,
                                 SummonerNotFound, SummonerNotInGame, SummonerRankInfoNotFound)
 from app.lol.listener import (LolProcessExistenceListener, StoppableThread)
 from app.lol.connector import connector
+from app.lol.lp_tracker import lpTracker
 from app.lol.tools import (parseAllyGameInfo, parseEnemyGameInfo,
                            parseGameInfoByGameflowSession,
                            getAllyOrderByGameRole, getTeamColor, autoBan, autoPick,
@@ -906,6 +907,10 @@ class MainWindow(FluentWindow):
         await self.__changeCareerToCurrentSummoner()
         await self.__updateAvatarIconName()
 
+        # 胜点采集跟着「客户端连上」开始：先记一帧当前 cumulativeLp 当基线，
+        # 这样这次启动打完的第一局才有得比（断开时在 __onLolClientEnded 停）
+        lpTracker.start((self.currentSummoner or {}).get('puuid'))
+
         self.startInterface.hideLoadingPage()
 
         folder, status = await asyncio.gather(connector.getInstallFolder(),
@@ -992,6 +997,9 @@ class MainWindow(FluentWindow):
         await opgg.close()
         await cnStrategy.close()
 
+        # 客户端断开就停采集：不留空转的定时器，也不拿上一号的胜点去做差
+        lpTracker.stop()
+
         self.isClientProcessRunning = False
         self.currentSummoner = None
         self.careerInterface.setLoginSummonerPuuid(None)
@@ -1057,6 +1065,14 @@ class MainWindow(FluentWindow):
     @asyncSlot(dict)
     async def __onCurrentSummonerProfileChanged(self, data: dict):
         self.currentSummoner = data
+
+        # 游戏内切号：客户端进程没重启（`__onLolClientStarted` 不会再跑），
+        # 但 puuid 变了。胜点采集必须跟着换 —— 否则 SGP 查的一直是旧号的
+        # rankedStats，`playedDelta` 恒为 0，新号打的每一局都是「—」。
+        # `switchTo()` 只在「拿到非空 puuid 且与当前不同」时才重启；空的
+        # 时候什么都不做（不会把采集停掉）。内部走 `start()`，它先 `stop()`
+        # 摘订阅 / 取消任务 / 趟号 +1，所以重复触发也不会堆订阅。
+        lpTracker.switchTo((data or {}).get('puuid'))
 
         await asyncio.gather(self.__updateAvatarIconName(),
                              self.careerInterface.updateNameIconExp(data))

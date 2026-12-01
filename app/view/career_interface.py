@@ -31,7 +31,7 @@ from app.common import theme
 from app.common import favorites
 from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
-from app.components.career_row import CareerRow
+from app.components.career_row import LP_W as CAREER_LP_W, CareerRow
 from app.components.layout_util import clearLayout
 from app.components.pager import Pager
 from app.components.page_head import PageHead
@@ -43,6 +43,7 @@ from app.components.segment import SegmentControl
 from app.components.seraphine_interface import SeraphineInterface
 from app.components.states import EmptyState, LoadingState
 from app.lol.connector import connector
+from app.lol.lp_tracker import lpTracker
 from app.lol.queue_filter import expandQueues
 from app.lol.tools import (getRecentChampions, getRecentTeammates,
                            parseDetailRankInfo, parseGameRows,
@@ -233,6 +234,8 @@ class CareerInterface(SeraphineInterface):
         ('英雄', 104, Qt.AlignLeft),
         ('分路', 34, Qt.AlignLeft),
         ('模式', 48, Qt.AlignLeft),
+        # 胜点：本局加了 / 减了多少（`lp_tracker` 采集，查不到显示「—」）
+        ('胜点', CAREER_LP_W, Qt.AlignRight),
         ('KDA', 78, Qt.AlignRight),
         ('补刀', 44, Qt.AlignRight),
         ('伤害', 48, Qt.AlignRight),
@@ -586,10 +589,14 @@ class CareerInterface(SeraphineInterface):
         if w < 200 or h < 200:
             return
 
-        # 列是按设计稿定死的，窄了就按「伤害 → 时长 → 补刀/时间」的顺序收
+        # 列是按设计稿定死的，窄了就按「伤害 → 时长 → 补刀/时间」的顺序收。
+        # 胜点列（44px + 9px 间距）不参与收列，所以每一档的断点都要往后挪：
+        # 实测行最小宽 全列 688 / 去伤害 631 / 再去时长 580 / 再去补刀时间 468，
+        # 而面板宽 ≈ 0.6 × view 宽，据此把断点定在 1160 / 1065 / 980
+        # （不挪的话 1280 窗口下游戏列表会被撑出横向滚动条）
         width = self.view.width()
-        level = 0 if width >= 1100 else (1 if width >= 1010 else
-                                         (2 if width >= 900 else 3))
+        level = 0 if width >= 1160 else (1 if width >= 1065 else
+                                         (2 if width >= 980 else 3))
         self.__compact = level
         for row in self.__rows:
             row.setCompact(level)
@@ -1046,7 +1053,9 @@ class CareerInterface(SeraphineInterface):
 
         page = self.pager.currentPage()
         size = self.pager.perPage()
-        for game in self.filtered[page * size:(page + 1) * size]:
+        # 胜点：按当前页的 gameId 批量查一次，注到副本里再交给行
+        # （`parseGameRows()` 的产出保持原样，两个页面共用同一套注入逻辑）
+        for game in lpTracker.attach(self.filtered[page * size:(page + 1) * size]):
             row = CareerRow(game)
             row.setCompact(self.__compact)
             row.clicked.connect(self.__onGameClicked)

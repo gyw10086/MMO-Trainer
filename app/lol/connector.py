@@ -786,6 +786,16 @@ class LolClientConnector(QObject):
 
         return result
 
+    @classmethod
+    def normalizeMatchlist(cls, data):
+        """`__normalizeMatchlist` 的公开入口
+
+        `lp_tracker` 轮询最新一局时要和这里用**同一套**归一化：dict / JSON
+        字符串 / list 三种形状各写一遍的话，同一场比赛在不同路径上解析结果
+        就会不一样。
+        """
+        return cls.__normalizeMatchlist(data)
+
     async def getRecentGamesByQueues(self, puuid, queueIds, count=20,
                                      pageSize=20, maxPages=None, stats=None):
         """按队列取最近 `count` 场，拿不到就少给（不抛）
