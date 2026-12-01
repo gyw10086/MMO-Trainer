@@ -32,6 +32,7 @@ from app.common import favorites
 from app.common.signals import signalBus
 from app.common.style_sheet import StyleSheet
 from app.components.career_row import CareerRow
+from app.components.layout_util import clearLayout
 from app.components.pager import Pager
 from app.components.page_head import PageHead
 from app.components.panel import Panel, CORNER
@@ -1295,14 +1296,9 @@ class CareerInterface(SeraphineInterface):
     # ------------------------------------------------------------------ 工具
     @staticmethod
     def __clear(layout):
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                # 先摘父级再 deleteLater：删除要等事件循环，这中间旧控件还会
-                # 画在自己的位置上（同一轮里重画两次就是两套内容叠着）
-                widget.setParent(None)
-                widget.deleteLater()
+        # 走 `clearLayout`：旧控件挪进不显示的垃圾桶再销毁，避免「没显示过
+        # 就被清掉」的控件断父级之后变成顶层窗口（详见 layout_util 注释）
+        clearLayout(layout)
 
 
 class _TeamRow(QWidget):

@@ -27,6 +27,7 @@ from app.common.qfluentwidgets import (FramelessWindow, isDarkTheme, BackgroundA
                                        ToolTipPosition, IndeterminateProgressRing, setTheme,
                                        Theme, PushButton, SearchLineEdit, ToolButton,
                                        FlyoutViewBase, Flyout, FlyoutAnimationType)
+from app.components.layout_util import discardWidget
 from app.components.transparent_button import TransparentToggleButton
 from app.components.multi_champion_select import ChampionSelectFlyout
 from app.components.champion_icon_widget import RoundIcon
@@ -979,9 +980,10 @@ class SearchLineEditFlyout(FlyoutViewBase):
     def __clearItems(self):
         for item in self.items:
             # deleteLater 要等下一轮事件循环，这期间旧行还挂在原位，
-            # 连续输入会看到上一批结果垫在下面
-            item.setParent(None)
-            item.deleteLater()
+            # 连续输入会看到上一批结果垫在下面。
+            # 用 `discardWidget` 挪进垃圾桶，而不是 `setParent(None)` ——
+            # 后者会把还没显示过的行变成顶层窗口（闪白框）
+            discardWidget(item)
 
         self.items = []
 

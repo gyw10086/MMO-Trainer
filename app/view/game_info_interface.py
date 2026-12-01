@@ -29,6 +29,7 @@ from app.common.qfluentwidgets import (ComboBox, Flyout, FlyoutViewBase,
                                        TransparentTogglePushButton)
 from app.common import theme
 from app.common.signals import signalBus
+from app.components.layout_util import discardWidget
 from app.components.page_head import PageHead
 from app.components.player_card import Chip, PlayerCard, shortNumber
 from app.components.seraphine_interface import SeraphineInterface
@@ -997,10 +998,10 @@ class TeamBoard(QFrame):
                 widget = item.widget()
 
                 # deleteLater 要等事件循环空闲才真正销毁, 期间旧卡会和重建的
-                # 新卡叠在同一位置闪一下, 所以先从布局里摘掉
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+                # 新卡叠在同一位置闪一下, 所以先从布局里摘掉。
+                # 摘掉用 `discardWidget`（挪进垃圾桶）而不是 `setParent(None)`：
+                # 后者会让还没显示过的卡变成顶层窗口，闪一个白色小框
+                discardWidget(widget)
 
         self.cards = []
         self.cardsByKey = {}

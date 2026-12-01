@@ -38,6 +38,7 @@ from app.components.friend_activity import (FriendActivityRow,
                                             loadFriendActivities)
 from app.components.game_row import GameRow, MODE_W as GAME_MODE_W
 from app.components.glyph_button import SortGlyphButton
+from app.components.layout_util import clearLayout
 from app.components.pager import Pager
 from app.components.patch_news import MicroBadge, PatchNewsRow
 from app.components.segment import SegmentControl
@@ -1346,18 +1347,11 @@ class OverviewInterface(SeraphineInterface):
 
     # ---------------------------------------------------------------- 渲染
     def __clear(self, layout):
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                # 先摘掉父级再 deleteLater：`deleteLater` 要等事件循环跑到
-                # DeferredDelete 才真正销毁，中间这段时间旧控件还挂在父级上
-                # 继续画 —— 连着重画两次（比如 updateInfo 之后紧跟
-                # __fitActivityRows）就会看到两套内容叠在一起
-                widget.setParent(None)
-                widget.deleteLater()
-            elif item.layout():
-                self.__clear(item.layout())
+        # 统一走 `clearLayout`：它把旧控件挪进不显示的垃圾桶再排队销毁。
+        # 直接 `setParent(None)` 会让「建出来还没显示过就被清掉」的控件
+        # 变成顶层窗口（切页签时闪一下、标题栏写着 pythonw 的白框），
+        # 原因见 `app/components/layout_util.py` 的模块注释
+        clearLayout(layout)
 
     def __renderActivity(self):
         self.__clear(self.__todayBox)

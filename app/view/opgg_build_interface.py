@@ -11,6 +11,7 @@ from qasync import asyncSlot
 from app.lol.tools import ToolsTranslator, createAndSetRunePage
 from app.components.animation_frame import (ColorAnimationFrame,
                                             NoBorderColorAnimationFrame, CardWidget)
+from app.components.layout_util import clearLayout
 from app.components.transparent_button import PrimaryButton
 from app.components.champion_icon_widget import RoundIcon, RoundedLabel
 from app.common.design_tokens import color, font, fontObject
@@ -1342,17 +1343,11 @@ class PerksWidget(QFrame):
         那些控件会留在 PerksWidget 上叠着不动，所以必须递归。
 
         `deleteLater` 要等下一轮事件循环才真正销毁，这期间控件还挂在原位置
-        可见（切符文页会看到旧数字叠在新数字上），所以先 hide + 断父再排队删。
+        可见（切符文页会看到旧数字叠在新数字上），所以要从布局里摘掉再排队删。
+        `clearLayout` 会把它们挪进不显示的垃圾桶，而不是断掉父级 —— 后者会让
+        还没显示过的控件变成顶层窗口，闪一个标题栏写着 pythonw 的白框。
         """
-        while layout.count():
-            item = layout.takeAt(0)
-
-            if inner := item.layout():
-                self.__clearLayout(inner)
-            elif widget := item.widget():
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        clearLayout(layout)
 
     def __clearPerks(self, layouts: List[QLayout]):
         for layout in layouts:
