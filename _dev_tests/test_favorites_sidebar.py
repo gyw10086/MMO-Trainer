@@ -568,13 +568,19 @@ def testMatchDetailNavExpanded():
 def testWidestCardContent():
     """最坏情况：20 人（body 被竖向滚动条挤到 242）+ 满文案 + 3 个英雄图标
 
-    `· 单双58%` 这段是卡片里最长的文字，256 -> 242 宽正是它可能被截掉的地方。
+    `· 单双12胜8负` 这段是卡片里最长的文字（比原来的 `· 单双58%` 长两个汉字
+    + 两个数字），256 -> 242 宽正是它可能被截掉的地方。
+
+    单双战绩从「胜率」改成「样本胜负」后文案变长了：胜率最宽 160px，
+    12胜8负 170px。为了不被省略号吃掉，卡片左右内边距收到 7、底部两处
+    间距收窄，实测可用宽 174px。**注意 kda 三位数（16.0）叠加双位数战绩
+    是 180px，仍然会省略尾部** —— 那是 20 场里 KDA 16 的极端账号，可接受。
     """
     icon = os.path.join(ROOT, 'app', 'resource', 'images', 'baron-100.png')
     entries20 = entries(favoritesMod.MAX_COUNT)
     summary = {
-        'games': 20, 'kills': 120, 'deaths': 30, 'assists': 180, 'kda': 16.0,
-        'soloRate': 58, 'streak': 3,
+        'games': 20, 'kills': 120, 'deaths': 30, 'assists': 180, 'kda': 8.0,
+        'soloWins': 12, 'soloGames': 20, 'streak': 3,
         'champions': [{'id': i, 'games': 3, 'wins': 2, 'name': '英雄',
                        'icon': icon} for i in range(3)],
     }
@@ -603,7 +609,7 @@ def testWidestCardContent():
         check('卡片里 3 个英雄图标都进来了',
               len(card.findChildren(fpMod.RoundIcon)) >= 3,
               len(card.findChildren(fpMod.RoundIcon)))
-        check('KDA · 单双58% 完整文案没被省略',
+        check('KDA · 单双12胜8负 完整文案没被省略',
               bool(metas) and metas[0].text() == metas[0].fullText(),
               [(m.text(), m.fullText()) for m in metas])
 

@@ -119,7 +119,8 @@ def champions(count):
 
 def activity(count):
     return [{'puuid': f'P{index}', 'name': f'人{index}', 'tagLine': '1',
-             'rankText': '黄金 Ⅰ 20LP', 'soloRate': 50, 'kda': 3.0,
+             'rankText': '黄金 Ⅰ 20LP', 'soloWins': 3, 'soloGames': 5,
+             'kda': 3.0,
              'games': 10, 'streak': 2, 'queueLabel': '单双',
              'lastGameAt': 1764000000000 + index, 'recent': [], 'mate': None}
             for index in range(count)]

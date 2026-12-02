@@ -84,9 +84,11 @@ class FakeCfg:
 class DummyRow(QWidget):
     clicked = pyqtSignal(dict)
 
-    def __init__(self, game=None, parent=None):
-        # CareerRow(game) 把对局当第一个参数传，不是 parent
+    def __init__(self, game=None, parent=None, showLp=True):
+        # CareerRow(game) 把对局当第一个参数传，不是 parent；
+        # showLp 是「这一行有没有胜点列」，这里不需要画，收下就行
         super().__init__(parent)
+        self.showLp = showLp
 
     def setCompact(self, compact):
         pass
@@ -154,13 +156,21 @@ def testSummarize():
     summary = summarize([rawGame(420, i) for i in range(3)])
     check('KDA = (5+7)/2 = 6.0', abs(summary['kda'] - 6.0) < 1e-6, summary['kda'])
 
-    # 段位：单双 58 胜 42 负 = 58%
+    # 单双战绩取自**样本对局**：段位接口对别人只给胜场、负场恒为 0，
+    # `wins / (wins + 0)` 永远是 100% —— 那个百分比是假的，不能再显示
     rank = {'queueMap': {'RANKED_SOLO_5x5': {'wins': 58, 'losses': 42}}}
-    check('单双胜率取自段位数据',
-          summarize([rawGame(420, 0)], rank)['soloRate'] == 58,
-          summarize([rawGame(420, 0)], rank)['soloRate'])
-    check('没定级时胜率为 None',
-          summarize([rawGame(420, 0)], {})['soloRate'] is None)
+    sample = [rawGame(420, 0, True), rawGame(420, 1, True),
+              rawGame(420, 2, False), rawGame(450, 3, True)]
+    summary = summarize(sample)
+    check('单双战绩取自样本：2 胜 1 负',
+          summary['soloWins'] == 2 and summary['soloGames'] == 3, summary)
+    check('段位数据不再参与胜率（也不再有 soloRate）',
+          'soloRate' not in summarize(sample, rank),
+          summarize(sample, rank))
+
+    summary = summarize([rawGame(440, 0), rawGame(450, 1), rawGame(2400, 2)])
+    check('样本里没有 420 → soloGames 是 0',
+          summary['soloGames'] == 0 and summary['soloWins'] == 0, summary)
 
     summary = summarize([rawGame(420, i) for i in range(5)])
     check('常用英雄最多 3 个', len(summary['champions']) <= 3,
@@ -355,9 +365,10 @@ def testFavoritePanel():
         check('加载后还是一张卡', len(cards) == 1, len(cards))
 
         summary = panel._FavoritePanel__cache['P1'][1]
-        check('卡片数据：5 场 / 3 连胜 / 单双 60%',
+        check('卡片数据：5 场 / 3 连胜 / 单双 3胜2负',
               summary['games'] == 5 and summary['streak'] == 3
-              and summary['soloRate'] == 60, summary)
+              and summary['soloWins'] == 3 and summary['soloGames'] == 5,
+              summary)
 
     with patch.object(fpMod.favorites, 'load', lambda: []):
         empty = keep(fpMod.FavoritePanel())

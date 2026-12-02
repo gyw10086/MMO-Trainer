@@ -146,15 +146,22 @@ class CareerRow(QFrame):
     """40px 单行战绩
 
     点击整行发 `clicked(game)`，由页面决定是开浮层还是跳对局信息。
+
+    `showLp=False` 时整列胜点都不创建：胜点靠 `lp_tracker` 采集**本机登录
+    账号**打完的排位，看别人的生涯时这一列永远是「—」，铺一整列空格还不如
+    不出现（表头由 `CareerInterface` 一起藏掉，隐藏的 QLabel 不占宽）。
     """
 
     clicked = pyqtSignal(dict)
 
     HEIGHT = 40
 
-    def __init__(self, game: dict, parent: QWidget = None):
+    def __init__(self, game: dict, parent: QWidget = None,
+                 showLp: bool = True):
         super().__init__(parent)
         self.game = game or {}
+        self.showLp = bool(showLp)
+        self.__lp = None
         self.setProperty('careerRow', True)
         self.setFixedHeight(self.HEIGHT)
         self.setCursor(Qt.PointingHandCursor)
@@ -182,10 +189,13 @@ class CareerRow(QFrame):
 
         self.__lane = self.__cell(34, Qt.AlignLeft, mono(11))
         self.__mode = self.__cell(48, Qt.AlignLeft, mono(11))
-        self.__lp = self.__cell(LP_W, Qt.AlignRight, mono(11))
         layout.addWidget(self.__lane)
         layout.addWidget(self.__mode)
-        layout.addWidget(self.__lp)
+
+        # 胜点：只有「本人」的生涯才有这一列（见类注释）
+        if self.showLp:
+            self.__lp = self.__cell(LP_W, Qt.AlignRight, mono(11))
+            layout.addWidget(self.__lp)
 
         self.__kda = self.__cell(78, Qt.AlignRight, mono(12))
         layout.addWidget(self.__kda)
@@ -245,11 +255,14 @@ class CareerRow(QFrame):
 
         # 胜点：只有排位（420/440）有意义。查不到就是「—」，
         # 不用平均值估算、也不隐藏整列 —— 隐藏会让人以为这功能不存在
+        # （看别人的生涯时整列本来就不存在，见 `showLp`）
         delta = toInt(g.get('lpDelta'))
-        self.__lp.setText(g.get('lpText') or deltaText(delta))
-        self.__lp.setStyleSheet(f"color: {deltaTone(delta)}; " + mono(11))
-        self.__lp.setToolTip(
-            '本局胜点变化' if delta is not None else '这一局没有胜点记录')
+
+        if self.__lp is not None:
+            self.__lp.setText(g.get('lpText') or deltaText(delta))
+            self.__lp.setStyleSheet(f"color: {deltaTone(delta)}; " + mono(11))
+            self.__lp.setToolTip(
+                '本局胜点变化' if delta is not None else '这一局没有胜点记录')
 
         kills = g.get('kills', 0)
         deaths = g.get('deaths', 0)
@@ -286,12 +299,18 @@ class CareerRow(QFrame):
             f"{g.get('championName', '')} · {g.get('name', '')}\n"
             f"{kills}/{deaths}/{assists} · {g.get('cs', 0)} 刀 · "
             f"{damageText(g.get('damage'))} 伤害 · {g.get('duration', '')}"
-            + (f" · 胜点 {deltaText(delta)}" if delta is not None else ''))
+            + (f" · 胜点 {deltaText(delta)}"
+               if self.__lp is not None and delta is not None else ''))
+
+    def lpLabelText(self) -> str:
+        """胜点列的文字；没有这一列（看别人的生涯）时返回空串"""
+        return self.__lp.text() if self.__lp is not None else ''
 
     def setCompact(self, level: int = 0):
         """窄窗口收列：1 = 去伤害，2 = 再去时长，3 = 再去补刀和时间
 
         胜点列不收：它是这张表新增的主角，宁可先藏伤害 / 补刀。
+        （`showLp=False` 时它压根没创建，这里不用判空 —— 也没得收）
         """
         self.__damage.setVisible(level < 1)
         self.__duration.setVisible(level < 2)

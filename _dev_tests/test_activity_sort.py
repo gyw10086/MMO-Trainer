@@ -208,7 +208,7 @@ def summary(person):
     return {
         'puuid': person['puuid'], 'name': person['name'], 'tagLine': '1',
         'profileIconId': 0, 'avatar': '', 'rankText': '黄金 Ⅰ 20LP',
-        'soloRate': 50, 'kda': person['kda'], 'games': 10,
+        'soloWins': 3, 'soloGames': 5, 'kda': person['kda'], 'games': 10,
         'streak': person['streak'], 'queueLabel': '单双',
         'lastGameAt': person['lastGameAt'], 'recent': [], 'mate': None,
     }

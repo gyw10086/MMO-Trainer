@@ -250,6 +250,9 @@ class CareerInterface(SeraphineInterface):
     MODES = [('全部', None), ('单双', (420,)), ('灵活', (440,)),
              ('大乱斗', (450,))]
 
+    # 「胜点」表头的 tooltip：说清楚为什么有「—」，别让人以为功能坏了
+    LP_HEADER_TIP = '只记录开启工具后打完的排位对局，更早的对局显示「—」'
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
@@ -497,6 +500,9 @@ class CareerInterface(SeraphineInterface):
         headLayout.addStretch(1)
         headLayout.addSpacing(12)
 
+        # 胜点列只对本人可见；这里先按初始状态摆好，换人时由 __syncLpColumn() 兜
+        self.__syncLpColumn()
+
         self.gamesPanel.body.addWidget(self.rowHeader)
 
         self.gamesBox = QVBoxLayout()
@@ -645,6 +651,27 @@ class CareerInterface(SeraphineInterface):
     # ------------------------------------------------------------------ 数据
     def setLoginSummonerPuuid(self, puuid):
         self.loginSummonerPuuid = puuid
+        # 登录账号变了 =「是不是本人」的判定变了，胜点列要跟着变
+        self.__syncLpColumn()
+
+    def __syncLpColumn(self):
+        """「胜点」列只对本人显示（表头 + 行内单元格一起）
+
+        胜点靠 `lp_tracker` 采集**本机登录账号**打完的排位，别人的对局永远
+        采不到 —— 看好友的生涯时那一列必然全是「—」，纯噪音。整列不出现比
+        铺一列破折号干净。
+
+        隐藏的 QLabel 会被 QLayout 跳过、不占宽度，所以藏掉表头之后每一列的
+        x 仍然和行内单元格逐列对齐，不需要重算列宽。
+        """
+        header = self.__colHeaders.get('胜点')
+
+        if header is None:
+            return
+
+        visible = bool(self.isLoginSummoner())
+        header.setVisible(visible)
+        header.setToolTip(self.LP_HEADER_TIP if visible else '')
 
     def getSummonerName(self) -> str:
         """带 `#编号` 的完整名字
@@ -781,6 +808,10 @@ class CareerInterface(SeraphineInterface):
         name = info['name'] if info['isPublic'] else f"{info['name']}🔒"
         self.name.setText(name)
         self.puuid = info['puuid']
+
+        # 换人 = 换一套列：看别人不显示胜点列，看本人恢复（行由下面的
+        # __onModeChanged → __renderGames 重画，表头在这里先跟着变）
+        self.__syncLpColumn()
 
         # 「本人」标签只在自己的生涯页出现；看别人时不挂，免得误认
         self.pageHead.setBadge(
@@ -1037,6 +1068,9 @@ class CareerInterface(SeraphineInterface):
         self.__clear(self.gamesBox)
         self.__rows = []
 
+        # 表头和行必须同进同退：切人之后没到这里的话，表头会留着上一套列
+        self.__syncLpColumn()
+
         if self.__gamesLoading:
             self.gamesBox.addWidget(
                 LoadingState(f'正在加载{self.__gamesLoadingTitle}…',
@@ -1055,8 +1089,16 @@ class CareerInterface(SeraphineInterface):
         size = self.pager.perPage()
         # 胜点：按当前页的 gameId 批量查一次，注到副本里再交给行
         # （`parseGameRows()` 的产出保持原样，两个页面共用同一套注入逻辑）
-        for game in lpTracker.attach(self.filtered[page * size:(page + 1) * size]):
-            row = CareerRow(game)
+        # 别人的对局永远查不到胜点（采集只认本机登录账号），看别人时整列不建、
+        # 也不白跑一次 attach
+        showLp = bool(self.isLoginSummoner())
+        games = self.filtered[page * size:(page + 1) * size]
+
+        if showLp:
+            games = lpTracker.attach(games)
+
+        for game in games:
+            row = CareerRow(game, showLp=showLp)
             row.setCompact(self.__compact)
             row.clicked.connect(self.__onGameClicked)
             self.gamesBox.addWidget(row)

@@ -29,6 +29,7 @@ from app.common.logger import logger
 from app.components.champion_icon_widget import RoundIcon
 from app.components.glyph_button import ChevronButton
 from app.lol.connector import connector
+from app.lol.queue_filter import QUEUE_SOLO, queueIdOf
 from app.lol.tools import translateTier
 
 TAG = 'FriendActivity'
@@ -129,26 +130,27 @@ def _queueLabel(queueId) -> str:
     return name or '对局'
 
 
-def _rankText(rankInfo) -> tuple:
-    """(段位文字, 单双胜率或 None)"""
+def _rankText(rankInfo) -> str:
+    """段位文字
+
+    这里**不再出胜率**。`queueMap.RANKED_SOLO_5x5` 是赛季累计数据，而
+    LCU / SGP 对「别人」只给胜场、负场恒为 0（实测 39 个好友无一例外），
+    `wins / (wins + 0)` 永远等于 100% —— 那个百分比是假的。单双战绩改成
+    按样本对局统计（见 `summarizeActivity()` 的 `soloWins` / `soloGames`）。
+    """
     queues = (rankInfo or {}).get('queueMap') or {}
     solo = queues.get('RANKED_SOLO_5x5') or {}
     tier = translateTier(solo.get('tier') or '', short=True)
     division = solo.get('division') or ''
     points = solo.get('leaguePoints') or 0
-    wins = solo.get('wins') or 0
-    losses = solo.get('losses') or 0
-
-    total = wins + losses
-    rate = wins * 100 // total if total else None
 
     if tier in ('', '--') or division == 'NA':
-        return '未定级', rate
+        return '未定级'
 
     if tier in ('大师', '宗师', '王者'):
-        return f'{tier} {points}LP', rate
+        return f'{tier} {points}LP'
 
-    return f'{tier} {division} {points}LP', rate
+    return f'{tier} {division} {points}LP'
 
 
 def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dict:
@@ -185,6 +187,10 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
     streakDone = False
     kills = deaths = assists = 0
     counted = 0
+    # 单双（420）在**这批样本**里的胜负。段位接口只给胜场，别人的负场恒为 0，
+    # 没法算胜率；样本里的胜负是实打实的
+    soloWins = 0
+    soloGames = 0
     profileIconId = 0
     lastQueue = 0
 
@@ -207,12 +213,16 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
         win = bool(_value(me, 'win'))
         remake = bool(_value(me, 'gameEndedInEarlySurrender'))
         championId = me.get('championId') or 0
+        # 队列号只归一化一次，下面三处（队列标签 / 单双口径 / 小格子的
+        # queueId）全用它。以前这里各取各的：SGP 给字符串 `'420'` 时，
+        # 单双口径认得出、`queueLabel` 却是「对局」，同一行自相矛盾
+        queueId = queueIdOf(game.get('queueId')) or 0
 
         if not profileIconId:
             profileIconId = me.get('profileIcon') or 0
 
         if not lastQueue:
-            lastQueue = game.get('queueId') or 0
+            lastQueue = queueId
 
         if not remake:
             counted += 1
@@ -220,10 +230,15 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
             deaths += _value(me, 'deaths') or 0
             assists += _value(me, 'assists') or 0
 
+            # 单双战绩：只看这批样本、只算非重开，别写字面量 420
+            if queueId == QUEUE_SOLO:
+                soloGames += 1
+                soloWins += 1 if win else 0
+
         if len(recent) < RECENT_COUNT and championId:
             recent.append({
                 'gameId': game.get('gameId'),
-                'queueId': game.get('queueId') or 0,
+                'queueId': queueId,
                 'championId': championId,
                 'championName': me.get('championName') or '',
                 'win': win,
@@ -280,7 +295,7 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
             mate = item
 
     entry = entry or {}
-    rankText, soloRate = _rankText(rankInfo)
+    rankText = _rankText(rankInfo)
 
     return {
         'puuid': puuid,
@@ -289,7 +304,9 @@ def summarizeActivity(rawGames, rankInfo, puuid: str, entry: dict = None) -> dic
         'profileIconId': profileIconId,
         'avatar': '',
         'rankText': rankText,
-        'soloRate': soloRate,
+        # 单双战绩 = 样本里 420 的胜负（不是赛季胜率，那个永远算不出来）
+        'soloWins': soloWins,
+        'soloGames': soloGames,
         'kda': (kills + assists) / max(1, deaths),
         'games': counted,
         'streak': streak,
@@ -589,12 +606,16 @@ class FriendActivityRow(QFrame):
         top.addStretch(1)
 
         recent = self.summary.get('recent') or []
-        rate = self.summary.get('soloRate')
-        rateText = f'单双 {rate}%' if rate is not None else '单双未定级'
         kda = self.summary.get('kda') or 0
+        soloGames = self.summary.get('soloGames') or 0
+        soloWins = self.summary.get('soloWins') or 0
 
         if self.summary.get('games'):
-            metaText = f"近 {self.summary['games']} 场 · KDA {kda:.1f} · {rateText}"
+            metaText = f"近 {self.summary['games']} 场 · KDA {kda:.1f}"
+
+            # 样本里有单双才拼这段：没见过 420 就说「未定级」是瞎猜
+            if soloGames:
+                metaText += f' · 单双 {soloWins}胜{soloGames - soloWins}负'
         else:
             metaText = '最近没有对局'
 

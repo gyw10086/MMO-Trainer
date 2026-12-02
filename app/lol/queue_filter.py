@@ -175,6 +175,30 @@ def filterGames(games, queueIds):
     return [game for game in (games or []) if gameQueueId(game) in queueIds]
 
 
+def queueIdOf(value):
+    """任意形状的队列号 → int；认不出返回 None
+
+    LCU / SGP 对同一个字段给的类型并不稳定：`420` / `'420'` / `420.0` /
+    `None` 都见过。直接 `queueId == QUEUE_SOLO` 比会把字符串那批悄悄漏掉
+    （表现为「明明打了单双，战绩里却一场都没有」），所以统一在这里收敛一次。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+
+    if isinstance(value, int):
+        return value
+
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        pass
+
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def gameQueueId(game):
     """LCU 的 game 直接有 queueId，SGP 的包在 `json` 里"""
     if not isinstance(game, dict):

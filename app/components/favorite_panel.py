@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """我的关注（战绩查询页右侧那一列）
 
-只做「一眼看近况」：最近在玩什么英雄、战损、单双胜率、几连胜。点卡片进
+只做「一眼看近况」：最近在玩什么英雄、战损、单双战绩、几连胜。点卡片进
 他的生涯页看具体对局 —— 这里再摊开 20 场会和下面的战绩查询撞在一起。
 
 形态是**竖排侧栏**（像客户端的好友列表），不是搜索框下面横铺的一条：关注位
@@ -25,6 +25,7 @@ from app.common.signals import signalBus
 from app.components.champion_icon_widget import RoundIcon
 from app.components.states import EmptyState
 from app.lol.connector import connector
+from app.lol.queue_filter import QUEUE_SOLO, queueIdOf
 
 TAG = 'Favorites'
 
@@ -34,6 +35,9 @@ def summarize(rawGames, rankInfo=None) -> dict:
 
     输入是 LCU matchlist 的 `games`（`participants[0]` 是本人），不依赖
     `parseGameData` —— 那边会为了图标把每场都翻一遍，10 个人 × 20 场没必要。
+
+    `rankInfo` 只为兼容旧调用保留：单双战绩已改成样本口径（段位接口对别人
+    只给胜场，负场恒为 0，算出来的胜率恒等于 100%），这里不再读它。
     """
     games = [game for game in (rawGames or []) if isinstance(game, dict)]
     games.sort(key=lambda game: game.get('gameCreation') or 0, reverse=True)
@@ -41,6 +45,9 @@ def summarize(rawGames, rankInfo=None) -> dict:
     champions = OrderedDict()
     kills = deaths = assists = 0
     counted = 0
+    # 单双（420）在**这 20 场样本**里的胜负 —— 比赛季胜率可信
+    soloWins = 0
+    soloGames = 0
 
     # 连胜 / 连败：正数是连胜，负数是连败。重开不算，也不打断。
     # 注意 streak_done 只是「不再更新连胜」，不能 break —— 一 break 后面的
@@ -71,6 +78,11 @@ def summarize(rawGames, rankInfo=None) -> dict:
         kills += stats.get('kills') or 0
         deaths += stats.get('deaths') or 0
         assists += stats.get('assists') or 0
+
+        # 单双战绩：只看这 20 场、只算非重开。`queueId` 可能是 str / None
+        if queueIdOf(game.get('queueId')) == QUEUE_SOLO:
+            soloGames += 1
+            soloWins += 1 if win else 0
 
         championId = me.get('championId') or 0
 
@@ -107,18 +119,15 @@ def summarize(rawGames, rankInfo=None) -> dict:
         except Exception:
             pass
 
-    queue = ((rankInfo or {}).get('queueMap') or {}).get('RANKED_SOLO_5x5') or {}
-    wins = queue.get('wins') or 0
-    losses = queue.get('losses') or 0
-    total = wins + losses
-
     return {
         'games': counted,
         'kills': kills,
         'deaths': deaths,
         'assists': assists,
         'kda': (kills + assists) / max(1, deaths),
-        'soloRate': (wins * 100 // total) if total else None,
+        # 单双战绩 = 这 20 场里 420 的胜负（赛季胜率对别人永远是 100%，是假的）
+        'soloWins': soloWins,
+        'soloGames': soloGames,
         'streak': streak,
         'champions': top,
     }
@@ -195,7 +204,7 @@ class _ElideLabel(QLabel):
 
 
 class _FavoriteCard(QFrame):
-    """一张卡：名字 + 连胜徽标 / 三个英雄 + KDA · 单双胜率
+    """一张卡：名字 + 连胜徽标 / 三个英雄 + KDA · 单双战绩
 
     高度固定 62，宽度跟着侧栏走 —— 侧栏是定宽的，卡片再定宽只会多出横向滚动条。
     """
@@ -219,7 +228,10 @@ class _FavoriteCard(QFrame):
         self.__labels = []
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(9, 7, 9, 7)
+        # 左右 7px（原 9px）：底部那串 `KDA 16.0 · 单双12胜8负` 比原来的
+        # `· 单双58%` 长，20 人时 body 被竖向滚动条挤到 242，这 4px + 下面
+        # 两处间距收窄是它不被省略号截断的余量（见 testWidestCardContent）
+        layout.setContentsMargins(7, 7, 7, 7)
         layout.setSpacing(3)
 
         top = QHBoxLayout()
@@ -243,11 +255,11 @@ class _FavoriteCard(QFrame):
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 0, 0, 0)
-        bottom.setSpacing(4)
+        bottom.setSpacing(2)
 
         icons = QHBoxLayout()
         icons.setContentsMargins(0, 0, 0, 0)
-        icons.setSpacing(2)
+        icons.setSpacing(1)
 
         if summary is None:
             metaText = '加载中…'
@@ -255,11 +267,14 @@ class _FavoriteCard(QFrame):
             metaText = '最近没有对局'
         else:
             kda = summary.get('kda') or 0
-            rate = summary.get('soloRate')
-            # 分隔符挤一点：'· 单双 58%' 那种写法在 256 宽里会截掉最后的 '8%'
+            soloGames = summary.get('soloGames') or 0
+            soloWins = summary.get('soloWins') or 0
+            # 分隔符挤一点：'· 单双58%' 那种写法在 256 宽里会截掉最后的 '8%'；
+            # 而且那个百分比是假的（别人的负场恒为 0），改成这 20 场里 420 的胜负
             metaText = f'KDA {kda:.1f}'
-            metaText += (f' · 单双{rate}%' if rate is not None
-                         else ' · 单双未定级')
+
+            if soloGames:
+                metaText += f' · 单双{soloWins}胜{soloGames - soloWins}负'
 
         for champ in (summary or {}).get('champions') or []:
             icon = champ.get('icon') or ''
@@ -336,8 +351,8 @@ class FavoritePanel(QWidget):
     PREFETCH = 3
 
     # 侧栏定宽：跟着窗口伸缩的话，窗口一宽名字就飘到屏幕中间，不像列表了。
-    # 256 是「卡片里那串 KDA · 单双胜率」不用省略就能放下的最小值，再窄就得
-    # 截掉胜率（实测 240 宽下 card 内宽 206，图标 56 + 文字 160 已经放不下）
+    # 256 是「卡片里那串 KDA · 单双战绩」不用省略就能放下的最小值，再窄就得
+    # 截掉战绩（实测 240 宽下 card 内宽 206，图标 56 + 文字 160 已经放不下）
     WIDTH = 256
 
     def __init__(self, parent=None):

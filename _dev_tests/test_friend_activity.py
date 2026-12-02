@@ -76,7 +76,7 @@ def dispose():
 
 
 def makeGame(gameId, win=True, championId=103, mates=(), remake=False,
-             kills=7, deaths=2, assists=9, teamId=100):
+             kills=7, deaths=2, assists=9, teamId=100, queueId=420):
     """默认造一场「我在 100 队、带若干队友」的对局"""
     participants = [{
         'puuid': ME, 'teamId': teamId, 'championId': championId,
@@ -92,7 +92,7 @@ def makeGame(gameId, win=True, championId=103, mates=(), remake=False,
         })
 
     return {
-        'gameId': gameId, 'gameCreation': 10_000 - gameId, 'queueId': 420,
+        'gameId': gameId, 'gameCreation': 10_000 - gameId, 'queueId': queueId,
         'participants': participants,
     }
 
@@ -143,7 +143,15 @@ check('零死亡不除零', zero_death['kda'] == 0, zero_death['kda'])
 
 ranked = summarizeActivity(wrap([makeGame(0)]), soloRank(), ME)
 check('黄金 II 51LP', ranked['rankText'] == '黄金 II 51LP', ranked['rankText'])
-check('单双胜率 7/7 -> 100%', ranked['soloRate'] == 100, ranked['soloRate'])
+
+# 单双战绩改成**样本口径**：段位接口对别人只给胜场、负场恒为 0，
+# `7 / (7 + 0)` 算出来的 100% 是假的（实测 39 个好友无一例外）
+sample = summarizeActivity(
+    wrap([makeGame(0, win=True), makeGame(1, win=False)]), soloRank(), ME)
+check('单双战绩取自样本：1 胜 1 负',
+      sample['soloWins'] == 1 and sample['soloGames'] == 2, sample)
+check('不再产出 soloRate（那个数永远是 100%）',
+      'soloRate' not in sample, sorted(sample))
 
 master = summarizeActivity(wrap([makeGame(0)]),
                            soloRank(tier='Master', division='I', points=300), ME)
@@ -151,7 +159,12 @@ check('大师不拼 division', master['rankText'] == '大师 300LP', master['ran
 
 unranked = summarizeActivity(wrap([makeGame(0)]), None, ME)
 check('没段位 -> 未定级', unranked['rankText'] == '未定级', unranked['rankText'])
-check('没段位时胜率是 None', unranked['soloRate'] is None, unranked['soloRate'])
+check('没段位不影响样本战绩（照样 1 场 420）',
+      unranked['soloWins'] == 1 and unranked['soloGames'] == 1, unranked)
+
+no_solo = summarizeActivity(wrap([makeGame(0, queueId=450)]), soloRank(), ME)
+check('样本里没有 420 -> soloGames 是 0',
+      no_solo['soloGames'] == 0 and no_solo['soloWins'] == 0, no_solo)
 
 queue_label = summarizeActivity(wrap([makeGame(0)]), soloRank(), ME)
 check('420 -> 单双', queue_label['queueLabel'] == '单双', queue_label['queueLabel'])
