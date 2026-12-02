@@ -905,6 +905,132 @@ class LolClientConnector(QObject):
 
         return picked
 
+    async def getRecentGames(self, puuid, count=20, pageSize=20,
+                             maxPages=None, stats=None):
+        """最近 `count` 场，**不限队列**；SGP 优先、LCU 兜底；返回 list[dict]
+
+        「全部」页签以前直接调 `getSummonerGamesByPuuid()`，也就是 LCU 的
+        `/lol-match-history/v1/products/lol/{puuid}/matches`。那个接口读的是
+        客户端的**本地缓存**：刚启动 / 刚换号、历史还没同步完时实测只回最新
+        6 场，界面就是「共 6 场」，而用户实际近 20 场 —— 另外三个页签
+        （单双 / 灵活 / 大乱斗）走 SGP 的 SUMMARY 就没有这个问题。
+
+        所以这里把「全部」也挪到 SGP：一页 `pageSize` 场、凑够 `count` 就停，
+        上限 `MAX_QUEUE_SCAN_PAGES` 页。SGP 一场都没拿到（外服 / 没 token /
+        接口挂了）再退回 LCU —— 宁可少给几场，也不能把整块清空。
+
+        返回的每一条都是 **LCU matchlist 形状**（`participants[0].stats.*`）：
+        解析层（`parseSummonerData` / `parseGameData`）只认这一套，两种形状
+        不许漏进业务层。
+
+        @param stats: 可选出参 dict，回填 `pages`（翻了几页）和
+                      `scanned`（实际看过多少场），不传不影响结果
+        """
+        count = max(1, int(count or 1))
+        pageSize = max(1, int(pageSize or 1))
+
+        if stats is not None:
+            stats.setdefault('pages', 0)
+            stats.setdefault('scanned', 0)
+
+        limit = (self.MAX_QUEUE_SCAN_PAGES if maxPages is None
+                 else max(1, int(maxPages)))
+
+        if self.inTencent and getattr(self, 'sgpToken', None):
+            picked = []
+            seen = set()
+            pages = scanned = 0
+
+            for page in range(limit):
+                beg = page * pageSize
+
+                try:
+                    data = await self.getSummonerGamesByPuuidViaSGP(
+                        puuid, beg, beg + pageSize - 1)
+                except Exception as e:
+                    logger.warning(f'最近对局第 {page} 页拉取失败: {e}', TAG)
+                    break
+
+                games = self.__normalizeMatchlist(data)
+
+                if not games:
+                    # 空页 = 没有更早的记录了（也可能是这一页被限流），
+                    # 返回已经拿到的，别把界面清空
+                    break
+
+                pages = page + 1
+                scanned += len(games)
+
+                for item in games:
+                    game = item.get('json') or {}
+
+                    if isinstance(game, str):
+                        try:
+                            game = json.loads(game)
+                        except ValueError:
+                            continue
+
+                    if not isinstance(game, dict):
+                        continue
+
+                    gameId = game.get('gameId')
+
+                    # `gameId` 缺失 / 为 0 = 刚结束但还没结算完的对局，
+                    # 塞进列表只会让解析层拿到一场空
+                    if not gameId or gameId in seen:
+                        continue
+
+                    seen.add(gameId)
+
+                    normalized = self.__sgpGameToLcu(game, puuid)
+
+                    if normalized is None:
+                        continue
+
+                    picked.append(normalized)
+
+                # 命中即停：凑够了就别再翻下一批
+                if len(picked) >= count:
+                    break
+
+            if stats is not None:
+                stats['pages'] = pages
+                stats['scanned'] = scanned
+
+            if picked:
+                result = picked[:count]
+
+                if len(result) < count:
+                    logger.warning(
+                        f'最近对局只拿到 {len(result)}/{count} 场'
+                        f'（SGP 翻了 {pages} 页）', TAG)
+
+                return result
+
+            logger.warning(
+                f'SGP 一场都没拿到（翻了 {pages} 页），退回 LCU 兜底', TAG)
+
+        try:
+            data = await self.getSummonerGamesByPuuid(puuid, 0, count - 1)
+        except Exception as e:
+            logger.warning(f'最近对局退回 LCU 失败: {e}', TAG)
+            return []
+
+        # LCU 回的是「包裹字典」（`gameCount` / `games` / `gameIndexBegin` ...），
+        # 归一化那层会拆掉它；形状再变也不会在这里炸
+        games = self.__normalizeMatchlist(data)[:count]
+
+        if stats is not None:
+            stats['pages'] = 1 if games else 0
+            stats['scanned'] = len(games)
+
+        if len(games) < count:
+            logger.warning(
+                f'LCU 只拿到 {len(games)}/{count} 场'
+                f'（本地缓存可能还没同步完）', TAG)
+
+        return games
+
     @retry()
     async def getGameDetailByGameId(self, gameId):
         res = await self.__get(f"/lol-match-history/v1/games/{gameId}")

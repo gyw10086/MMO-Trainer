@@ -776,8 +776,7 @@ class CareerInterface(SeraphineInterface):
                 return
 
             self.loadGamesTask = asyncio.create_task(
-                connector.getSummonerGamesByPuuid(
-                    summoner['puuid'], 0, cfg.get(cfg.careerGamesNumber) - 1))
+                self.__loadAllGames(summoner['puuid']))
             rankTask = asyncio.create_task(
                 connector.getRankedStatsByPuuid(summoner['puuid']))
 
@@ -790,6 +789,26 @@ class CareerInterface(SeraphineInterface):
             raise
         finally:
             self.setLoadingPageEnabled(False)
+
+    async def __loadAllGames(self, puuid):
+        """「全部」页签：最近 N 场，**不限队列**
+
+        以前直接调 `connector.getSummonerGamesByPuuid()`（LCU matchlist）。
+        那个接口读客户端本地缓存，刚启动 / 刚换号时历史没同步完，实测只回
+        最新 6 场 —— 界面上就是「共 6 场」，用户实际近 20 场，而且另外三个
+        页签（单双 / 灵活 / 大乱斗）照样是 20 场，看着像数据丢了。
+
+        现在和那三个页签同源：都走 SGP（`connector.getRecentGames()`，
+        SGP 拿不到才退 LCU），总览 `[04]` 吃的是同一份 `info['games']['games']`，
+        也会一起变成 20 场。
+
+        `gameCount` 必须留着：`search_interface` 在读 `games['gameCount']`
+        （`parseSummonerData` 也读），少了那个键等于整条链路 KeyError。
+        """
+        count = max(1, cfg.get(cfg.careerGamesNumber))
+        games = await connector.getRecentGames(puuid, count)
+
+        return {'gameCount': len(games), 'games': games}
 
     def __showLoadError(self, e: Exception):
         """加载失败时给一句人话，而不是留一个空白页"""
