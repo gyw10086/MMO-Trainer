@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
 
 from app.common.design_tokens import color, font, mono
 from app.components.patch_news import ElidedLabel
-from app.lol.lp_tracker import PLACEHOLDER, deltaText, toInt
+from app.lol.lp_tracker import deltaText, toInt
 
 # 胜点列宽（「+22」三个字符，11px 等宽刚好）
 LP_W = 44
