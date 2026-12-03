@@ -325,10 +325,12 @@ class OverviewInterface(SeraphineInterface):
         left.setSpacing(12)
         left.addWidget(self.__careerPanel)
         left.addWidget(self.__noticePanel)
-        left.addWidget(self.__todayPanel)
-        # 上面的高度是算出来的，取整误差留几像素；这根弹簧把余量吃掉，
-        # 顺带把快捷入口钉在列底，不会因为面板矮了就往上飘
-        left.addStretch(1)
+        # [03] 用 stretch 吃掉左列剩余高度（设计稿 flex:1），快捷行被它顶到列底。
+        # 以前是「公式算出的固定高度 + 一根 addStretch」：公式的间距账比 Qt
+        # 实际生效的间距少一档 12px（0 高 spacer 会和相邻 spacing 合并），
+        # 文档因此恒比视口高 12px，右缘永远挂着一条滚动条。
+        # 改成 stretch 后 today 拿到的是「实际剩余」，间距怎么收都不会溢出。
+        left.addWidget(self.__todayPanel, 1)
         left.addLayout(self.__buildQuickRow())
 
         right = QVBoxLayout()
@@ -595,6 +597,10 @@ class OverviewInterface(SeraphineInterface):
         """
         panel = Panel('03', '好友动态')
         panel.setMinimumHeight(150)
+        # 纵向 Ignored：行内容（每行 58px）不参与左列 sizeHint —— 否则满数据时
+        # 行内容会把文档顶高、滚动条又回来了。高度全部由左列 stretch 分配，
+        # 行数由 __fitActivityRows 按实际高度反推（链路不变）
+        panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
 
         # 右上角：手动排序提示 + 排序入口 + 人数角标
         self.__sortHint = QLabel('手动排序')
@@ -1798,9 +1804,12 @@ class OverviewInterface(SeraphineInterface):
         noticeH = 34 + rows * 44 + 2
         self.__noticePanel.setFixedHeight(noticeH)
 
-        # 今日对战吃掉剩余（设计稿里它是 flex:1）
-        todayH = h - 32 - 34 - 12 - career - 12 - noticeH - 12 - 56
-        self.__todayPanel.setFixedHeight(max(150, todayH))
+        # 今日对战：高度不再按公式算 —— 左列用 stretch=1 让它吃掉剩余空间。
+        # 原公式 `h - 32 - 34 - 12 - career - 12 - noticeH - 12 - 56` 的间距账
+        # 比 Qt 实际生效的间距少一档 12px（0 高 spacer 和相邻 spacing 合并），
+        # 文档因此恒比视口高 12px、右缘永远挂着一条滚动条。改成 stretch 后
+        # 行数自适应 __fitActivityRows 依旧按 panel.height() 反推，链路不变。
+        self.__todayPanel.setMinimumHeight(150)
 
         # 右列：矮屏收一点最小高，免得两栏互相挤
         self.__recordsPanel.setMinimumHeight(210 if h < 700 else 260)

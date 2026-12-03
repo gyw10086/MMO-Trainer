@@ -428,8 +428,16 @@ app.processEvents()
 
 panel = page._OverviewInterface__todayPanel
 check('面板高度 >= 150', panel.height() >= 150, panel.height())
-check('一屏 4 行', len(page._OverviewInterface__activityRows) == 4,
-      len(page._OverviewInterface__activityRows))
+# 行数跟着面板高度走（__fitActivityRows），不在这里钉死具体值：
+# 旧版在 1280×826 上能放 4 行，靠的是总览页恒溢出的 12px（面板被公式撑高）。
+# 修掉溢出后面板回到真实剩余高度，行数自然少 1 —— 断言契约而不是像素数。
+perPage = page._OverviewInterface__activityPager.perPage()
+first_shown = len(page._OverviewInterface__activityRows)
+check('一屏行数 = perPage 且装得下面板',
+      first_shown == perPage
+      and first_shown * FriendActivityRow.HEIGHT + 31
+      + page._OverviewInterface__activityPager.height() <= panel.height(),
+      (first_shown, perPage, panel.height()))
 check('人数角标显示 8 人',
       page._OverviewInterface__activityCount.text() == '8 人'
       and page._OverviewInterface__activityCount.isVisible(),
@@ -437,16 +445,20 @@ check('人数角标显示 8 人',
 check('旧「今日对战」行列表保持为空（其它地方还会遍历它）',
       page._OverviewInterface__todayRows == [])
 
-page._OverviewInterface__activityPager.go(2)
+# 翻到最后一页：切片起点与行数按 perPage 推导（8 人整除时满页，否则尾页余量）
+total_people = len(activity_rows)
+last_page = (total_people + perPage - 1) // perPage - 1
+page._OverviewInterface__activityPager.go(last_page + 2)   # 多翻两档，验证钳位
 app.processEvents()
-check('第 2 页也是 4 行',
-      len(page._OverviewInterface__activityRows) == 4,
-      len(page._OverviewInterface__activityRows))
-check('第 2 页是后 4 个人',
-      page._OverviewInterface__activityRows
-      and page._OverviewInterface__activityRows[0].summary['puuid'] == 'P-4',
-      page._OverviewInterface__activityRows[0].summary['puuid']
-      if page._OverviewInterface__activityRows else 'n/a')
+last_rows = page._OverviewInterface__activityRows
+expect_last = total_people - last_page * perPage
+check(f'末页 {expect_last} 行（共 {total_people} 人 / 每页 {perPage}）',
+      len(last_rows) == expect_last,
+      (len(last_rows), expect_last, perPage))
+check('末页从正确的人开始',
+      last_rows and last_rows[0].summary['puuid']
+      == f'P-{last_page * perPage}',
+      last_rows[0].summary['puuid'] if last_rows else 'n/a')
 
 page._OverviewInterface__activity = []
 page._OverviewInterface__activityPager.setTotal(0)
