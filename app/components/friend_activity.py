@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QVBoxLayout,
 from app.common import favorites, theme
 from app.common.design_tokens import color, font, mono
 from app.common.logger import logger
+from app.components.career_row import queueShort
 from app.components.champion_icon_widget import RoundIcon
 from app.components.glyph_button import ChevronButton
 from app.lol.connector import connector
@@ -412,10 +413,23 @@ def _streakBadge(summary: dict) -> tuple:
 
 
 class _MiniGame(QFrame):
-    """最近一局的小格：英雄头像 + 战损，边框按胜负着色"""
+    """最近一局的小格：英雄头像 + 游戏模式 + 战损，边框按胜负着色
 
-    WIDTH = 36
-    HEIGHT = 40
+    模式那一行是 2.2.58 加的：这一排 5 局是**混着队列**的（一个人可能刚打完
+    单双又去乱斗），只有英雄和战损时分不清哪局是哪局。文案直接用
+    `career_row.queueShort()` —— 和总览 [04] 的模式列、对局信息页共用一张表，
+    三处不会各写一套（2400 / 2450 这类同图不同号的乱斗队列也一并对齐）。
+
+    格子从 36×40 变成 44×50：高是为了塞进第三行，宽是为了战损 —— 8px 等宽
+    下「12/13/45」这种三位两数字要 40px，原来的 36 宽（内容区 34px）本来就
+    差 1px、两位数死亡（大乱斗很常见）会被裁掉一位。行高
+    `FriendActivityRow.HEIGHT` 仍是 58（内容区 58-4-4=50），所以 [03] 一屏
+    能显示的人数不变。
+    """
+
+    WIDTH = 44
+    HEIGHT = 50
+    ICON = 22
 
     clicked = pyqtSignal()
 
@@ -427,18 +441,24 @@ class _MiniGame(QFrame):
         self.setCursor(Qt.PointingHandCursor)
 
         win = bool(self.game.get('win'))
+        mode = queueShort(self.game.get('queueId'))
         self.setToolTip(
-            f"{self.game.get('championName') or '未知英雄'} · "
+            f"{self.game.get('championName') or '未知英雄'} · {mode} · "
             f"{self.game.get('kills', 0)}/{self.game.get('deaths', 0)}"
             f"/{self.game.get('assists', 0)} · {'胜' if win else '负'}")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(1)
+        layout.setContentsMargins(0, 1, 0, 1)
+        layout.setSpacing(0)
 
         icon = self.game.get('icon') or ''
-        self.__icon = RoundIcon(icon, 22, borderWidth=0) if icon else QLabel()
+        self.__icon = (RoundIcon(icon, self.ICON, borderWidth=0)
+                       if icon else QLabel())
         layout.addWidget(self.__icon, 0, Qt.AlignHCenter)
+
+        self.__mode = QLabel(mode, self)
+        self.__mode.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.__mode)
 
         kda = QLabel(
             f"{self.game.get('kills', 0)}/{self.game.get('deaths', 0)}"
@@ -462,6 +482,8 @@ class _MiniGame(QFrame):
         self.setStyleSheet(
             f"QFrame#miniGame {{ background: {color('bg1')};"
             f"  border: 1px solid {accent}; }}")
+        self.__mode.setStyleSheet(
+            f"color: {color('textSub')}; " + font(9))
         self.__kda.setStyleSheet(f"color: {accent}; " + mono(8, bold=True))
 
     def mouseReleaseEvent(self, event):
