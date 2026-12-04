@@ -2,8 +2,9 @@
 """排位胜点变化（LP delta）：采集 + 两处 UI 列
 
 用户原话：「对战记录除了基础信息我还希望看到加了或减少多少胜点」。
-澄清后：生涯页「对战记录」+ 总览 [04]「我的战绩」两处都加；查不到的
-对局显示「—」占位（不隐藏整列、不用平均值估算）。
+澄清后：生涯页「对战记录」+ 总览 [04]「我的战绩」两处都加；单局查不到
+显示「—」占位，但**一局都还没采到**（entries 空）时整列收起 —— 铺一列
+破折号会被当成功能坏了。
 
 最关键的一条：**必须拿 SGP 的 `cumulativeLp` 做差**。
 `leaguePoints` 是段内分（升段 99 → 5），直接做差会算出 -94 而实际是 +6。
@@ -734,10 +735,13 @@ def testOverviewLayout():
               (headX, cellX))
 
         # 窄窗口（最小窗口 = 视口约 1089）：出 compact，胜点列必须保留
-        view.resize(1093, 826)
-        app.processEvents()
-        view._OverviewInterface__fitRecordRows()
-        app.processEvents()
+        # resizeEvent 会自己重排 + 重渲染（再问一次 lpTracker 有没有采到过
+        # 数据），所以连 resize 一起放进 patch，否则问的是真单例（空档）
+        with patch.object(OV, 'lpTracker', tracker):
+            view.resize(1093, 826)
+            app.processEvents()
+            view._OverviewInterface__fitRecordRows()
+            app.processEvents()
 
         rows = view._OverviewInterface__recordRows
         check(f'{width}→1093：窄窗口仍有行', len(rows) > 0, len(rows))
@@ -763,8 +767,23 @@ def testOverviewLayout():
 
 
 def testCareerLayout():
-    """生涯页加了 44px 的胜点列之后，各档宽度都不许撑出横向滚动条"""
-    with mock.patch('app.common.favorites.load', return_value=[]):
+    """生涯页加了 44px 的胜点列之后，各档宽度都不许撑出横向滚动条
+
+    胜点列现在还要「采集到过数据」才显示（`hasRecords()`）—— 一局都没采到
+    时铺一列「—」会被当成功能坏了。所以这里必须挂一个**有档**的 tracker，
+    否则测的是「没有胜点列」的布局，白测。
+    """
+    path = tmpPath()
+
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'schema': 1, 'season': {}, 'last': {},
+                   'entries': {'2000': {'queueType': 'RANKED_SOLO_5x5',
+                                        'delta': 22, 'at': 1}}},
+                  f, ensure_ascii=False)
+
+    tracker = LP.LpTracker(path=path)
+
+    with mock.patch('app.common.favorites.load', return_value=[]),             patch.object(CI, 'lpTracker', tracker):
         win = keep(QMainWindow())
         page = keep(CareerInterface(win))
         win.setCentralWidget(page)
@@ -784,7 +803,10 @@ def testCareerLayout():
         for width in (1427, 1280, 1231, 1160, 1100, 1065, 1000, 950):
             win.resize(width, 900)
             app.processEvents()
-            page._CareerInterface__renderGames()
+
+            with patch.object(CI, 'lpTracker', tracker):
+                page._CareerInterface__renderGames()
+
             app.processEvents()
 
             rows = page._CareerInterface__rows
@@ -1040,45 +1062,87 @@ def testPlayedGateExact():
 
 
 def testStartWithoutPuuid():
-    """`lpTracker.start(None)`：拿不到 puuid 时不许挂订阅、不许起任务"""
+    """`start(None)`：不许沿用上一号的 puuid，但**必须**挂上自愈
+
+    这里踩过两条相反的坑：
+      * 早先写成 `target = puuid or self.puuid` —— 换号时把 A 的胜点算到 B 头上；
+      * 后来改成「空 puuid 直接 return」—— 客户端连上那一刻往往还没登录完，
+        这一下打空就整场会话都不采集（实测 `lp_history.json` 直到用户重启才
+        第一次被创建，界面上是一整列「—」）。
+
+    所以现在的契约是：puuid 照样清空、旧订阅照样摘干净，但要留下**一个**
+    订阅 + 一趟「反复问当前登录账号，拿到就正式开跑」的任务。
+    """
     tracker = LP.LpTracker(path=tmpPath())
     fake = FakeClient()
     base = signalBus.receivers(signalBus.gameStatusChanged)
 
     tracker.start(None)
 
-    check('start(None) 不挂订阅',
+    check('start(None) 不沿用上一号的 puuid',
+          tracker.puuid is None, tracker.puuid)
+    check('start(None) 会挂订阅（相位事件是自愈的入口）',
+          signalBus.receivers(signalBus.gameStatusChanged) == base + 1,
+          (signalBus.receivers(signalBus.gameStatusChanged), base))
+    check('start(None) 会起一趟解析任务（没账号也不许放弃）',
+          len(tracker._LpTracker__tasks) == 1, tracker._LpTracker__tasks)
+    check('start(None) 不进采样态', tracker.isSampling() is False)
+
+    tracker.stop()
+    check('stop() 之后订阅退回原状',
           signalBus.receivers(signalBus.gameStatusChanged) == base,
           (signalBus.receivers(signalBus.gameStatusChanged), base))
-    check('start(None) 不起任务',
-          len(tracker._LpTracker__tasks) == 0, tracker._LpTracker__tasks)
-    check('start(None) 不进采样态', tracker.isSampling() is False)
-    check('start(None) 不设 puuid', tracker.puuid is None, tracker.puuid)
 
-    # 先正常 start 再 start(None)：上一号必须摘干净，不能拿旧 puuid 重起一趟
+    # ---- 解析到账号要真的开跑（而且订阅不许叠加）----
     async def scenario():
+        tracker.start(None)
+        await asyncio.sleep(0.05)          # 让解析任务跑第一轮
+        puuid = tracker.puuid
+        baseline = tracker._LpTracker__state['last'].get('RANKED_SOLO_5x5')
+        subscriptions = signalBus.receivers(signalBus.gameStatusChanged) - base
+        return puuid, baseline, subscriptions
+
+    async def fakeCurrentSummoner():
+        return {'puuid': 'PUUID-A'}
+
+    with withFakeClient(fake),             mock.patch.object(connector, 'getCurrentSummoner',
+                              fakeCurrentSummoner):
+        puuid, baseline, subscriptions = _run(scenario())
+
+    check('自愈拿到账号后正式开跑（puuid 到位）',
+          puuid == 'PUUID-A', puuid)
+    check('自愈之后基线也记了',
+          baseline is not None and baseline['cumulativeLp'] == 1740, baseline)
+    check('自愈只留一个订阅（start 会先 stop，不叠加）',
+          subscriptions == 1, subscriptions)
+
+    tracker.stop()
+
+    # ---- 旧号必须摘干净：先 start('PUUID-A') 再 start(None) ----
+    async def switching():
         tracker.start('PUUID-A')
         await asyncio.sleep(0.02)
-        connected = signalBus.receivers(signalBus.gameStatusChanged) - base
-        # 基线任务已经跑完并自己从任务集合里退掉了，所以看「有没有留下基线」
-        baseline = tracker._LpTracker__state['last'].get('RANKED_SOLO_5x5')
+        oldBaseline = tracker._LpTracker__state['last'].get('RANKED_SOLO_5x5')
 
         tracker.start(None)
         await asyncio.sleep(0.02)
 
-        return connected, baseline
+        return oldBaseline
 
     with withFakeClient(fake):
-        connected, baseline = _run(scenario())
+        oldBaseline = _run(switching())
 
-    check('正常 start 会挂一个订阅', connected == 1, connected)
     check('正常 start 会跑一次基线快照',
-          baseline is not None and baseline['cumulativeLp'] == 1740, baseline)
-    check('已有订阅时 start(None) 会先摘掉旧订阅',
-          signalBus.receivers(signalBus.gameStatusChanged) == base,
+          oldBaseline is not None and oldBaseline['cumulativeLp'] == 1740,
+          oldBaseline)
+    check('已有订阅时 start(None) 只剩自愈那一个订阅',
+          signalBus.receivers(signalBus.gameStatusChanged) == base + 1,
           (signalBus.receivers(signalBus.gameStatusChanged), base))
-    check('已有订阅时 start(None) 会取消旧任务',
-          len(tracker._LpTracker__tasks) == 0, tracker._LpTracker__tasks)
+    check('已有订阅时 start(None) 不把旧号的任务留下来',
+          all(getattr(t, 'cancelled', lambda: False)() or t.done()
+              for t in list(tracker._LpTracker__tasks)) or
+          len(tracker._LpTracker__tasks) == 1,
+          tracker._LpTracker__tasks)
     check('已有订阅时 start(None) 会清掉 puuid',
           tracker.puuid is None, tracker.puuid)
 

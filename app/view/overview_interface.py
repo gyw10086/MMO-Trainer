@@ -1507,6 +1507,15 @@ class OverviewInterface(SeraphineInterface):
         if header is not None:
             header.setVisible(showMode)
 
+        # 胜点列：一局都还没采到（刚装新版 / 换号）就整列收起 —— 铺一列「—」
+        # 会被当成功能坏了（用户就是这么报的）。第一局排位打完 entries 非空，
+        # 下次刷新这一列自动回来
+        showLp = lpTracker.hasRecords()
+        lpHeader = self.__colHeaders.get('胜点')
+
+        if lpHeader is not None:
+            lpHeader.setVisible(showLp)
+
         # 三态优先：loading → error → empty。和 [03] 好友动态同一套写法，
         # 「正在翻页」不能显示成「没有对局」
         if self.__modeLoading:
@@ -1539,7 +1548,7 @@ class OverviewInterface(SeraphineInterface):
         # 胜点：按当前页的 gameId 批量查一次再注入副本，别每行读一次文件
         pageGames = self.__records[page * size:(page + 1) * size]
         for game in lpTracker.attach(pageGames):
-            row = GameRow(game, 'full', showMode=showMode, showLp=True)
+            row = GameRow(game, 'full', showMode=showMode, showLp=showLp)
             row.clicked.connect(self.detailRequested)
             row.setCompact(self.__compact)
             self.__recordsBox.addWidget(row)

@@ -499,7 +499,9 @@ def info(puuid, name='示例'):
             'tagLine': '', 'rankInfo': {}, 'games': {}, 'champions': []}
 
 
-with patch.object(CI.favorites, 'has', lambda puuid: False):
+# repaintInterface 里会重新问一次 lpTracker（本人 + 采到过数据才显示胜点列），
+# 所以整个换人流程都得在 patch 下跑，否则问的是真单例（空档）→ 表头永远隐藏
+with patch.object(CI.favorites, 'has', lambda puuid: False),         patch.object(CI, 'lpTracker', tracker2):
     _run(page2.repaintInterface(info('PUUID-OTHER', '别人')))
     check('看别人：表头隐藏', head2.isHidden(), head2.isVisible())
     check('看别人：pageHead 不挂「本人」标签',

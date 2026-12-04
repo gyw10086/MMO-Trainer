@@ -90,6 +90,12 @@ RESAMPLE_PHASES = frozenset((
 ))
 
 POLL_INTERVAL = 3.0      # 秒
+# 基线采样最多重试几次（3 秒一次 ≈ 30 秒）：SGP token 一般几秒内就到
+PRIME_ATTEMPTS = 10
+PRIME_INTERVAL = 3.0
+# 「当前登录账号」还没解析出来时，多久问一次
+RESOLVE_ATTEMPTS = 40
+RESOLVE_INTERVAL = 3.0
 POLL_TIMEOUT = 120.0     # 秒：超过就收工，别无限跑
 MAX_ENTRIES = 500        # 只留最近 500 条
 
@@ -256,6 +262,9 @@ class LpTracker:
         self.__deadline = 0.0
         self.__tasks = set()
         self.__connected = False
+        # 正在解析「当前登录账号」的那趟自愈任务（避免相位事件一帧一起，
+        # 堆出几十个并发的 getCurrentSummoner）
+        self.__resolving = False
 
         self.__state = self.__emptyState()
         self.__loaded = False
@@ -376,6 +385,17 @@ class LpTracker:
 
         return toInt(entry.get('delta'))
 
+    def hasRecords(self) -> bool:
+        """有没有采集到过任何一局（给 UI 决定「整列要不要显示」）
+
+        刚装上新版 / 换号之后，`entries` 是空的：这时候每一行都只能显示
+        「—」。铺一整列破折号既没信息量，又让人以为功能坏了（用户就是这么
+        报的）。整列不出现比铺一列「—」干净 —— 和「看别人的生涯不显示胜点
+        列」同一个道理，判定放在这里，两个页面共用。
+        """
+        self.__ensureLoaded()
+        return bool(self.__state['entries'])
+
     def prefetch(self, gameIds) -> dict:
         """批量查，一次把整页要的行取出来（避免每行都读文件）
 
@@ -441,21 +461,26 @@ class LpTracker:
     def start(self, puuid=None):
         """客户端连上之后调：挂订阅 + 记一帧基线快照
 
-        `puuid` 拿不到（None / 空串）时**什么都不做**：把上一号的订阅和任务
-        摘干净就返回，不挂订阅、不起轮询。原来这里写的是
-        `target = puuid or self.puuid`，结果 `start(None)` 会拿「上一个号的
-        puuid」重新起一趟采集 —— 换号时正好会把 A 的胜点算到 B 头上。
+        `puuid` 拿不到（None / 空串）时**不能就这么算了**：客户端连上那一刻
+        往往还没登录完（`getCurrentSummoner()` 直接报错），或者调用它的那条
+        启动流程中途抛异常根本没走到。以前这里直接 `return`，结果整场会话
+        （可能是好几天）都不采集，用户只看到一列「—」，而且没有任何日志能
+        说明原因 —— 实测 `%APPDATA%\\Seraphine\\lp_history.json` 直到用户
+        重启才第一次被创建。
+
+        现在空 puuid 也把订阅挂上，并起一趟「拿到账号就正式开跑」的自愈任务；
+        相位事件来了也会再踢一次（见 `onPhaseChanged`）。
+
+        注意**不要**退化成 `target = puuid or self.puuid`：换号时那会把
+        上一个号的胜点算到新号头上（`stop()` 已经把 puuid 清空了）。
         """
         self.stop()
 
         self.puuid = puuid
-
-        if not puuid:
-            return
-
         self.__token += 1
         self.__lastPhase = ''
         self.__sampling = False
+        self.__resolving = False
         self.__ensureLoaded()
 
         try:
@@ -463,6 +488,10 @@ class LpTracker:
             self.__connected = True
         except (TypeError, RuntimeError):
             self.__connected = False
+
+        if not puuid:
+            self.__spawn(self.__resolveAndStart(self.__token))
+            return
 
         # 基线：先记下当前 cumulativeLp，否则本次启动后的第一局没有比较基准
         self.__spawn(self.__primeSnapshot(self.__token))
@@ -494,6 +523,7 @@ class LpTracker:
         """客户端断开 / 换号时调：摘订阅 + 停轮询（不留空转的定时器）"""
         self.__token += 1
         self.__sampling = False
+        self.__resolving = False
         self.__lastPhase = ''
         self.puuid = None
 
@@ -518,9 +548,23 @@ class LpTracker:
         return self.__sampling
 
     def onPhaseChanged(self, phase):
-        """`signalBus.gameStatusChanged` 的槽"""
+        """`signalBus.gameStatusChanged` 的槽
+
+        两处自愈都发生在这里 —— 相位事件是「客户端确实在跑」最可靠的信号：
+
+        * 还没拿到 puuid（启动时没登录完 / 启动流程中途抛异常）→ 再解析一次；
+        * 拿到了 puuid 但一帧基线都没有（`isAvailable()` 为假时基线采样会
+          直接返回，SGP token 是后来才从 websocket 推过来的）→ 补记基线。
+          没基线的话这一局只会被记成「缺基线」然后丢掉，白打一局。
+        """
         if not self.puuid:
+            if not self.__resolving:
+                self.__resolving = True
+                self.__spawn(self.__resolveAndStart(self.__token))
             return
+
+        if not self.__state['last']:
+            self.__spawn(self.__primeSnapshot(self.__token))
 
         phase = phase if isinstance(phase, str) else ''
         previous = self.__lastPhase
@@ -549,14 +593,67 @@ class LpTracker:
 
         return task
 
-    async def __primeSnapshot(self, token):
-        """记一帧基线（不写 entries）"""
+    async def __resolveAndStart(self, token):
+        """拿不到 puuid 时的自愈：反复问「当前登录的是谁」，拿到就正式开跑
+
+        只在 `start()` 收到的 puuid 为空时用。客户端刚起来那几秒
+        `getCurrentSummoner()` 经常报错（还没登录），而这次调用是**一次性**
+        的 —— 不重试就等于整场会话都不采集。
+        """
         try:
-            await self.sampleOnce(record=False)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.debug(f'胜点基线采样失败: {e}', TAG)
+            for _ in range(RESOLVE_ATTEMPTS):
+                if token != self.__token or self.puuid:
+                    return
+
+                summoner = None
+
+                try:
+                    summoner = await connector.getCurrentSummoner()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.debug(f'还拿不到当前登录账号，稍后再试: {e}', TAG)
+
+                puuid = (summoner or {}).get('puuid')
+
+                if puuid:
+                    if token == self.__token:
+                        logger.info('胜点采集补启动：拿到登录账号', TAG)
+                        self.start(puuid)
+                    return
+
+                await asyncio.sleep(RESOLVE_INTERVAL)
+        finally:
+            if token == self.__token:
+                self.__resolving = False
+
+    async def __primeSnapshot(self, token):
+        """记一帧基线（不写 entries）
+
+        要重试：`sampleOnce()` 在 `isAvailable()` 为假（SGP token 还没从
+        websocket 推过来）时直接返回，不写任何快照。只跑一次的话这一整场
+        会话都没有基线，之后每打完一局都只能走「缺基线 → 只刷基线」那条
+        支路，白丢一局。
+        """
+        for _ in range(PRIME_ATTEMPTS):
+            if token != self.__token:
+                return
+
+            try:
+                await self.sampleOnce(record=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.debug(f'胜点基线采样失败: {e}', TAG)
+
+            if token != self.__token:
+                return
+
+            # 有任一队列的快照就算基线就绪（没打过排位的号可能两个都空）
+            if self.__state['last']:
+                return
+
+            await asyncio.sleep(PRIME_INTERVAL)
 
     async def __poll(self, token):
         """待采样期间每 3 秒轮询一次，最多 120 秒"""

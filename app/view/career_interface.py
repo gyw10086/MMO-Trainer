@@ -661,6 +661,9 @@ class CareerInterface(SeraphineInterface):
         采不到 —— 看好友的生涯时那一列必然全是「—」，纯噪音。整列不出现比
         铺一列破折号干净。
 
+        同样的道理也适用于「本人但一局都还没采到」：`lpTracker.hasRecords()`
+        为假时整列一起收起，等第一局排位打完（entries 非空）再自动出现。
+
         隐藏的 QLabel 会被 QLayout 跳过、不占宽度，所以藏掉表头之后每一列的
         x 仍然和行内单元格逐列对齐，不需要重算列宽。
         """
@@ -669,7 +672,9 @@ class CareerInterface(SeraphineInterface):
         if header is None:
             return
 
-        visible = bool(self.isLoginSummoner())
+        # 两个条件：看的是本人（别人的对局采不到），而且真的采集到过数据。
+        # 刚装上新版 / 换号后 entries 是空的，铺一列「—」只会让人以为坏了
+        visible = bool(self.isLoginSummoner()) and lpTracker.hasRecords()
         header.setVisible(visible)
         header.setToolTip(self.LP_HEADER_TIP if visible else '')
 
@@ -1110,7 +1115,9 @@ class CareerInterface(SeraphineInterface):
         # （`parseGameRows()` 的产出保持原样，两个页面共用同一套注入逻辑）
         # 别人的对局永远查不到胜点（采集只认本机登录账号），看别人时整列不建、
         # 也不白跑一次 attach
-        showLp = bool(self.isLoginSummoner())
+        # 表头和数据列同进同退：一局都没采到时不建胜点列
+        self.__syncLpColumn()
+        showLp = bool(self.isLoginSummoner()) and lpTracker.hasRecords()
         games = self.filtered[page * size:(page + 1) * size]
 
         if showLp:
