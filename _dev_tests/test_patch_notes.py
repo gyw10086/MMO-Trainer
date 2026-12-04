@@ -3,6 +3,7 @@
 
 不依赖真实网络：解析用抓下来的公告 HTML 片段，缓存/降级用 mock。
 """
+import json
 import os
 import sys
 import tempfile
@@ -453,6 +454,46 @@ class VerifiedInheritTest(unittest.TestCase):
         self.assertFalse(second['stale'])
 
 
+class UpgradePathTest(unittest.TestCase):
+    """升级当天命中的是**旧版缓存** —— 不能一升级就冒红
+
+    45 分钟缓存分支（`loadPatchNotes` 开头直返 cached）也要按新判据算，
+    否则用户升级后打开软件第一眼还是旧 Bug。
+    """
+
+    def test_legacy_cache_hit_is_not_red(self):
+        """旧版缓存：只有 fetchedAt（11 天前）+ checkedAt（20 分钟前）"""
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'p.json'
+            legacy = note(source='remote', fetchedAt=ago(11), checkedAt=ago(0.02))
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, '_fetchFresh') as fresh:
+                P.writeCache(legacy)
+                data = P.loadPatchNotes()
+
+        fresh.assert_not_called()          # 确实走了缓存分支
+        self.assertFalse(data['stale'])
+        self.assertEqual(data['staleReason'], '')
+
+    def test_cache_hit_keeps_real_downgrade(self):
+        """缓存命中也不能把真冻结洗白：verifiedAt 10 天前 → 仍然 'outdated'"""
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'p.json'
+            frozen = note(source='remote', fetchedAt=ago(0),
+                          verifiedAt=ago(P.REMOTE_STALE_DAYS + 3),
+                          checkedAt=ago(0.02))
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, '_fetchFresh') as fresh:
+                P.writeCache(frozen)
+                data = P.loadPatchNotes()
+
+        fresh.assert_not_called()
+        self.assertTrue(data['stale'])
+        self.assertEqual(data['staleReason'], 'outdated')
+
+
 class LiveParsingTest(unittest.TestCase):
     """真实公告页结构检查；网络不可用时跳过，不让它挂 CI"""
 
@@ -473,6 +514,130 @@ class LiveParsingTest(unittest.TestCase):
         for item in self.data['items']:
             self.assertIn('：', item['title'], item['title'])
             self.assertLess(len(item['title']), 80, item['title'])
+
+
+class RealDataTest(unittest.TestCase):
+    """用仓库里那份**真**远端 JSON 当夹具，只 mock 网络那两层
+
+    夹具不是手搓的：`data/patch_notes.json` 就是每次发版后客户端真正会读到
+    的那份文件（26.23 / 19 条），它的 `fetchedAt` 恰好已经 7 天以上。
+    这里只把网络两层换掉，`_fetchFresh` / `_withVerified` / `_staleReason` /
+    `loadPatchNotes` / `writeCache` 全部走真代码。
+    """
+
+    @staticmethod
+    def remoteFile() -> dict:
+        raw = json.loads(
+            (ROOT / 'data' / 'patch_notes.json').read_text(encoding='utf-8'))
+        return raw
+
+    def realRemote(self, days=11) -> dict:
+        """远端形状：真 19 条改动，fetchedAt 拨到 N 天前（内容生成时间冻住）"""
+        data = dict(self.remoteFile())
+        data['fetchedAt'] = ago(days)
+        data['source'] = 'remote'
+        return data
+
+    def realOfficial(self) -> dict:
+        """官方形状：同一批改动，当次现场解析 → fetchedAt == verifiedAt == 刚刚"""
+        data = dict(self.remoteFile())
+        now = int(time.time())
+        return {
+            'version': data['version'], 'date': data['date'], 'url': data['url'],
+            'source': 'official', 'fetchedAt': now, 'verifiedAt': now,
+            'items': data['items'],
+        }
+
+    def test_fixture_is_the_real_one(self):
+        """夹具自检：确认它真的是那条能复现 Bug 的数据"""
+        remote = self.realRemote()
+        self.assertEqual(remote['version'], '26.23')
+        self.assertEqual(len(remote['items']), 19)
+        # 远端 JSON 本来就不带 verifiedAt —— 这是「必须借」的前提
+        self.assertNotIn('verifiedAt', remote)
+        self.assertTrue(P._validRemote(remote))
+
+    def test_remote_only_reproduces_the_reported_bug(self):
+        """只有远端这一路时（官方挂了）判据退回远端 fetchedAt → 用户看到的「陈旧」
+
+        这条不是断言 Bug 还在，而是钉住「降级判据仍然有效」：
+        真冻结时该红就得红。
+        """
+        self.assertEqual(P._staleReason(self.realRemote()), 'outdated')
+
+    def test_merged_winner_keeps_remote_but_borrows_verified_at(self):
+        """端到端：官方 26.23 现场核对 + 远端 26.23（11 天前）→ 不陈旧"""
+        official, remote = self.realOfficial(), self.realRemote()
+
+        with mock.patch.object(P, 'fetchPatchNotes', return_value=official), \
+                mock.patch.object(P, 'fetchRemote', return_value=dict(remote)):
+            winner = P._fetchFresh()
+
+        # 远端赢（解析规则可热修），这条没被推翻
+        self.assertEqual(winner['source'], 'remote')
+        self.assertEqual(winner['version'], '26.23')
+        self.assertEqual(len(winner['items']), 19)
+        # verifiedAt 是刚刚；fetchedAt 仍是内容生成时间（语义没被改坏）
+        self.assertEqual(winner['verifiedAt'], official['verifiedAt'])
+        self.assertLess(abs(int(time.time()) - winner['verifiedAt']), 60)
+        self.assertEqual(winner['fetchedAt'], remote['fetchedAt'])
+        # 而且真链路下算出来不陈旧
+        self.assertEqual(P._staleReason(winner), '')
+
+    def test_load_patch_notes_end_to_end_is_clean(self):
+        """再往上一层：`loadPatchNotes(force=True)` 走完写盘，仍不挂「陈旧」"""
+        official, remote = self.realOfficial(), self.realRemote()
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'patch_notes.json'
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, 'fetchPatchNotes', return_value=official), \
+                    mock.patch.object(P, 'fetchRemote', return_value=dict(remote)):
+                first = P.loadPatchNotes(force=True)
+                written = P.readCache()
+                second = P.loadPatchNotes()
+
+        for data in (first, written, second):
+            self.assertFalse(data['stale'], data.get('staleReason'))
+            self.assertEqual(data['staleReason'], '')
+        self.assertEqual(first['source'], 'remote')
+        self.assertEqual(len(first['items']), 19)
+        self.assertTrue(written.get('verifiedAt'))
+
+    def test_with_verified_does_not_borrow_across_versions(self):
+        """借 verifiedAt 必须同版本；跨版本借等于给旧内容盖章"""
+        winner = note(version='26.23', source='remote', fetchedAt=ago(11))
+        other = note(version='26.24', source='official',
+                     fetchedAt=ago(0), verifiedAt=ago(0))
+
+        marked = P._withVerified(winner, [other])
+
+        self.assertNotIn('verifiedAt', marked)
+        self.assertEqual(marked['version'], '26.23')
+
+
+class ContractTest(unittest.TestCase):
+    """这次改动不许顺手把远端协议改掉：旧客户端得继续能读新文件"""
+
+    def test_valid_remote_does_not_require_verified_at(self):
+        """远端 JSON 从来不带 verifiedAt，自检不能因此把它判成非法"""
+        raw = json.loads(
+            (ROOT / 'data' / 'patch_notes.json').read_text(encoding='utf-8'))
+        self.assertNotIn('verifiedAt', raw)
+        self.assertTrue(P._validRemote(raw))
+
+    def test_remote_schema_still_one(self):
+        """REMOTE_SCHEMA 一升，旧客户端就会拒收新数据 —— 这次不该动"""
+        self.assertEqual(P.REMOTE_SCHEMA, 1)
+
+    def test_real_file_schema_matches_client(self):
+        raw = json.loads(
+            (ROOT / 'data' / 'patch_notes.json').read_text(encoding='utf-8'))
+        self.assertEqual(raw.get('schema'), P.REMOTE_SCHEMA)
+
+    def test_stale_days_threshold_unchanged(self):
+        self.assertEqual(P.REMOTE_STALE_DAYS, 7)
 
 
 if __name__ == '__main__':
