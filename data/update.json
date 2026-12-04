@@ -1,15 +1,15 @@
 {
-  "version": "2.2.61",
+  "version": "2.2.62",
   "published": "2026-12-05",
-  "notes": "## 本次更新\n\n- [修复] **更新完重启还是会弹「Failed to load Python DLL」**：2.2.60 的修法是「等 2 秒再启动启动器，没起来再退回 pythonw」，可重启那一下**还是先赌启动器**，而启动器是 PyInstaller onefile —— 每次启动都要把 `python311.dll` 解包到 `%TEMP%\\_MEIxxxx`，它刚被更新覆盖完、读自己内嵌载荷时撞上「还没落盘 / 杀软正在扫」，解出来就是半个 DLL。这次反过来：**重启一律先用刚才还在跑的那个 `pythonw` 直接跑 `main.py`**，完全不碰启动器，所以不可能再出现这个错；只有解释器起不来（这一版换了依赖）才退给启动器去装 requirements\n- [修复] **启动器改成 onedir**（`MMO-Trainer.exe` + `_internal\\`）：不再往 `%TEMP%` 解包约 30MB，从根上消掉上面那个错误——双击启动也不会再碰到它；启动也从 ~2.2 秒降到 ~0.8 秒\n- [优化] **变成真正的绿色版（打开即用，不再关联 C 盘）**：配置、日志、胜点档案、补丁缓存、更新临时文件全部搬到**程序目录下的 `userdata\\`**。第一次启动会把 `%APPDATA%\\Seraphine` 里的 `*.json` 自动迁过来（主题、关注名单、胜点记录都不丢）。程序目录写不了时（放进 `Program Files`、写保护的 U 盘）仍自动退回 `%APPDATA%\\Seraphine`\n- [优化] 更新包不再包含 `userdata\\`：更新只覆盖程序文件，绝不会把用户配置冲成默认值",
+  "notes": "## 本次更新\n\n- [新增] **没装过 Python 的电脑也能直接用了**：以前双击 `MMO-Trainer.exe`，启动器会去系统里找已装好的 Python（`py -0p`、PATH、常见安装目录），五个依赖（PyQt5 / qfluentwidgets / qasync / aiohttp / pywin32）必须全过才肯启动，**找不到就弹一句提示然后退出** —— 也就是说从别人手里拿到压缩包、解压、双击，大概率打不开。现在程序目录里自带一份独立的 Python 运行时（`runtime\\`，约 100MB），启动器优先用它，系统 Python 只作为兜底。解压即用，不需要装任何东西\n- [新增] **下载页分成两个版本，按需选**：`-bundled.zip`（内置 Python 版，约 83MB，推荐，解压就能用）和 `-standard.zip`（原版，约 42MB，机器上已经装好 Python 3.11 与依赖的话选这个）。两个版本只差 `runtime\\` 一个目录，**以后每次自动更新都是同一个 10MB 小包，两个版本同步升级**，更新时 `runtime\\` 与英雄图标都留在原地不动\n- [新增] **BP 浮窗能翻页了，被克制的英雄不再是只看 5 个**：浮窗每张卡的表头右侧多了一个 `‹ 1/3 ›` 页码，点箭头或点卡片空白处就翻下一页，两列一起翻、翻到头回到第一页。以前这里点了什么都不会发生 —— 每张卡的点击热区早就切好了，但松手时的分支只处理了「收起」和「刷新」，点卡片等于按了个空。数据侧原来只取前 5 条，现在取全量（国服接口本来就返回全量，不用多请求）\n- [新增] **对局信息页点开某人能看到「这个人是谁」**：详情窗多了两行 —— 位置偏好（「中路 12场 60% 辅助 8场 40%」）和熟练英雄（「九尾妖狐 12场 58%」）；最近战绩那排胜负点旁边还会标出连胜 / 连败。位置和熟练度直接吃已有的对局列表，**不额外发请求**，点开是瞬时的\n- [修复] **疑似小号会被自动标出来**：等级低于 60、排位场次 20~60 场、胜率 58% 以上三条同时成立才提示，拿不到场次时一律不提示（宁可漏报也不冤枉人）。这个标记会顶掉「大腿」徽章 —— 同一个人的两种说法，小号更具体",
   "url": "https://github.com/gyw10086/MMO-Trainer",
   "assets": [
     {
-      "name": "MMO-Trainer-2.2.61.zip",
-      "size": 11065575,
-      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.2.61.zip",
+      "name": "MMO-Trainer-2.2.62.zip",
+      "size": 11082727,
+      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.2.62.zip",
       "mirrors": [
-        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.2.61.zip"
+        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.2.62.zip"
       ]
     }
   ]
