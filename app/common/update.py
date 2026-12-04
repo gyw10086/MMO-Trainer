@@ -203,6 +203,30 @@ def appDir() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def isReleaseBuild(directory=None) -> bool:
+    """当前跑的是不是「解压出来的发布版」（能不能自己覆盖自己）
+
+    判据是**程序目录内容**，不是当前工作目录，也不是 `sys.executable`：
+
+    * 发布版 = 目录里有启动器 `MMO-Trainer.exe`（或随包带的 `pythonw.exe`）
+    * 但源码工作副本里同样躺着打包产物 `MMO-Trainer.exe`（`release/pack_release.py`
+      就是在源码根上产出的），所以还必须排除 git 工作副本 —— 否则开发机点
+      「更新并重启」会拿发布包把自己的 `app/` 覆盖掉。
+
+    原来的写法是 `os.path.exists(os.path.basename(sys.executable))`，本质是
+    「当前目录里有没有 pythonw.exe」。可发布包**只带启动器、不带 pythonw.exe**
+    （启动器用系统/Anaconda 的 pythonw 去跑 main.py），于是每个正常安装都被
+    判成源码运行、「更新并重启」永久置灰，界面上还挂着「只有发布版支持自动更新」
+    —— 用户看到的就是一句自相矛盾的提示。
+    """
+    root = Path(directory) if directory else appDir()
+
+    if (root / '.git').exists():
+        return False
+
+    return (root / EXE_NAME).is_file() or (root / 'pythonw.exe').is_file()
+
+
 def runUpdater() -> bool:
     """生成脚本并后台执行, 调用方随后应立即退出程序"""
     src = Path(LOCAL_PATH) / 'temp'

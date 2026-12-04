@@ -20,8 +20,8 @@ from app.common.qfluentwidgets import (MessageBoxBase, SmoothScrollArea,
 from app.common.config import VERSION, cfg, LOCAL_PATH, BETA, RELEASES_URL
 from app.common.util import getLolClientPidSlowly
 from app.common.signals import signalBus
-from app.common.update import (candidateUrls, proxyUrl, runUpdater,
-                               verifyPackage)
+from app.common.update import (candidateUrls, isReleaseBuild, proxyUrl,
+                               runUpdater, verifyPackage)
 from app.common.logger import logger
 from app.lol.connector import connector
 from app.components.multi_champion_select import MultiChampionSelectWidget
@@ -79,11 +79,13 @@ class UpdateMessageBox(MessageBoxBase):
         self.myYesButton.clicked.connect(self.__onYesButtonClicked)
         self.myCancelButton.clicked.connect(self.__onCancelButtonClicked)
 
-        # 简单判断下打开方式
-        if not os.path.exists(os.path.basename(sys.executable)):
+        # 能不能自己覆盖自己：看程序目录是不是「解压出来的发布版」。
+        # 不能拿「当前目录有没有 pythonw.exe」猜（发布包不带它，会把所有正常
+        # 安装都判成源码运行、按钮永久置灰）——判据在 update.isReleaseBuild()。
+        if not isReleaseBuild():
             self.infoLabel.setVisible(True)
             self.infoLabel.setText(
-                self.tr("只有发布版支持自动更新"))
+                self.tr("当前是源码运行，不支持自动更新；请用发布包覆盖安装"))
 
             self.myYesButton.setEnabled(False)
 
