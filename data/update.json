@@ -1,15 +1,15 @@
 {
-  "version": "2.2.59",
+  "version": "2.2.60",
   "published": "2026-12-05",
-  "notes": "## 本次更新\n\n- [修复] **「更新并重启」永远是灰的，还挂着「只有发布版支持自动更新」**：判断「这是发布版还是源码运行」时，看的是**当前目录里有没有 `pythonw.exe`**。可发布包只带 `MMO-Trainer.exe` 启动器、从不打包 `pythonw.exe`（启动器用系统或 Anaconda 的 pythonw 去跑 `main.py`），于是每个正常安装都被判成「源码运行」——按钮置灰，只能手动下载，提示还自相矛盾。现在改成看**程序目录内容**：有启动器（或随包的 pythonw.exe）就算发布版，同时排除 git 工作副本（源码根上同样躺着打包产物 `MMO-Trainer.exe`，不排除的话开发机点更新会把自己的 `app/` 覆盖掉）。**注意：2.2.58 及更早的版本跑的是旧代码，这次要手动装一次；从 2.2.59 起才会真正点一下就更新**",
+  "notes": "## 本次更新\n\n- [修复] **更新完重启时可能弹「Failed to load Python DLL」**：那个 8MB 的启动器是 PyInstaller onefile，每次启动都要把 `python311.dll` 解包到 `%TEMP%\\_MEIxxxx`；而更新刚把它覆盖完、杀软正在扫这个新文件，解包被打断就弹出「找不到指定的模块」—— 其实文件已经是新版本了，再点一次图标就能进。现在覆盖完成后先等 2 秒再启动；启动后等 6 秒看「`pythonw.exe` + `main.py`」在不在（特意不看 exe：启动器 2.5 秒就把进程交出去，看 exe 会把成功判成失败、开出第二个窗口）；没起来就用刚刚还在跑的那个解释器直接跑 `main.py`，不经过解包\n- [优化] **发版时同时更新 GitHub Releases 与仓库清单**：Releases 给人看（有包、有说明），清单给客户端下载用。两边版本相同时客户端取清单 —— 清单里是 jsDelivr 与 raw 两条地址，国内总有一条能通，而 Releases 的资产只有 `github.com/releases/download` 一条",
   "url": "https://github.com/gyw10086/MMO-Trainer",
   "assets": [
     {
-      "name": "MMO-Trainer-2.2.59.zip",
-      "size": 10977573,
-      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.2.59.zip",
+      "name": "MMO-Trainer-2.2.60.zip",
+      "size": 10979168,
+      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.2.60.zip",
       "mirrors": [
-        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.2.59.zip"
+        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.2.60.zip"
       ]
     }
   ]
