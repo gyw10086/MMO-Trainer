@@ -25,6 +25,18 @@ requests.packages.urllib3.disable_warnings()
 
 TAG = "Connector"
 
+# ---------------------------------------------------------------- 原始对局
+# 侦查卡和赛后复盘要的是「一局里每一个人」的统计，而 `getRecentGames` 归一化
+# 之后只剩本人那一条 participant —— 别人全被 `__sgpGameToLcu` 丢掉了。
+# 所以另开一条读法，直出 SGP 的原始对局（每局 10 条 participant，156 个字段）。
+#
+# 限速是必需的：侦查卡一局要查 10 个人，不排队就是 10 个并发，SGP 会限流。
+# 实测连续打十几下就开始返回空 games，且**不报错**（返回 `{"games": []}`），
+# 表现是「查了但什么都没有」，比报错更难查。
+RAW_GAME_GAP = 0.25        # 两次原始对局请求的最小间隔（秒）
+RAW_GAME_TTL = 10 * 60     # 同一份原始对局缓存多久（一局里反复看不会重复拉）
+RAW_GAME_MAX = 120         # 缓存最多留几个 (puuid, count)，超了淘汰最旧的
+
 
 class PastRequest:
     def __init__(self, func: str, params_dict, kwargs):
@@ -228,6 +240,10 @@ class LolClientConnector(QObject):
 
         self.dqLock = threading.Lock()
         self.callStack = deque(maxlen=10)
+
+        # 原始对局缓存：(puuid, count) -> (过期时间, [game dict])
+        self.__rawGames = {}
+        self.__rawGameAt = 0.0
 
     async def autoStart(self):
         '''
@@ -1642,6 +1658,115 @@ class LolClientConnector(QObject):
 
         res = await self.__sgp__get(url, params)
         return await res.json()
+
+    async def getRawGames(self, puuid, count=20, ttl=None) -> list:
+        """最近 `count` 场**原始**对局，每局带全部十人的 participant
+
+        和 `getRecentGames` 只差一处：那个把每局裁剪成「只剩本人」，这个原样
+        返回。侦查卡（要看别人）和赛后复盘（要算队内占比）都得用这个。
+
+        非国服 / 没拿到 SGP token 时返回空列表 —— LCU 的 matchlist 同样只有
+        本人那一条，拿不到别人，硬凑等于显示错的数据。
+
+        @param count: 要几场
+        @param ttl: 缓存秒数，默认 RAW_GAME_TTL
+        @return: [game dict]，最新在前；失败或没有记录返回 []
+        """
+        if not puuid:
+            return []
+
+        if not (self.inTencent and getattr(self, 'sgpToken', None)):
+            return []
+
+        key = (puuid, int(count))
+        now = time.time()
+        hit = self.__rawGames.get(key)
+
+        if hit and hit[0] > now:
+            return list(hit[1])
+
+        gap = RAW_GAME_GAP - (now - self.__rawGameAt)
+
+        if gap > 0:
+            await asyncio.sleep(gap)
+
+        self.__rawGameAt = time.time()
+
+        try:
+            data = await self.getSummonerGamesByPuuidViaSGP(
+                puuid, 0, max(0, int(count) - 1))
+        except Exception as e:
+            logger.warning(f'raw games {puuid} failed: {e}', TAG)
+            return []
+
+        games = self.__unwrapGames(data)
+
+        # 空结果不写缓存：限流时 SGP 返回的是 `{"games": []}` 且**不报错**，
+        # 缓存进去就变成 10 分钟的「查了但什么都没有」
+        if games:
+            self.__rawGames[key] = (now + (ttl or RAW_GAME_TTL), games)
+            self.__trimRawGames()
+
+        return list(games)
+
+    @staticmethod
+    def __unwrapGames(data) -> list:
+        """把 SGP 的一页拆成 `[game dict]`
+
+        每个元素外面套着 `{'metadata', 'json'}`，`json` 可能是 dict 也可能是
+        JSON 字符串；列表本身还可能是按下标做 key 的 dict。形状和
+        `__normalizeMatchlist` 遇到的是同一套坑 —— 独立收一遍，是为了让
+        「原始读法」不依赖那个已经做过裁剪的归一化。
+        """
+        games = (data or {}).get('games') or []
+
+        if isinstance(games, dict):
+            games = list(games.values())
+
+        result = []
+
+        for item in games:
+            game = item
+
+            if isinstance(game, str):
+                try:
+                    game = json.loads(game)
+                except ValueError:
+                    continue
+
+            if isinstance(game, dict) and 'json' in game:
+                inner = game['json']
+
+                if isinstance(inner, str):
+                    try:
+                        inner = json.loads(inner)
+                    except ValueError:
+                        continue
+
+                if isinstance(inner, dict):
+                    game = inner
+
+            # 没有 participants 的场次留着没用：本模块的所有消费方都是
+            # 按人找数据，空壳只会让「这几场里没有他」和「这几场是坏的」
+            # 混成同一种情况
+            if isinstance(game, dict) and game.get('participants'):
+                result.append(game)
+
+        return result
+
+    def __trimRawGames(self):
+        if len(self.__rawGames) <= RAW_GAME_MAX:
+            return
+
+        now = time.time()
+
+        for key in [k for k, (expire, _) in self.__rawGames.items()
+                    if expire <= now]:
+            self.__rawGames.pop(key, None)
+
+        # 还超就先扔最旧的（dict 3.7+ 保序，插入顺序即新旧）
+        while len(self.__rawGames) > RAW_GAME_MAX:
+            self.__rawGames.pop(next(iter(self.__rawGames)))
 
     async def getSummonerGamingInfoByPuuidViaSgp(self, puuid):
         logger.debug(

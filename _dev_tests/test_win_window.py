@@ -458,7 +458,12 @@ def testRepoClean():
     exes = []
 
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in ('.git', '__pycache__', 'dist', 'build')]
+        # dist / build / runtime / _internal 都是打包产物，不是仓库代码：
+        # runtime 里是随包发的第三方 Python 与依赖（psutil 自带的 tests 里就有
+        # 这个词），跟"我们的代码有没有调这个命令"无关，扫进来只会假报警
+        dirs[:] = [d for d in dirs
+                   if d not in ('.git', '__pycache__', 'dist', 'build',
+                                'runtime', '_internal')]
 
         for f in files:
             path = os.path.join(base, f)

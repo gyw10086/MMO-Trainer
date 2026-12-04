@@ -45,6 +45,10 @@ _internal/
 *.zip
 *.7z
 
+# 随安装包发出去的独立 Python 运行时（100MB，由 release/build.py 生成）
+# 它属于「安装包内容」，不进仓库；更新包里也不含它
+runtime/
+
 # 绿色版的用户数据目录（配置/日志/胜点档案）。注意别和仓库里的 data/
 # 混了 —— 那是数据仓（update.json / patch_notes.json），是被跟踪的文件
 userdata/
@@ -65,6 +69,9 @@ python main.py/
 
 # 调试截图（可能含本机信息）
 _dev_tests/shot_*.png
+
+# 临时脚本（探针 / 渲染预览 / 一次性验证），不入库
+_scratch/
 
 # ---- 数据仓原有 ----
 # 本地调试产物

@@ -641,6 +641,8 @@ class GamesFlyout(FlyoutViewBase):
             layout.addSpacing(2)
             layout.addWidget(TagEditor(card, onChanged, self))
 
+        self.__buildScout(layout, card)
+
         layout.addSpacing(4)
 
         games = card.get('games') or []
@@ -665,6 +667,57 @@ class GamesFlyout(FlyoutViewBase):
                 card['puuid'])
             layout.addSpacing(2)
             layout.addWidget(career)
+
+    def __buildScout(self, layout, card):
+        """侦查区：位置偏好 + 英雄熟练度
+
+        为什么不放卡片本体：卡片只有两个 chip 位、三行字，120px 高。「主玩
+        英雄」那排小头像曾经真的画在卡上，结果和「最近几场」那排头像撞在
+        一起，根本分不清谁是谁，只能整排隐藏掉（见 `player_card` 里
+        `mainIcons` 那段注释）。详情窗是唯一放得下这两行的位置。
+
+        数据来自 `buildGameSummary()` 新加的 `positions` / `champions` ——
+        直接吃已经解析好的 `gamesInfo`，不额外发请求，所以打开详情窗是瞬时的。
+        """
+        scout = card.get('scout') or {}
+        positions = scout.get('positions') or []
+        champions = scout.get('champions') or []
+
+        if not positions and not champions:
+            return
+
+        layout.addSpacing(4)
+
+        if positions:
+            text = '　'.join(
+                f"{item.get('label') or item.get('position') or '?'} "
+                f"{item.get('count')}场 {item.get('share', 0) * 100:.0f}%"
+                for item in positions[:3])
+            row = QLabel(f'位置偏好　{text}', self)
+            row.setStyleSheet(
+                f"QLabel {{ {font(11)} color: {color('textMuted')}; }}")
+            layout.addWidget(row)
+
+        parts = []
+
+        for item in champions:
+            name = ''
+
+            try:
+                name = connector.manager.getChampionNameById(
+                    item.get('championId')) or ''
+            except Exception:
+                name = ''
+
+            if name:
+                parts.append(f"{name} {item.get('games')}场 "
+                             f"{item.get('winRate', 0) * 100:.0f}%")
+
+        if parts:
+            row = QLabel('熟练英雄　' + '　'.join(parts), self)
+            row.setStyleSheet(
+                f"QLabel {{ {font(11)} color: {color('textMuted')}; }}")
+            layout.addWidget(row)
 
 
 class TeamBoard(QFrame):

@@ -17,7 +17,7 @@ from app.common.signals import signalBus
 from app.lol.bp_counters import bpCounters
 from app.lol.connector import connector
 from app.lol.queue_filter import ARAM_FAMILY
-from app.view.bp_overlay import BpOverlay, lane101, laneName
+from app.view.bp_overlay import BpOverlay, lane101
 
 TAG = 'BpOverlay'
 
@@ -365,8 +365,10 @@ class BpOverlayController(QObject):
                 bpCounters.invalidate(championId)
 
         tier = cfg.get(cfg.opggTier)
+        # limit=0 = 不限量。浮窗每列只有 5 行，第 6 名以后靠翻页看，
+        # 这里截断就没得翻了。
         results = await asyncio.gather(
-            *[bpCounters.getPair(s['id'], s.get('lane') or self.lane, tier, 5)
+            *[bpCounters.getPair(s['id'], s.get('lane') or self.lane, tier, 0)
               for s in roster],
             return_exceptions=True)
 
@@ -452,7 +454,7 @@ class BpOverlayController(QObject):
         try:
             payload = await bpCounters.getPair(
                 championId, slot.get('lane') or self.lane,
-                cfg.get(cfg.opggTier), 5)
+                cfg.get(cfg.opggTier), 0)
         except Exception as e:
             logger.warning(f'refresh counters {championId} failed: {e}', TAG)
             payload = bpCounters.empty()

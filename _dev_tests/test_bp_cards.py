@@ -189,11 +189,14 @@ def testFill():
     check('版本号带过来', w.version == '16.23', w.version)
     check('数据源带过来', w.source == '国服 101', w.source)
 
-    # 多给几条也不能撑破卡片
+    # 多给几条**不再裁掉**了：第 6 名以后要靠翻页看，这里裁掉就等于没得翻。
+    # 卡片上永远只铺 ROWS_PER_SIDE 行，撑不撑破由绘制那边把关，不是数据的事。
     w.setEnemies([{'id': 103, 'weak': WEAK5 * 2, 'strong': STRONG5 * 2}])
-    check('超出 5 条被裁掉', len(byId[103]['weak']) == 5
-          and len(byId[103]['strong']) == 5,
+    check('超出 5 条保留全量', len(byId[103]['weak']) == 10
+          and len(byId[103]['strong']) == 10,
           f"{len(byId[103]['weak'])}/{len(byId[103]['strong'])}")
+    check('10 条 = 2 页', w.cardPages(byId[103]) == 2,
+          w.cardPages(byId[103]))
 
     w.deleteLater()
 

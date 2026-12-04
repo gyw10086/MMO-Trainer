@@ -1,10 +1,13 @@
 # coding: utf-8
-"""BP 浮窗用的国服对位数据（双向各 5 个）
+"""BP 浮窗用的国服对位数据（双向全量，由浮窗自己分页）
 
 和 OP.GG 出装页共用 `lol_101strategy_confront`，区别有两点：
 
 1. 一次把 `low_op_details`（他打不过）和 `high_op_details`（他压制）都取出来；
 2. 缓存按英雄单独失效 —— 浮窗上的 ⟳ 只刷当前这一个，不连累别人。
+
+`limit` 的语义：**≤ 0 表示不限量**。浮窗每张卡只有 5 行，翻页看后面的名次，
+所以默认取全量；出装页那种只想要头几个的调用方才传具体数字。
 
 101 新版本刚上线常常还没统计，这里和它自己页面一样，退到上一版兜底。
 """
@@ -30,6 +33,20 @@ OPGG_POSITION = {
     'BOTTOM': 'ADC',
     'SUPPORT': 'SUPPORT',
 }
+
+
+def _slice(items, limit):
+    """按 limit 截断；limit ≤ 0 时原样返回
+
+    不能直接写 `items[:limit]` —— limit=0 会切出空列表，而那正是「不限量」
+    传进来的值，两个语义撞在同一个数字上。`None` 也一并当不限量。
+    """
+    items = items or []
+
+    if not limit or limit <= 0:
+        return items
+
+    return items[:limit]
 
 
 class BpCounters:
@@ -64,6 +81,7 @@ class BpCounters:
     async def getPair(self, championId, position, tier, limit=5) -> dict:
         """双向对位，数据源跟着 OP.GG 弹窗的地区下拉走
 
+        @param limit: 每列最多取几条；**≤ 0 = 不限量**（浮窗翻页用这个）
         @return: {'weak': [...], 'strong': [...], 'version': '',
                   'lane': 'MIDDLE', 'at': 时间戳, 'source': '国服 101'}
         """
@@ -146,7 +164,7 @@ class BpCounters:
     def __rows(items, limit):
         rows = []
 
-        for item in items[:limit]:
+        for item in _slice(items, limit):
             championId = item.get('championId') or 0
 
             if championId:
@@ -186,7 +204,7 @@ class BpCounters:
     def __opggRows(items, limit):
         rows = []
 
-        for item in (items or [])[:limit]:
+        for item in _slice(items, limit):
             championId = item.get('championId') or 0
 
             if championId:

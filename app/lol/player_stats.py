@@ -1,0 +1,442 @@
+# coding:utf-8
+"""把一批原始对局聚合成「一个人的画像」
+
+两个功能共用这一个模块：
+
+* **赛后复盘** —— N = 1，算这一局的四维指标，再跟自己的历史基线比
+* **侦查卡** —— N = 20，算连胜连败、位置偏好、英雄熟练度、小号痕迹
+
+所以指标口径只写一遍：同样是「补刀 / 分钟」，赛后和侦查取到的必须是同一个数，
+不然同一个人在两处显示两个水平。
+
+## 为什么全部按「每分钟」
+
+一局 18 分钟和一局 42 分钟直接比补刀没有意义。时长差异在两个地方都会害人：
+大乱斗本来就比峡谷短一半，被翻盘的长局又天然堆高所有累计值。除掉时长之后
+才剩下「这个人的节奏」。
+
+视野维度例外地看 `visionScore / 分钟` 而不是真眼数：`visionScore` 已经把
+饰品、控制守卫、排眼都折算进去了，单看 `wardsPlaced` 会漏掉不插眼但一直
+排眼的辅助。
+
+## 必须按队列过滤
+
+实测本人最近 20 场是「9 场大乱斗 + 8 场灵活 + 3 场斗魂」，这是常态，不是
+个案。大乱斗里 `visionScore` **恒为 0**、`timePlayed` 只有峡谷的一半左右，
+混进基线会把视野维直接压到接近 0，然后所有峡谷对局都显示「视野优秀」。
+
+所以 `baselineOf()` 一定带 queue 过滤，`dimsFor()` 也会去掉该队列下无意义的
+维度（大乱斗不比视野）。
+
+## 小号判定的尺度
+
+`smurfHint()` 只给「证据 + 可能的解释」，不给「他就是小号」这种结论 ——
+一个 30 级胜率 60% 的号，既可能是小号，也可能是一个老玩家换区重开。
+判错的代价是冤枉人，所以宁可漏报。
+
+数据来源：SGP SUMMARY 的 participant（156 个字段），**不需要额外请求**。
+"""
+
+# 注意：这里**不能**在模块顶层 `from app.lol.positions import fromSGP`。
+# 导入链是 `positions → game_data → player_stats → positions`，顶层导入会在
+# positions 还没初始化完的时候回头找它，直接 ImportError。所以两个用到
+# positions 的地方都改成函数内延迟导入（和 queue_filter 一个路数）。
+
+TAG = 'PlayerStats'
+
+# 四维：键 -> 中文名。顺序就是 UI 里的显示顺序（发育 / 团战 / 视野 / 生存）
+DIMENSIONS = (
+    ('farm', '发育'),
+    ('fight', '团战'),
+    ('vision', '视野'),
+    ('survive', '生存'),
+)
+
+DIM_KEYS = tuple(key for key, _ in DIMENSIONS)
+DIM_NAMES = dict(DIMENSIONS)
+
+# 大乱斗家族没有视野可言（visionScore 恒 0），也不存在分路
+ARAM_QUEUES = frozenset({450, 2400, 2450})
+
+# 基线窗口：同一队列 + 同一位置取最近多少场
+BASELINE_WINDOW = 30
+
+# 算基线至少要几场，低于这个数就不显示「跟历史比」，免得拿 2 场当基准
+MIN_BASELINE = 5
+
+# 侦查卡默认看多少场
+SCOUT_WINDOW = 20
+
+
+# ------------------------------------------------------------------ 解包
+def innerGame(raw) -> dict:
+    """SGP 的一页里每项是 `{'metadata': ..., 'json': <dict 或 str>}`
+
+    三层都可能出现：直接是 dict、外面套一层 `json`、`json` 本身是字符串。
+    项目里 `__normalizeMatchlist` 处理过同样的形状，这里再收一遍是因为
+    本模块的入口可能是调用方直接塞进来的原始数组（不走那个归一化）。
+    """
+    game = raw
+
+    if isinstance(game, str):
+        try:
+            import json
+            game = json.loads(game)
+        except ValueError:
+            return {}
+
+    if isinstance(game, dict) and 'json' in game:
+        inner = game['json']
+
+        if isinstance(inner, str):
+            try:
+                import json
+                inner = json.loads(inner)
+            except ValueError:
+                return {}
+
+        if isinstance(inner, dict):
+            game = inner
+
+    return game if isinstance(game, dict) else {}
+
+
+def participantOf(game, puuid) -> dict:
+    """这局里属于 `puuid` 的那一条；不在局里返回 {}
+
+    找不到就返回空是刻意的 —— SGP 的 SUMMARY 偶尔会带上别人的场次
+    （观战 / 重连残留），把别人的数据当他的会直接污染基线。
+    """
+    if not puuid:
+        return {}
+
+    for participant in game.get('participants') or []:
+        if participant.get('puuid') == puuid:
+            return participant
+
+    return {}
+
+
+# ------------------------------------------------------------------ 指标
+def minutesOf(participant) -> float:
+    """对局时长（分钟），至少 1 分钟
+
+    投降局可能只有几分钟，除零会把整个基线变成 inf。
+    """
+    return max(1.0, float((participant or {}).get('timePlayed') or 0) / 60.0)
+
+
+def metricsOf(participant) -> dict:
+    """一局的四维指标 + KDA
+
+    全部是「每分钟」或「比率」，可以跨时长直接比较。
+    """
+    participant = participant or {}
+    minutes = minutesOf(participant)
+    played = max(1.0, float(participant.get('timePlayed') or 0))
+
+    farm = ((participant.get('totalMinionsKilled') or 0)
+            + (participant.get('neutralMinionsKilled') or 0))
+    kills = participant.get('kills') or 0
+    deaths = participant.get('deaths') or 0
+    assists = participant.get('assists') or 0
+
+    return {
+        'farm': farm / minutes,
+        'fight': (participant.get('totalDamageDealtToChampions') or 0) / minutes,
+        'vision': (participant.get('visionScore') or 0) / minutes,
+        'survive': 1.0 - min(1.0, (participant.get('totalTimeSpentDead') or 0)
+                             / played),
+        'kda': (kills + assists) / max(1, deaths),
+        'kills': kills,
+        'deaths': deaths,
+        'assists': assists,
+        'cs': farm,
+        'visionScore': participant.get('visionScore') or 0,
+        'timePlayed': int(participant.get('timePlayed') or 0),
+        'level': int(participant.get('summonerLevel') or 0),
+    }
+
+
+def dimsFor(queueId) -> tuple:
+    """这个队列下哪些维度有意义
+
+    大乱斗不算视野：那张图 `visionScore` 恒为 0，不是「视野差」，是「没有视野
+    这回事」。把它算进去，所有大乱斗对局都会显示「视野崩盘」。
+    """
+    if (queueId or 0) in ARAM_QUEUES:
+        return tuple(key for key in DIM_KEYS if key != 'vision')
+
+    return DIM_KEYS
+
+
+def rowsOf(rawGames, puuid, limit=0) -> list:
+    """把原始对局数组摊成「这个人的每一局」
+
+    @param limit: 最多取几场；≤ 0 不限量
+    @return: [{'gameId', 'queueId', 'win', 'position', 'championId',
+               'metrics', 'level'}]，**保持入参顺序**（SGP 是最新在前）
+    """
+    rows = []
+
+    # 延迟导入，理由见文件头
+    from app.lol.positions import fromSGP
+
+    for raw in rawGames or []:
+        game = innerGame(raw)
+
+        if not game:
+            continue
+
+        me = participantOf(game, puuid)
+
+        if not me:
+            continue
+
+        rows.append({
+            'gameId': game.get('gameId'),
+            'queueId': game.get('queueId') or 0,
+            'win': bool(me.get('win')),
+            'position': fromSGP(me),
+            'championId': int(me.get('championId') or 0),
+            'metrics': metricsOf(me),
+            'at': game.get('gameCreation') or 0,
+        })
+
+        if limit and limit > 0 and len(rows) >= limit:
+            break
+
+    return rows
+
+
+# ------------------------------------------------------------------ 基线
+def median(values) -> float:
+    """中位数；空列表返回 0
+
+    不用算术平均：一两局送人头或者对面投降的很短的局，会把均值拖走很远，
+    中位数对这类异常值不敏感。
+    """
+    items = sorted(float(v) for v in values or [] if v is not None)
+
+    if not items:
+        return 0.0
+
+    mid = len(items) // 2
+
+    if len(items) % 2:
+        return items[mid]
+
+    return (items[mid - 1] + items[mid]) / 2.0
+
+
+def baselineOf(rows, queue=None, position=None, window=BASELINE_WINDOW) -> dict:
+    """同队列 + 同位置的历史中位数
+
+    @param queue: 队列号；None = 不按队列筛
+    @param position: 'MIDDLE' 这类；None / '' = 不按位置筛
+    @return: {'farm': .., 'fight': .., 'vision': .., 'survive': ..,
+              'kda': .., 'samples': n, 'dims': (可比的维度键)}
+            样本不足时返回 {'samples': n, 'dims': ()}
+    """
+    picked = []
+
+    for row in rows or []:
+        if queue is not None and row.get('queueId') != queue:
+            continue
+
+        if position and row.get('position') != position:
+            continue
+
+        picked.append(row)
+
+        if len(picked) >= window:
+            break
+
+    dims = dimsFor(queue if queue is not None else (picked[0]['queueId']
+                                                    if picked else 0))
+
+    if len(picked) < MIN_BASELINE:
+        return {'samples': len(picked), 'dims': ()}
+
+    base = {key: median([r['metrics'].get(key) or 0 for r in picked])
+            for key in DIM_KEYS}
+
+    base['kda'] = median([r['metrics'].get('kda') or 0 for r in picked])
+    base['samples'] = len(picked)
+    base['dims'] = dims
+
+    return base
+
+
+def compareTo(metrics, base) -> dict:
+    """本局四维 vs 基线的相对偏差
+
+    @return: {'farm': +0.18, ...}，正值 = 比自己的历史好
+             基线不可比（样本不足 / 该维度无意义）的键返回 None
+    """
+    if not base or not base.get('dims'):
+        return {key: None for key in DIM_KEYS}
+
+    result = {}
+
+    for key in DIM_KEYS:
+        if key not in base['dims']:
+            result[key] = None
+            continue
+
+        ref = base.get(key) or 0
+        cur = (metrics or {}).get(key) or 0
+        result[key] = ((cur - ref) / ref) if ref > 0 else 0.0
+
+    return result
+
+
+# ------------------------------------------------------------------ 侦查
+def streakOf(rows) -> dict:
+    """从最新那局往前数连续同胜负的场次
+
+    @return: {'kind': 'win' / 'lose' / '', 'count': n}
+    """
+    kind = ''
+    count = 0
+
+    for row in rows or []:
+        current = 'win' if row.get('win') else 'lose'
+
+        if not kind:
+            kind, count = current, 1
+            continue
+
+        if current != kind:
+            break
+
+        count += 1
+
+    return {'kind': kind, 'count': count}
+
+
+def positionPref(rows) -> list:
+    """位置分布，多的在前
+
+    @return: [{'position': 'MIDDLE', 'label': '中路', 'count': 12, 'share': .6}]
+    """
+    from app.lol.positions import positionLabel
+
+    counts = {}
+
+    for row in rows or []:
+        position = row.get('position') or ''
+
+        if position:
+            counts[position] = counts.get(position, 0) + 1
+
+    total = sum(counts.values()) or 1
+
+    return [{'position': position,
+             'label': positionLabel(position),
+             'count': count,
+             'share': count / total}
+            for position, count in sorted(counts.items(),
+                                          key=lambda kv: -kv[1])]
+
+
+def championMastery(rows, limit=5) -> list:
+    """英雄熟练度：场次 + 胜率，场次多的在前
+
+    熟练度的定义就取「打得最多的那几个」—— 不引入 mastery 点数，那个要走
+    另一套接口，而且改了版本还会变。
+    """
+    stats = {}
+
+    for row in rows or []:
+        championId = row.get('championId') or 0
+
+        if not championId:
+            continue
+
+        item = stats.setdefault(championId, {'championId': championId,
+                                             'games': 0, 'wins': 0})
+        item['games'] += 1
+        item['wins'] += 1 if row.get('win') else 0
+
+    ranked = sorted(stats.values(), key=lambda item: -item['games'])[:limit]
+
+    for item in ranked:
+        item['winRate'] = item['wins'] / item['games'] if item['games'] else 0.0
+
+    return ranked
+
+
+def recentResults(rows, limit=20) -> list:
+    """最近几场的胜负，最新在**右**（给 RecentDots 用，它按时间左→右画）
+
+    RecentDots 现有的约定是「最新那场在右边」，所以这里倒一次序 ——
+    SGP 给的是最新在前。
+    """
+    picked = (rows or [])[:limit]
+
+    return [bool(row.get('win')) for row in reversed(picked)]
+
+
+def smurfHint(level, rankedGames, winRate, rows=None) -> dict:
+    """小号痕迹：只给证据和一种解释，不下结论
+
+    三条都成立才提示，任一条不成立就不说话 —— 误报比漏报难看得多，
+    一个换区重开的老玩家被扣上「小号」的帽子是很讨厌的事。
+
+    @return: {'kind': 'smurf' / 'new' / '', 'text': '…', 'detail': '…'}
+    """
+    level = int(level or 0)
+    rankedGames = int(rankedGames or 0)
+    winRate = float(winRate or 0)
+    samples = len(rows or [])
+
+    if level and level < 25:
+        return {'kind': 'new',
+                'text': '新号',
+                'detail': f'账号等级 {level}'}
+
+    # 等级低 + 排位场次少 + 胜率高，三条同时成立才值得看一眼。
+    #
+    # `0 < rankedGames` 不是多余的：调用方拿不到排位总场次时只能传 0，
+    # 而 `0 < 60` 恒成立 —— 少了这个判断，所有「查不到场次」的卡片
+    # 都会被扣上「疑似小号」。
+    if level and level < 60 and 0 < rankedGames < 60 and winRate >= 0.58:
+        return {'kind': 'smurf',
+                'text': '疑似小号',
+                'detail': f'等级 {level}、排位 {rankedGames} 场、'
+                          f'胜率 {winRate * 100:.0f}%'}
+
+    # 最近的局数很少但胜率极高：可能是刚拿起来的小号
+    if samples and samples < 10 and winRate >= 0.7:
+        return {'kind': 'smurf',
+                'text': '疑似小号',
+                'detail': f'近期 {samples} 场胜率 {winRate * 100:.0f}%'}
+
+    return {'kind': '', 'text': '', 'detail': ''}
+
+
+def scoutOf(rawGames, puuid, window=SCOUT_WINDOW, level=0,
+            rankedGames=0, winRate=None) -> dict:
+    """侦查卡的完整数据包
+
+    @param winRate: 给了才参与小号判定；不给就用最近这批对局的胜率
+    @return: {'rows', 'streak', 'positions', 'champions', 'recent',
+              'winRate', 'games', 'smurf'}
+    """
+    rows = rowsOf(rawGames, puuid, limit=window)
+    wins = sum(1 for row in rows if row.get('win'))
+    rate = (winRate if winRate is not None
+            else (wins / len(rows) if rows else 0.0))
+
+    return {
+        'rows': rows,
+        'games': len(rows),
+        'wins': wins,
+        'winRate': rate,
+        'streak': streakOf(rows),
+        'positions': positionPref(rows),
+        'champions': championMastery(rows),
+        'recent': recentResults(rows, window),
+        'smurf': smurfHint(level, rankedGames, rate, rows),
+    }

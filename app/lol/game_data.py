@@ -15,6 +15,7 @@ from collections import Counter
 
 from app.lol.connector import connector
 from app.lol.player_db import TAG_TONES, playerDB
+from app.lol.player_stats import smurfHint
 
 POSITION_ORDER = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY']
 
@@ -146,7 +147,15 @@ def buildBadges(card) -> list:
     winRate = card.get('winRate')
     kda = card.get('kdaValue') or 0
 
-    if winRate is not None and winRate >= 60 and kda >= 4.5:
+    # 「疑似小号」和「大腿」是同一个信号的两种说法（低场次高胜率 ≈ 高胜率高
+    # KDA），二选一 —— 小号更具体：说了就知道该用什么心态看待他这局的水平。
+    #
+    # 用红色（lose）而不是金色：这是一个「小心」的提示，不是一个夸奖。
+    smurf = card.get('smurf') or {}
+
+    if smurf.get('kind') == 'smurf':
+        badges.append((smurf.get('text') or '疑似小号', 'lose'))
+    elif winRate is not None and winRate >= 60 and kda >= 4.5:
         badges.append(('大腿', 'gold'))
 
     streakType, streakCount = card.get('streak') or ('', 0)
@@ -175,6 +184,7 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
     info = info or {}
     games = info.get('gamesInfo') or []
     kda = info.get('kda') or [0, 0, 0]
+    rankInfo = (info.get('rankInfo') or {}).get('solo') or {}
 
     card = {
         'side': side,
@@ -194,16 +204,32 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
         'championId': info.get('championId') or 0,
         'championIcon': info.get('championIcon') or info.get('icon'),
         'position': normalizePosition(info.get('selectedPosition')),
-        'rank': (info.get('rankInfo') or {}).get('solo') or {},
+        'rank': rankInfo,
         'kda': list(kda),
         'kdaValue': _ratio(kda),
         'winRate': (info.get('summary') or {}).get('winRate'),
         'recent': (info.get('summary') or {}).get('recent') or [],
         'streak': (info.get('summary') or {}).get('streak') or ('', 0),
+        # 小号痕迹：给的是「证据 + 一种解释」，不是结论。
+        #
+        # `winRate` 在这条链路上是**百分比整数**（buildGameSummary 里
+        # `round(wins/total*100)`），而 `smurfHint` 的阈值是按 0~1 写的 ——
+        # 不除 100 的话 58% 会被当成 5800%，人人都是小号。
+        'smurf': smurfHint(
+            info.get('level'),
+            (rankInfo.get('wins') or 0) + (rankInfo.get('losses') or 0),
+            ((info.get('summary') or {}).get('winRate') or 0) / 100.0),
         'premade': info.get('premade') or 0,
         'fateFlag': info.get('fateFlag'),
         'mains': topChampions(games),
         'games': games,
+        # 侦查卡：位置偏好 + 英雄熟练度。`mains` 只有图标（早期用来画一排
+        # 小头像，2.2.5x 因为和「最近几场」撞车被主动关掉了），这里额外给
+        # 带场次和胜率的结构，详情窗才有东西可写
+        'scout': {
+            'positions': (info.get('summary') or {}).get('positions') or [],
+            'champions': (info.get('summary') or {}).get('champions') or [],
+        },
         # 过滤前的总场次（0 = 这个人本来就没战绩，不是被筛掉的）
         'gamesTotal': (info.get('gamesTotal')
                        if info.get('gamesTotal') is not None else len(games)),

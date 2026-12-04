@@ -960,8 +960,17 @@ def parseGames(games, targetId=0):
 def buildGameSummary(gamesInfo):
     """从已解析的战绩里算出卡面需要的汇总数据
 
-    @return: {'winRate': int|None, 'recent': list[str], 'streak': (type, n)}
+    @return: {'winRate': int|None, 'recent': list[str], 'streak': (type, n),
+              'wins', 'losses',
+              'positions': 位置偏好, 'champions': 英雄熟练度}
+
+    `positions` / `champions` 是侦查卡用的，直接吃 `gamesInfo` —— 它的字段名
+    （`position` / `championId` / `win`）和 `player_stats` 期望的一致，不需要
+    再转一层。分路只有单双 / 灵活有（`parseGameData` 只给这两个队列解析），
+    所以位置偏好天然只统计排位场次，大乱斗不会混进来。
     """
+    from app.lol.player_stats import championMastery, positionPref
+
     games = [g for g in gamesInfo or [] if g and not g.get('remake')]
     wins = sum(1 for g in games if g.get('win'))
     total = len(games)
@@ -986,6 +995,8 @@ def buildGameSummary(gamesInfo):
         'streak': (streakType, streakCount),
         'wins': wins,
         'losses': total - wins,
+        'positions': positionPref(games),
+        'champions': championMastery(games, limit=3),
     }
 
 

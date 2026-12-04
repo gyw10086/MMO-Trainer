@@ -47,6 +47,19 @@ LINE_H = 21
 ROWS_PER_SIDE = 5
 PANEL_H = CARD_HEAD_H + SEC_H + LINE_H * ROWS_PER_SIDE + 8         # 165
 
+# 分页器：整张卡共用一个页号（两列一起翻），画在右列表头那一行的空白里。
+# 表头「他压制」只占 3 个字，x+160 起的 124px 文字区右侧一直空着 —— 那一块
+# 是卡片里唯一还能白捡的位置，纵向和横向的常数一个都不用动。
+#
+# x 从 216 起而不是紧贴表头：2.2.62 首次做出来时贴太近（「制」和「〈」之间
+# 只剩 3px），放大看像连成了一个词。现在左边留 21px、右边留 12px。
+PAGER_X = 216             # 相对卡片左边缘
+PAGER_W = 84              # 216 ~ 300，右边留 12px，和左边距一致
+PAGER_PREV_W = 20         # 左箭头热区
+PAGER_NEXT_W = 24         # 右箭头热区
+PAGER_Y = CARD_HEAD_H + 3  # 和 __paintCardBody 的 top 对齐
+PAGER_H = SEC_H
+
 # 卡片头部右侧的图标按钮：22×22 热区，视觉折线只占中间 16px。
 # 展开态每张卡最右是「收起」，刷新键左移一档给它在让位。
 HEAD_BTN = 22
@@ -144,6 +157,9 @@ class BpOverlay(QWidget):
         # 固定 5 格，没锁的位置是 pending
         self.enemies = []
         self.roster = []         # 敌方已锁的（最多 5 条）
+        # 每张卡当前翻到第几页（0 起）。整卡共用一个页号：两列一起翻，
+        # 否则左列第 3 页配右列第 2 页，越翻越错位，还不如让少的列空着。
+        self.page = [0] * CARD_COUNT
         self.lane = ''
         self.tier = cfg.get(cfg.opggTier)
         self.version = ''
@@ -330,6 +346,12 @@ class BpOverlay(QWidget):
 
         self.enemies = slots
 
+        # 换了人就回第 1 页：新英雄的对位条数和上一个不一样，留在旧页号
+        # 上很可能直接翻出界，看见一整列空白（数据其实在，只是不在这页）
+        for i in range(min(CARD_COUNT, len(self.page))):
+            if slots[i]['id'] not in previous:
+                self.page[i] = 0
+
     def markEnemiesLoading(self, ids):
         """把这几个人标成「拉取中」，其余已锁的保持原样"""
         wanted = {int(i) for i in ids or []}
@@ -362,10 +384,14 @@ class BpOverlay(QWidget):
             if not row:
                 continue
 
-            enemy['weak'] = list(row.get('weak') or [])[:ROWS_PER_SIDE]
-            enemy['strong'] = list(row.get('strong') or [])[:ROWS_PER_SIDE]
+            # 全量存下来，第 6 名以后靠翻页看 —— 这里要是截断就没得翻了。
+            # 一次几十个「英雄 id + 胜率」，这点内存不值得省。
+            enemy['weak'] = list(row.get('weak') or [])
+            enemy['strong'] = list(row.get('strong') or [])
             enemy['state'] = ('ready'
                               if (enemy['weak'] or enemy['strong']) else 'empty')
+
+        self.__clampPages()
 
         if version:
             self.version = version
@@ -380,14 +406,83 @@ class BpOverlay(QWidget):
         self.__flashTimer.start(700)
         self.update()
 
+    # ---------------------------------------------------------------- 分页
+    @staticmethod
+    def pagesFor(rows):
+        """一列有多少页；空数据也算 1 页
+
+        不能返回 0：页码会显示成「1/0」，而且 `__clampPages` 里的
+        `last = pages - 1` 会变成 -1，把页号压到负数上。
+        """
+        return max(1, -(-len(rows or []) // ROWS_PER_SIDE))
+
+    def cardPages(self, slot):
+        """整张卡多少页 = 两列里页数多的那个
+
+        整卡共用一个页号，页数就得取大值；否则左列还能翻、页码却已经
+        写着「2/2」停住了。
+        """
+        if not slot:
+            return 1
+
+        return max(self.pagesFor(slot.get('weak')),
+                   self.pagesFor(slot.get('strong')))
+
+    def __clampPages(self):
+        """页号越界就收回到最后一页
+
+        刷新回来的列表比上次短（接口这次只统计到 7 个对位）时，停在旧
+        页号上会看见一整列空白 —— 数据明明在，只是不在这一页。
+        """
+        for i in range(min(CARD_COUNT, len(self.page))):
+            slot = self.enemies[i] if i < len(self.enemies) else None
+            last = self.cardPages(slot) - 1
+            self.page[i] = max(0, min(self.page[i], last))
+
+    def __pagerVisible(self, idx):
+        """这张卡该不该画分页器（同时也决定那块热区认不认）
+
+        只有「锁了人 + 数据到位 + 真有多页」三样齐了才画：loading 态
+        下面板还在转圈，empty 态只有一句「国服暂无这个对位」，
+        两种情况下摆个页码都像在说假话。
+        """
+        slot = self.enemies[idx] if idx < len(self.enemies) else None
+
+        if not slot or not slot.get('id'):
+            return False
+
+        if (slot.get('state') or 'ready') != 'ready':
+            return False
+
+        return self.cardPages(slot) > 1
+
+    def __turnPage(self, idx, step):
+        """翻一页，首尾循环
+
+        首尾相接是刻意的：在第 1 页按「上一页」直接跳到最后页，比「已经
+        到头了」什么都不做要好 —— 按了就该有反应，否则又是一次「点不动」。
+        """
+        if not 0 <= idx < CARD_COUNT:
+            return
+
+        slot = self.enemies[idx] if idx < len(self.enemies) else None
+        pages = self.cardPages(slot)
+
+        if pages <= 1:
+            return
+
+        self.page[idx] = (self.page[idx] + step) % pages
+        self.update()
+
     def clearAll(self):
-        """跨局清理：阵容、对位、闪烁全清，回到等待态"""
+        """跨局清理：阵容、对位、闪烁、页号全清，回到等待态"""
         self.enemies = []
         self.roster = []
         self.lane = ''
         self.version = ''
         self.state = 'waiting'
         self.flashUntil = 0
+        self.page = [0] * CARD_COUNT
         self.__timer.setInterval(TICK_IDLE)
         self.update()
 
@@ -570,7 +665,7 @@ class BpOverlay(QWidget):
             return
 
         self.__paintCardHead(p, x, idx, slot, mine)
-        self.__paintCardBody(p, x, slot)
+        self.__paintCardBody(p, x, idx, slot)
 
     def __paintPending(self, p, x, idx, slot, mine):
         """还没锁人的格子：虚线占位，让人知道这张卡在等谁"""
@@ -657,7 +752,7 @@ class BpOverlay(QWidget):
     def __chevronPoints(rect, direction):
         """V 形折线的三个点，几何和 glyph_button.ChevronButton 一致
 
-        `up` 是收起（∧），`down` 是展开（∨）。
+        `up` 是收起（∧），`down` 是展开（∨），`left` / `right` 给分页器用。
         """
         cx = rect.x() + rect.width() / 2.0
         cy = rect.y() + rect.height() / 2.0
@@ -667,6 +762,12 @@ class BpOverlay(QWidget):
         if direction == 'up':
             pts = [(cx - arm, cy + reach), (cx, cy - reach),
                    (cx + arm, cy + reach)]
+        elif direction == 'left':
+            pts = [(cx + reach, cy - arm), (cx - reach, cy),
+                   (cx + reach, cy + arm)]
+        elif direction == 'right':
+            pts = [(cx - reach, cy - arm), (cx + reach, cy),
+                   (cx - reach, cy + arm)]
         else:
             pts = [(cx - arm, cy - reach), (cx, cy + reach),
                    (cx + arm, cy - reach)]
@@ -686,7 +787,7 @@ class BpOverlay(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawPolyline(self.__chevronPoints(rect, direction))
 
-    def __paintCardBody(self, p, x, slot):
+    def __paintCardBody(self, p, x, idx, slot):
         state = slot.get('state') or 'ready'
         top = CARD_HEAD_H + 3
         bodyH = PANEL_H - top - 2
@@ -710,13 +811,53 @@ class BpOverlay(QWidget):
                        Qt.AlignCenter, '国服暂无这个对位')
             return
 
-        self.__paintColumn(p, x + 12, top, '他打不过', OK,
-                           slot.get('weak') or [])
-        self.__paintColumn(p, x + 160, top, '他压制', DAN,
-                           slot.get('strong') or [])
+        page = self.page[idx] if idx < len(self.page) else 0
 
-    def __paintColumn(self, p, x, y, title, color, rows):
-        """一列 5 条：英雄头像 + 名字 + 对位胜率"""
+        self.__paintColumn(p, x + 12, top, '他打不过', OK,
+                           slot.get('weak') or [], page)
+        self.__paintColumn(p, x + 160, top, '他压制', DAN,
+                           slot.get('strong') or [], page)
+        self.__paintPager(p, x, idx, slot)
+
+    def __paintPager(self, p, x, idx, slot):
+        """页码 + 左右箭头，画在右列表头右侧一直空着的那截
+
+        只有一页时整块不画：「1/1」是纯噪音，而且没有箭头就等于没有
+        「这里还能翻」这个信号 —— 翻页入口本来就藏在卡片里，得让它自己显形。
+        """
+        if not self.__pagerVisible(idx):
+            return
+
+        pages = self.cardPages(slot)
+        page = self.page[idx] if idx < len(self.page) else 0
+        y = PAGER_Y
+
+        prevHit, nextHit = f'pagePrev:{idx}', f'pageNext:{idx}'
+
+        # 悬停哪一侧就提亮哪一侧：两侧都能点，反馈得分开给。
+        # 常态用 TEXT3 而不是 DIM —— DIM 在深色底上几乎看不见，而这两个
+        # 箭头是「这里能翻页」唯一的视觉依据，看不见就等于没有入口。
+        self.__paintChevron(
+            p, QRect(x + PAGER_X, y, PAGER_PREV_W, PAGER_H), 'left',
+            TEXT if self.__hoverHit == prevHit else TEXT3)
+        self.__paintChevron(
+            p, QRect(x + PAGER_X + PAGER_W - PAGER_NEXT_W, y,
+                     PAGER_NEXT_W, PAGER_H), 'right',
+            TEXT if self.__hoverHit == nextHit else TEXT3)
+
+        p.setPen(TEXT2)
+        p.setFont(font(9))
+        p.drawText(QRect(x + PAGER_X + PAGER_PREV_W, y,
+                         PAGER_W - PAGER_PREV_W - PAGER_NEXT_W, PAGER_H),
+                   Qt.AlignCenter, f'{page + 1}/{pages}')
+
+    def __paintColumn(self, p, x, y, title, color, rows, page=0):
+        """一列 5 条：英雄头像 + 名字 + 对位胜率
+
+        `page` 是这一列当前第几页（0 起）。两列共用同一个页号，页数少的
+        那列翻过去会切出空列表 —— 走下面「—」那条分支，不会被当成没数据
+        而报错。
+        """
         p.fillRect(x, y + 7, 5, 5, color)
 
         p.setPen(TEXT2)
@@ -725,14 +866,17 @@ class BpOverlay(QWidget):
 
         y += SEC_H
 
-        if not rows:
+        start = max(0, page) * ROWS_PER_SIDE
+        chunk = (rows or [])[start:start + ROWS_PER_SIDE]
+
+        if not chunk:
             p.setPen(QColor('#3A4048'))
             p.setFont(font(11))
             p.drawText(QRect(x, y, 130, LINE_H), Qt.AlignVCenter, '—')
             return
 
-        for i in range(min(ROWS_PER_SIDE, len(rows))):
-            row = rows[i]
+        for i in range(len(chunk)):
+            row = chunk[i]
             ry = y + i * LINE_H
             pm = self.__icon(row['championId'])
 
@@ -857,6 +1001,20 @@ class BpOverlay(QWidget):
                     - HEAD_BTN_GAP):
                 return f'refresh:{idx}'
 
+        # 分页器：和 `__paintPager` 画的是同一块。只有真有多页、且这张卡
+        # 是 ready 态时才认 —— 否则「1/1」那个位置会变成一块点了没反应的
+        # 热区，比不画还困惑。
+        if (PAGER_Y <= y <= PAGER_Y + PAGER_H
+                and self.__pagerVisible(idx)):
+            relX = localX - PAGER_X
+
+            if 0 <= relX <= PAGER_W:
+                if relX <= PAGER_PREV_W:
+                    return f'pagePrev:{idx}'
+
+                if relX >= PAGER_W - PAGER_NEXT_W:
+                    return f'pageNext:{idx}'
+
         return f'card:{idx}'
 
     def mousePressEvent(self, event):
@@ -900,6 +1058,8 @@ class BpOverlay(QWidget):
         hit = self.__hitTest(pos)
         hot = (hit if hit.startswith('collapse:')
                or hit.startswith('refresh:')
+               or hit.startswith('pagePrev:')
+               or hit.startswith('pageNext:')
                or hit.startswith('bar:') else '')
 
         if hot != self.__hoverHit:
@@ -943,6 +1103,14 @@ class BpOverlay(QWidget):
 
             if slot and slot.get('id'):
                 self.refreshOneRequested.emit(slot['id'])
+        elif hit.startswith('pagePrev:'):
+            self.__turnPage(int(hit.split(':', 1)[1]), -1)
+        elif hit.startswith('pageNext:'):
+            self.__turnPage(int(hit.split(':', 1)[1]), 1)
+        elif hit.startswith('card:'):
+            # 点卡片正文翻下一页。这本来是「点了没反应」的那块 —— 热区
+            # 早就切好了，release 里一直没有对应分支，用户以为浮窗点不动。
+            self.__turnPage(int(hit.split(':', 1)[1]), 1)
         elif hit.startswith('bar:'):
             # 折叠态点哪一条都是展开（单独展开某张卡没意义：宽度按 5 张算的）
             self.setCollapsed(False)
