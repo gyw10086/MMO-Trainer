@@ -29,6 +29,7 @@ from app.common.logger import logger
 from app.components.career_row import queueShort
 from app.components.champion_icon_widget import RoundIcon
 from app.components.glyph_button import ChevronButton
+from app.components.rank_card import isApex
 from app.lol.connector import connector
 from app.lol.queue_filter import QUEUE_SOLO, queueIdOf
 from app.lol.tools import translateTier
@@ -132,24 +133,47 @@ def _queueLabel(queueId) -> str:
 
 
 def _rankText(rankInfo) -> str:
-    """段位文字
+    """段位文字：'钻石 III 78LP' / '大师 177LP' / '未定级'
 
     这里**不再出胜率**。`queueMap.RANKED_SOLO_5x5` 是赛季累计数据，而
     LCU / SGP 对「别人」只给胜场、负场恒为 0（实测 39 个好友无一例外），
     `wins / (wins + 0)` 永远等于 100% —— 那个百分比是假的。单双战绩改成
     按样本对局统计（见 `summarizeActivity()` 的 `soloWins` / `soloGames`）。
+
+    判断顺序有讲究，别随手调换
+    --------------------------
+    大师 / 宗师 / 王者没有分段，LCU 的 `division` 恒给 `'NA'`。原来写成
+
+        if tier in ('', '--') or division == 'NA': return '未定级'
+
+    后面那半个条件把三个 apex 段位全拦成了「未定级」—— 总览 [03] 里
+    **所有**大师以上好友都显示未定级，点进生涯页段位卡却是对的（那边走
+    `parseDetailRankInfo()`，压根不拼 division）。所以顺序必须是：
+    apex 先接走 → 再看 division 缺不缺 → 最后才拼分段。
+
+    apex 判据与对局详情同源：`rank_card.isApex()`（那边 `rankText()` 也调
+    它）。和 `career_row.queueShort()` 一样，这类映射只许有一份。
     """
     queues = (rankInfo or {}).get('queueMap') or {}
     solo = queues.get('RANKED_SOLO_5x5') or {}
     tier = translateTier(solo.get('tier') or '', short=True)
-    division = solo.get('division') or ''
     points = solo.get('leaguePoints') or 0
 
-    if tier in ('', '--') or division == 'NA':
+    # 真没打过排位：queueMap 里没有这一项 / tier 为空。
+    # `translateTier('')` 给的是 '--'，两个都算未定级
+    if tier in ('', '--'):
         return '未定级'
 
-    if tier in ('大师', '宗师', '王者'):
+    # 大师 / 宗师 / 王者：只有 LP，没有分段 —— 必须排在 division 判定前面，
+    # 否则 'NA' 会把它们判成未定级
+    if isApex(tier):
         return f'{tier} {points}LP'
+
+    division = (solo.get('division') or '').strip()
+
+    # 有 tier 却没有分段：只可能是数据残了（apex 已在上面接走），不敢瞎拼
+    if not division or division == 'NA':
+        return '未定级'
 
     return f'{tier} {division} {points}LP'
 

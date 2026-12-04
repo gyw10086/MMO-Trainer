@@ -23,7 +23,7 @@ from app.common.qfluentwidgets import (IndeterminateProgressRing, InfoBar,
                                        InfoBarPosition, SmoothScrollArea,
                                        ToolButton, ToolTipFilter, ToolTipPosition)
 from app.common.signals import signalBus
-from app.components.rank_card import _APEX, _SHORT, tierColor
+from app.components.rank_card import _SHORT, isApex, tierColor
 from app.components.states import ErrorState
 from app.components.summoner_name_button import SummonerName
 
@@ -56,7 +56,8 @@ def rankText(s: dict) -> str:
     if not tier or tier == '--':
         return '未定级'
     short = _SHORT.get(tier, tier)
-    if short in _APEX:
+    # apex 判据与总览 [03] 好友动态同源（rank_card.isApex），别再各判一套
+    if isApex(short):
         return f'{short} · {s.get("lp", 0)} LP'
     division = _ROMAN_STR.get(s.get('division') or '', s.get('division') or '')
     return f'{short} {division} · {s.get("lp", 0)} LP'.replace('  ', ' ')

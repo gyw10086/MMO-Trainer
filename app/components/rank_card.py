@@ -60,6 +60,23 @@ _DIVISION_DIGIT = {'Ⅰ': '1', 'Ⅱ': '2', 'Ⅲ': '3', 'Ⅳ': '4', '★': ''}
 # 大段位没有罗马数字，用星级代替
 _APEX = {'大师', '宗师', '王者', 'Master', 'Grandmaster', 'Challenger'}
 
+
+def isApex(tier: str) -> bool:
+    """是不是 apex 段位（大师 / 宗师 / 王者）—— 全项目唯一判据
+
+    这三档没有分段：LCU 的 `division` / SGP 的 `rank` 恒给 `'NA'`。
+    所以任何「先看 division 缺不缺、缺就未定级」的写法都会把 apex 判成
+    未定级 —— 总览 [03] 好友动态就这么错过一次（所有大师好友都显示
+    「未定级」，点进生涯页却是对的）。判据只留这一份：谁要判 apex 就调
+    这里，别再抄一张同义集合。
+
+    大小写不敏感（LCU 给 `'MASTER'`，本地化后是 `'大师'` / `'Master'`），
+    前后空白也吃掉。
+    """
+    text = (tier or '').strip()
+    return text in _APEX or text.title() in _APEX
+
+
 _ROMAN = {'I': 'Ⅰ', 'II': 'Ⅱ', 'III': 'Ⅲ', 'IV': 'Ⅳ', 'NA': ''}
 
 
