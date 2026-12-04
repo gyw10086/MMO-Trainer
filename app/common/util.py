@@ -117,7 +117,12 @@ class Github:
             if version <= local:
                 continue
 
-            if bestVersion is None or version > bestVersion:
+            # 同版本时用清单：它带 jsDelivr + raw 两条地址（国内总有一条能通），
+            # 而 Release 只有 github.com/releases/download 一条。发版时两边都写，
+            # 用户下载走哪条不该取决于字典顺序。
+            if (bestVersion is None or version > bestVersion
+                    or (version == bestVersion
+                        and info.get('source') == 'manifest')):
                 best = info
                 bestVersion = version
 

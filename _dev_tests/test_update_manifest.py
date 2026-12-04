@@ -116,6 +116,34 @@ def testReleaseFirst():
           str(info2.keys()))
 
 
+def testSameVersionPrefersManifest():
+    """同版本时用清单，不用 Release
+
+    发版时两边都写：Release 给人看（Releases 页有包、有说明），清单给客户端
+    下载用。清单里的地址是 jsDelivr + raw 两条（国内总有一条通），Release 的
+    资产只有 github.com/releases/download 一条。同版本时谁胜出不能取决于
+    「先 append 了谁」—— 这里锁成清单优先。
+    """
+    g = build(
+        manifest={'version': '9.9.9', 'notes': '清单里的',
+                  'assets': [{'name': 'x.zip',
+                              'browser_download_url': 'https://cdn.jsdelivr.net/x.zip'}]},
+        release={'tag_name': 'v9.9.9', 'body': 'Release 里的',
+                 'html_url': 'https://example.com/release',
+                 'assets': [{'name': 'x.zip',
+                             'browser_download_url':
+                                 'https://github.com/x/releases/download/v9.9.9/x.zip'}]},
+    )
+
+    info = g.checkUpdate()
+
+    check('同版本时取清单', info.get('source') == 'manifest', str(info.get('source')))
+    check('同版本时下载地址也是清单里的',
+          (info.get('assets') or [{}])[0].get('browser_download_url')
+          == 'https://cdn.jsdelivr.net/x.zip',
+          str(info.get('assets')))
+
+
 def testReleaseOlderStillChecksManifest():
     """Release 比本地旧时，清单里的新版仍然要能提示出来
 
@@ -235,6 +263,7 @@ def main():
     testSameOrOlder()
     testVersionCompare()
     testReleaseFirst()
+    testSameVersionPrefersManifest()
     testReleaseOlderStillChecksManifest()
     testNothing()
     testForbidden()

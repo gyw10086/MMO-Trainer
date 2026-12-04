@@ -158,6 +158,7 @@ try:
     check('发布版（安装目录形状）下不显示提示', visible is False, visible)
     check('发布版下「更新并重启」可用', enabled is True, enabled)
     box.deleteLater()
+    app.processEvents()
 finally:
     U.appDir = U_appDir
 
@@ -171,6 +172,10 @@ try:
           '源码运行' in text and '只有发布版' not in text, text)
     check('源码运行下「更新并重启」置灰', enabled is False, enabled)
     box.deleteLater()
+
+    # deleteLater 的东西要真跑完再退出解释器：留着挂起的删除事件，
+    # Qt 在 teardown 时会偶发段错误（本文件跑出过一次 rc=139）
+    app.processEvents()
 finally:
     U.appDir = U_appDir
 
