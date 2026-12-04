@@ -11,6 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# 硬规范：不读写用户 %APPDATA%\Seraphine（config / positions / lp_history /
+# patch_notes 全在里头）。这条必须先于任何 app.* 的 import —— app.common.config
+# 在 import 时就 qconfig.load(...\Seraphine\config.json)。
+os.environ['APPDATA'] = tempfile.mkdtemp(prefix='mmot-pn-')
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
@@ -157,6 +162,11 @@ def note(version='26.23', fetchedAt=1000, items=None, **extra):
     return data
 
 
+def ago(days=0):
+    """`days` 天前的时间戳"""
+    return int(time.time() - float(days) * 86400)
+
+
 class RemoteSourceTest(unittest.TestCase):
     """远端成品 JSON：校验 + 与官方页的取舍"""
 
@@ -252,8 +262,25 @@ class StaleMarkTest(unittest.TestCase):
         self.assertEqual(P._staleReason(note(source='remote', fetchedAt=self.age(0))), '')
 
     def test_remote_frozen_marks_outdated(self):
-        old = self.age(P.REMOTE_STALE_DAYS + 1)
-        self.assertEqual(P._staleReason(note(source='remote', fetchedAt=old)), 'outdated')
+        # 内容可能是刚生成的，但官方已经十来天没核对过这个版本 → 远端确实冻结了
+        data = note(source='remote', fetchedAt=self.age(0),
+                    verifiedAt=self.age(P.REMOTE_STALE_DAYS + 1))
+        self.assertEqual(P._staleReason(data), 'outdated')
+
+    def test_legacy_cache_with_checked_at_is_clean(self):
+        """老版本缓存：只有 checkedAt（上次成功拿到的时间）+ 很旧的 fetchedAt
+
+        升级前写下的缓存没有 verifiedAt，取值链要退到 checkedAt；
+        否则用户升级当天就会看到「陈旧」。
+        """
+        data = note(source='remote', fetchedAt=self.age(11), checkedAt=self.age(0))
+        self.assertEqual(P._staleReason(data), '')
+
+    def test_legacy_cache_with_only_fetched_at_is_clean(self):
+        # 更老/更简的形状：只有 fetchedAt。字段缺失不能崩，也不能误红
+        data = {'version': '26.23', 'source': 'remote', 'fetchedAt': ago(0),
+                'items': [{'title': 'x'}]}
+        self.assertEqual(P._staleReason(data), '')
 
     def test_official_never_outdated(self):
         # 官方页每次抓都是当次的时间戳，即便时间戳很旧也不该按远端那套判
@@ -286,6 +313,144 @@ class StaleMarkTest(unittest.TestCase):
 
         self.assertTrue(data['stale'])
         self.assertEqual(data['staleReason'], 'offline')
+
+
+class VerifiedAtTest(unittest.TestCase):
+    """`verifiedAt`：这份内容最后一次被官方页现场核对过的时间
+
+    背景（用户报的 Bug）：远端 JSON 的 `fetchedAt` 是**内容生成时间**，
+    而 `tools/refresh_patch_notes.py` 在「内容没变」时有意不重写文件，
+    所以一个版本活过 7 天后远端 `fetchedAt` 必然很旧 —— 这恰恰是远端正常。
+    用 `fetchedAt` 判超期会把「一切正常」误报成「[02] 近期改动 · 陈旧」。
+    """
+
+    def test_official_result_carries_verified_at(self):
+        """官方这份自己就带着核对时间，且与 fetchedAt 同值"""
+        meta = {'version': '26.23', 'date': '2026-11-18', 'url': 'https://x'}
+        with mock.patch.object(P, '_fetchList', return_value=meta), \
+                mock.patch.object(P, '_fetchBody', return_value=SAMPLE):
+            data = P.fetchPatchNotes()
+
+        self.assertTrue(data.get('verifiedAt'), data)
+        self.assertEqual(data['verifiedAt'], data['fetchedAt'])
+        self.assertEqual(data['version'], '26.23')
+
+    def test_real_shape_remote_winner_is_not_stale(self):
+        """复现用户截图：官方这一分钟核对了 26.23，远端 26.23 的 fetchedAt 是 11 天前
+
+        赢家仍是 remote（规则可以热修，这条不能推翻），但「官方此刻确认过
+        26.23 还是当前版本」这件事必须留下来，于是不该挂「陈旧」。
+        """
+        official = note(source='official', fetchedAt=ago(0), verifiedAt=ago(0))
+        remote = note(source='remote', fetchedAt=ago(11))
+
+        with mock.patch.object(P, 'fetchPatchNotes', return_value=official), \
+                mock.patch.object(P, 'fetchRemote', return_value=remote):
+            winner = P._fetchFresh()
+
+        self.assertEqual(winner['source'], 'remote')
+        self.assertEqual(winner['version'], '26.23')
+        self.assertEqual(winner.get('verifiedAt'), official['verifiedAt'])
+        self.assertEqual(P._staleReason(winner), '')
+
+    def test_official_newer_version_wins_and_is_clean(self):
+        """官网刚发 26.24、远端还停在 26.23 → 用官方，天然不陈旧"""
+        official = note(version='26.24', source='official',
+                        fetchedAt=ago(0), verifiedAt=ago(0))
+        remote = note(version='26.23', source='remote', fetchedAt=ago(11))
+
+        with mock.patch.object(P, 'fetchPatchNotes', return_value=official), \
+                mock.patch.object(P, 'fetchRemote', return_value=remote):
+            winner = P._fetchFresh()
+
+        self.assertEqual(winner['version'], '26.24')
+        self.assertEqual(winner['source'], 'official')
+        self.assertEqual(P._staleReason(winner), '')
+
+    def test_official_failure_does_not_invent_verified_at(self):
+        """官方抓失败时，不许给远端编一个「刚刚核对过」"""
+        remote = note(source='remote', fetchedAt=ago(11))
+
+        with mock.patch.object(P, 'fetchPatchNotes',
+                               side_effect=P.PatchNotesUnavailable('boom')), \
+                mock.patch.object(P, 'fetchRemote', return_value=remote):
+            winner = P._fetchFresh()
+
+        self.assertNotIn('verifiedAt', winner)
+
+
+class VerifiedInheritTest(unittest.TestCase):
+    """官方偶尔失败一次时，`loadPatchNotes` 要沿用缓存里的 verifiedAt"""
+
+    def test_remote_only_keeps_cached_verified_at(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'p.json'
+            remote = note(source='remote', fetchedAt=ago(11))
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, 'fetchPatchNotes',
+                                      side_effect=P.PatchNotesUnavailable('boom')), \
+                    mock.patch.object(P, 'fetchRemote', return_value=dict(remote)):
+                P.writeCache(dict(remote, verifiedAt=ago(0)))
+                data = P.loadPatchNotes(force=True)
+
+        self.assertEqual(data['source'], 'remote')
+        self.assertFalse(data['stale'])
+        self.assertEqual(data['staleReason'], '')
+
+    def test_remote_only_with_stale_cached_verified_at_is_outdated(self):
+        """真的降级场景：官方一直失败，上次核对已是十多天前 → 必须标陈旧
+
+        注意远端 `fetchedAt` 是「刚刚」，只看它就会把这种真冻结放过。
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'p.json'
+            remote = note(source='remote', fetchedAt=ago(0))
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, 'fetchPatchNotes',
+                                      side_effect=P.PatchNotesUnavailable('boom')), \
+                    mock.patch.object(P, 'fetchRemote', return_value=dict(remote)):
+                P.writeCache(dict(remote, verifiedAt=ago(P.REMOTE_STALE_DAYS + 3)))
+                data = P.loadPatchNotes(force=True)
+
+        self.assertTrue(data['stale'])
+        self.assertEqual(data['staleReason'], 'outdated')
+
+    def test_first_install_against_frozen_remote_is_outdated(self):
+        """首次安装就撞上冻结远端：缓存里什么都没有，只能按远端自己的 fetchedAt 判"""
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'p.json'
+            remote = note(source='remote', fetchedAt=ago(P.REMOTE_STALE_DAYS + 3))
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, 'fetchPatchNotes',
+                                      side_effect=P.PatchNotesUnavailable('boom')), \
+                    mock.patch.object(P, 'fetchRemote', return_value=dict(remote)):
+                data = P.loadPatchNotes(force=True)
+
+        self.assertTrue(data['stale'])
+        self.assertEqual(data['staleReason'], 'outdated')
+
+    def test_load_writes_verified_at_back_to_cache(self):
+        """端到端：继承来的 verifiedAt 要落盘，第二次读缓存也不能变回陈旧"""
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'p.json'
+            remote = note(source='remote', fetchedAt=ago(11))
+
+            with mock.patch.object(P, 'CACHE_FILE', cache), \
+                    mock.patch.object(P, 'fetchPatchNotes',
+                                      side_effect=P.PatchNotesUnavailable('boom')), \
+                    mock.patch.object(P, 'fetchRemote', return_value=dict(remote)):
+                P.writeCache(dict(remote, verifiedAt=ago(0)))
+                first = P.loadPatchNotes(force=True)
+                written = P.readCache()
+                # 第二次走 45 分钟缓存（checkedAt 是刚才写进去的），不该再联网
+                second = P.loadPatchNotes()
+
+        self.assertFalse(first['stale'])
+        self.assertTrue(written.get('verifiedAt'))
+        self.assertFalse(second['stale'])
 
 
 class LiveParsingTest(unittest.TestCase):

@@ -58,7 +58,10 @@ REMOTE_URLS = (
 REMOTE_SCHEMA = 1
 REMOTE_TIMEOUT = 6
 
-# 远端 JSON 多少天没更新就认为它已经停了（官网改版 / Actions 被停用）。
+# 远端这份内容多少天没被**官方页现场核对过**就认为它已经停了
+# （官网改版 / Actions 被停用）。
+# 注意判据是 `verifiedAt` 而不是远端自己的 `fetchedAt` —— 后者是内容生成时间，
+# 内容一变不变它就冻住，拿它判超期等于把「一切正常」误报成「远端冻结」。
 # 这种情况下数据还能读到，但已经不代表当前版本，必须让用户看出来。
 REMOTE_STALE_DAYS = 7
 
@@ -436,12 +439,18 @@ def fetchPatchNotes() -> dict:
         raise PatchNotesUnavailable('公告里没有解析到改动条目')
 
     logger.info(f"patch notes {meta['version']}: {len(items)} items", TAG)
+
+    # fetchedAt：这份内容是什么时候生成的（工具链在用，语义别动）
+    # verifiedAt：官方页什么时候现场核对过这个版本。官方这条路是当次现场解析，
+    # 所以两者同值；远端那份没有这个字段，靠 `_fetchFresh` 从官方这份借。
+    stamp = int(time.time())
     return {
         'version': meta['version'],
         'date': meta['date'],
         'url': meta['url'],
         'source': 'official',
-        'fetchedAt': int(time.time()),
+        'fetchedAt': stamp,
+        'verifiedAt': stamp,
         'items': items,
     }
 
@@ -510,6 +519,39 @@ def fetchRemote() -> dict:
     return None
 
 
+def _withVerified(winner: dict, candidates: list) -> dict:
+    """给赢家补上「官方最后一次核对这个版本是什么时候」
+
+    同版本时赢家是远端那份（远端赢在「解析规则可以热修」，这个不能推翻），
+    但它只带内容生成时间 `fetchedAt`，并没有「官网此刻还在正常更新」的证据。
+    证据在官方那份手里：这一轮官方页成功解析出了同一个版本号 —— 那一刻就是
+    `verifiedAt`。借过来，`_staleReason` 才不会把一份刚被官方确认过的内容判成陈旧。
+
+    官方挂掉时这里什么都不做：**绝不编一个当前时间**，否则真正的远端冻结
+    会被这个假时间永久盖住。这种情况由 `loadPatchNotes` 继承缓存里的 verifiedAt。
+    """
+    if winner.get('verifiedAt'):
+        return winner
+
+    version = _versionKey(winner.get('version'))
+
+    for candidate in candidates:
+        if candidate.get('source') != 'official':
+            continue
+        if _versionKey(candidate.get('version')) != version:
+            continue
+
+        stamp = int(candidate.get('verifiedAt') or candidate.get('fetchedAt') or 0)
+        if not stamp:
+            continue
+
+        marked = dict(winner)
+        marked['verifiedAt'] = stamp
+        return marked
+
+    return winner
+
+
 def _fetchFresh() -> dict:
     """同时问官方和远端，返回较新的那份
 
@@ -536,11 +578,13 @@ def _fetchFresh() -> dict:
         detail = errors[0] if errors else '没有可用的公告数据'
         raise PatchNotesUnavailable(str(detail))
 
-    return max(candidates, key=lambda item: (
+    winner = max(candidates, key=lambda item: (
         _versionKey(item.get('version')),
         1 if item.get('source') == 'remote' else 0,
         int(item.get('fetchedAt') or 0),
     ))
+
+    return _withVerified(winner, candidates)
 
 
 def readCache() -> dict:
@@ -578,19 +622,49 @@ def writeCache(data: dict):
 def _staleReason(data: dict) -> str:
     """数据本身是不是已经过时了
 
-    只看远端来源：官方页每次抓都是当次时间戳，不存在「拿到一份旧快照」。
-    远端被冻结时（官网改版解析不出来、Actions 被停用），客户端每轮都能
-    成功读到同一份旧数据 —— 不标出来的话，界面会把它当成最新的显示。
+    只看远端来源：官方页是当次现场解析，不存在「拿到一份旧快照」。
+
+    **判据是 `verifiedAt`，不是 `fetchedAt` —— 别改回去（这个 Bug 的根就在这）**：
+    `fetchedAt` 是「这份内容什么时候生成的」，而 `tools/refresh_patch_notes.py`
+    在 version/date/url/items 都没变时**有意不重写文件**（否则 Actions 每 6 小时
+    就会提交一个「只有时间戳变了」的 diff）。于是只要一个版本活过 7 天，
+    远端 `fetchedAt` 必然 ≥7 天 —— 那恰恰说明远端一直正常工作、只是内容没变。
+    拿 `fetchedAt` 判超期，会把「一切正常」误报成「远端冻结」，
+    用户看到的就是 `26.23 版本 · 陈旧` 这种红色告警。
+
+    `verifiedAt` 是客户端自己算的「这份内容最后一次被官方页现场成功核对过的时间」。
+    取值链兼容老缓存：
+        verifiedAt（新版缓存，精确）
+        → checkedAt（旧版缓存只有这个：它上次成功拿到数据的时间）
+        → fetchedAt（首次安装 / 从没核对过，只能拿内容生成时间凑）
+    远端被冻结时（官网改版解析不出来、Actions 被停用），客户端每轮都能成功读到
+    同一份旧数据，`verifiedAt` 再也不前进 —— 这才是真该标出来的情况。
     """
     if data.get('source') != 'remote':
         return ''
 
-    fetchedAt = int(data.get('fetchedAt') or 0)
+    stamp = int(data.get('verifiedAt') or data.get('checkedAt')
+                or data.get('fetchedAt') or 0)
 
-    if fetchedAt and time.time() - fetchedAt > REMOTE_STALE_DAYS * 86400:
+    if stamp and time.time() - stamp > REMOTE_STALE_DAYS * 86400:
         return 'outdated'
 
     return ''
+
+
+def _inheritVerified(fresh: dict, cached: dict):
+    """远端这份没带核对时间时，沿用缓存里上一次的
+
+    官方偶尔抓失败一次（超时 / 短暂改版）时，这一轮只拿到远端，而远端不知道
+    官网是否还在更新。不继承的话 verifiedAt 一丢，7 天后又会误标陈旧；
+    反过来也绝不能填当前时间，否则真正冻结的远端会被永久盖住。
+    """
+    if fresh.get('verifiedAt') or not cached:
+        return
+
+    inherited = int(cached.get('verifiedAt') or 0)
+    if inherited:
+        fresh['verifiedAt'] = inherited
 
 
 def loadPatchNotes(force: bool = False) -> dict:
@@ -601,7 +675,7 @@ def loadPatchNotes(force: bool = False) -> dict:
     界面加「缓存」角标。
 
     `staleReason` 区分两种「旧」：
-      - `outdated` 远端多日没更新，数字还在但可能不是当前版本
+      - `outdated` 远端多日没被官方核对过，数字还在但可能不是当前版本
       - `offline`  网络挂了，显示的是本地最后一次成功的数据
     """
     cached = readCache()
@@ -614,12 +688,16 @@ def loadPatchNotes(force: bool = False) -> dict:
 
     try:
         fresh = _fetchFresh()
-        fresh['checkedAt'] = int(time.time())
+        _inheritVerified(fresh, cached)
 
+        # 先判新鲜度、再盖 checkedAt：`checkedAt` 是「客户端这次什么时候读到它」，
+        # 不是「官方什么时候确认过它」。先盖上去的话，`_staleReason` 的取值链
+        # 会退化成「永远是刚刚核对过」，真正冻结的远端就再也标不出来了。
         reason = _staleReason(fresh)
         fresh['stale'] = bool(reason)
         fresh['staleReason'] = reason
 
+        fresh['checkedAt'] = int(time.time())
         writeCache(fresh)
         return fresh
     except Exception as error:

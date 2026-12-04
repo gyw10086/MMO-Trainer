@@ -348,6 +348,10 @@ def fetch() -> dict:
         'version': meta['version'],
         'date': meta['date'],
         'url': meta['url'],
+        # fetchedAt 是内容生成时间、不是最后核对时间；客户端判新鲜度用的是
+        # 自己算的 verifiedAt，不要拿这个字段判超期。下面 main() 里那段
+        # 「内容没变就别动文件」是有意为之 —— 别顺手在这儿加时间戳提交，
+        # 那会让客户端误以为「远端很久没更新了」。
         'fetchedAt': int(time.time()),
         'items': items,
     }
