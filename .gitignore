@@ -40,8 +40,14 @@ dist/
 build/
 *.spec
 MMO-Trainer.exe
+# 启动器改成 onedir 之后，pack_release 会把 _internal 一起打进 zip
+_internal/
 *.zip
 *.7z
+
+# 绿色版的用户数据目录（配置/日志/胜点档案）。注意别和仓库里的 data/
+# 混了 —— 那是数据仓（update.json / patch_notes.json），是被跟踪的文件
+userdata/
 
 # 运行时会生成 / 含本机路径的东西
 app/config/config.json

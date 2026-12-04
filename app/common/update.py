@@ -16,7 +16,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -159,11 +158,8 @@ def verifyPackage(path: str, expectedSize: int = 0) -> tuple:
     return True, f'{size / (1024 * 1024):.2f} MB'
 
 
-# 更新完成后先等一会儿再重启：exe 刚被 robocopy 覆盖，杀软还在扫这个 8MB 的
-# PyInstaller onefile，解包到 %TEMP% 时被打断就会弹「Failed to load Python DLL」。
-RESTART_DELAY_MS = 2000
-
-# 重启后多久看结果；启动器把进程交给 pythonw 后自己就退了，所以要等过它那一轮
+# 重启后多久看结果。pythonw 起来后要 import PyQt5、连客户端；「一启动就崩」
+# （典型是这一版换了依赖）通常 1 秒内就退，6 秒足够看出差别。
 RESTART_CHECK_SECONDS = 6
 
 
@@ -187,26 +183,37 @@ robocopy $src $dest /E /IS /IT /NFL /NDL /NJH /NJS /R:2 /W:1 | Out-Null
 # 清掉解压出来的临时文件
 Remove-Item -Path $src -Recurse -Force
 
-$exe = Join-Path $dest "{exe}"
 $pyw = "{pythonw}"
+$exe = Join-Path $dest "{exe}"
+$proc = $null
 
-# 刚覆盖的 exe 还在被杀软扫描，立刻启动会解包失败
-Start-Sleep -Milliseconds {delay}
-
-if (Test-Path $exe) {{
-    Start-Process -FilePath $exe -WorkingDirectory $dest
+# 首选: 用刚才还在跑的那个解释器直接跑 main.py, **不经过启动器 exe**。
+#
+# 启动器是 PyInstaller onefile: 每次启动都要把自己内嵌的 python311.dll 解包到
+# %TEMP%\_MEIxxxx。而它刚被 robocopy 覆盖完, 读自己内嵌载荷那一步会撞上
+# 「文件还没彻底落盘 / 杀软正在扫这个 8MB 文件」, 解出来的就是半个 DLL, 于是弹
+#     Failed to load Python DLL '...\_MEIxxxx\python311.dll' 找不到指定的模块
+# 那次更新其实是成功的, 挂的只是重启这一步 —— 用户看到这句话会以为更新坏了。
+# 这个解释器刚刚就在跑同一份 main.py: 不用解包、不用猜 Python 装在哪, 也不会
+# 在 %TEMP% 下产生任何 _MEI 目录, 所以这条路不可能出那个错。
+if ($pyw -and (Test-Path $pyw)) {{
+    $proc = Start-Process -FilePath $pyw -ArgumentList "main.py" `
+        -WorkingDirectory $dest -PassThru
     Start-Sleep -Seconds {check}
 
-    # 启动器 2.5 秒后就把进程交给 pythonw 了，所以看 pythonw main.py 在不在，
-    # 而不是看 exe —— 看 exe 会把「启动成功」也判成失败，然后开出第二个实例。
-    # 没起来(典型: Failed to load Python DLL / 找不到指定的模块)就退回直接跑
-    # main.py：用刚刚还在跑的这个解释器，不需要再解包。
-    $alive = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" |
-               Where-Object {{ $_.CommandLine -like '*main.py*' }}).Count -gt 0
-
-    if (-not $alive -and $pyw -and (Test-Path $pyw)) {{
-        Start-Process -FilePath $pyw -ArgumentList "main.py" -WorkingDirectory $dest
+    # -PassThru 拿到的就是进程本身 (pythonw main.py 不再转手), 直接问它活没活。
+    # 活过 6 秒就收工, 脚本自删; 别再去启动器那里开第二个实例。
+    if ($proc -and -not $proc.HasExited) {{
+        Remove-Item -Path $MyInvocation.MyCommand.Definition -Force
+        exit 0
     }}
+}}
+
+# 退到启动器: 解释器没起来 (典型是这一版换了依赖, import 就挂) 才交给它 ——
+# 它会检查/安装 requirements, 起不来还会把 stderr 贴进弹窗。
+# 此时距覆盖已经过了 {check} 秒以上, 不再和杀软抢那几个毫秒。
+if (Test-Path $exe) {{
+    Start-Process -FilePath $exe -WorkingDirectory $dest
 }} elseif ($pyw -and (Test-Path $pyw)) {{
     Start-Process -FilePath $pyw -ArgumentList "main.py" -WorkingDirectory $dest
 }}
@@ -252,10 +259,14 @@ def isReleaseBuild(directory=None) -> bool:
 def pythonwPath() -> str:
     """当前这套 Python 的无控制台解释器；找不到返回空串
 
-    更新完重启时优先用它，而不是再赌一次启动器 exe：exe 是 PyInstaller
-    onefile，启动时得先把 python311.dll 解包到 %TEMP%，而那一刻它刚被覆盖、
-    杀软正在扫 —— 解包失败就是用户看到的那句「Failed to load Python DLL」。
-    这个解释器是刚刚还在跑本程序的，不存在「解包」这一步。
+    更新完重启**一律先走这条路**，不再先赌一次启动器 exe：exe 是 PyInstaller
+    onefile，启动时得先把 python311.dll 解包到 %TEMP%\\_MEIxxxx，而那一刻它
+    刚被 robocopy 覆盖、杀软正在扫这个 8MB 文件 —— 读内嵌载荷读成半个，解包
+    出来的 DLL 就不完整，弹「Failed to load Python DLL / 找不到指定的模块」。
+    这个解释器是刚刚还在跑本程序的，既没有解包这一步，也不会往 %TEMP% 下写
+    任何 _MEI 目录。
+
+    只有「解释器起不来」时才退到启动器（见 SCRIPT_TEMPLATE 里的注释）。
     """
     exe = Path(sys.executable)
 
@@ -275,7 +286,6 @@ def buildScript(pid: int) -> str:
         dest=str(appDir()),
         exe=EXE_NAME,
         pythonw=pythonwPath(),
-        delay=RESTART_DELAY_MS,
         check=RESTART_CHECK_SECONDS,
     )
 
@@ -289,7 +299,9 @@ def runUpdater() -> bool:
 
     script = buildScript(os.getpid())
 
-    scriptPath = Path(tempfile.gettempdir()) / 'mmo_trainer_update.ps1'
+    # 脚本放程序自己的数据目录（绿色版就在 <程序目录>\data\），不要往 %TEMP% 写 ——
+    # 那等于又跟 C 盘绑一次。脚本跑完会自删。
+    scriptPath = Path(LOCAL_PATH) / 'update.ps1'
 
     # utf-8-sig: PowerShell 5.1 只有看到 BOM 才会按 UTF-8 解析,
     # 否则脚本里的中文 exe 名会变成乱码

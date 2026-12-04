@@ -234,13 +234,18 @@ def parseSeasons(stats) -> dict:
 
 
 def defaultPath():
-    """默认存档路径；拿不到 `%APPDATA%` 就返回 None（等于不落盘）"""
-    base = os.getenv('APPDATA')
+    """默认存档路径：和配置文件放同一个目录
 
-    if not base:
+    以前这里自己拼 `%APPDATA%\\Seraphine`，但用户数据的位置已经归
+    `config.LOCAL_PATH` 管（绿色版是 `<程序目录>\\data\\`）—— 自己再拼一份，
+    绿色版就会出现「配置在程序目录、胜点档案还在 C 盘」的割裂。
+    """
+    from app.common.config import LOCAL_PATH
+
+    if not LOCAL_PATH:
         return None
 
-    return os.path.join(base, 'Seraphine', 'lp_history.json')
+    return os.path.join(LOCAL_PATH, 'lp_history.json')
 
 
 class LpTracker:

@@ -5,7 +5,7 @@ import traceback
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 
-from app.common.config import cfg, LOCAL_PATH
+from app.common.config import cfg, LOCAL_PATH, PORTABLE
 
 
 class CustomRotatingFileHandler(RotatingFileHandler):
@@ -82,7 +82,9 @@ class Logger:
         日志会埋在那儿，测试用户反馈问题时根本找不到。所以 exe 版统一放到
         `%APPDATA%\\Seraphine\\log`，和配置文件同一个地方，一句话就能说明白。
         """
-        if getattr(sys, 'frozen', False):
+        # 绿色版（数据就在程序目录里）和曾经的单文件版都放 LOCAL_PATH\log；
+        # 只有源码运行才用「当前目录/log」—— 开发时想直接看，不想去翻 APPDATA。
+        if getattr(sys, 'frozen', False) or PORTABLE:
             return os.path.join(LOCAL_PATH, 'log')
 
         return os.path.join(os.getcwd(), 'log')

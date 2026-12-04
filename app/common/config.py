@@ -1,6 +1,7 @@
 from enum import Enum
 from copy import deepcopy
 import os
+import shutil
 import sys
 
 from PyQt5.QtCore import QLocale, QSize
@@ -328,7 +329,7 @@ class Config(QConfig):
 
 YEAR = 2023
 AUTHOR = "gyw10086"
-VERSION = "2.2.60"
+VERSION = "2.2.61"
 BETA = None
 
 # 首启安全说明的版本号：**加一条说明就把这个数 +1**，老用户下次启动会再看到一次
@@ -342,8 +343,115 @@ GITHUB_URL = f"https://github.com/{GITHUB_USER}/{GITHUB_REPO}"
 # 手动下载兜底: Releases 页 (自动更新失败时给用户点这里)
 RELEASES_URL = f"{GITHUB_URL}/releases/latest"
 
-# 配置目录沿用 Seraphine, 老用户的标签/遇见记录/设置才不会丢
-LOCAL_PATH = f"{os.getenv('APPDATA')}\\Seraphine"
+# ── 用户数据放哪 ────────────────────────────────────────────────────────────
+# 优先「程序目录下的 userdata\」：这是「解压即用」该有的样子 —— 配置、日志、
+# 胜点档案、补丁缓存全跟着程序走，换盘 / 拷到另一台机器 / 丢进移动硬盘都不会
+# 丢，而且一个字节都不往 C 盘写。
+#
+# 两种情况例外：
+#   * 源码工作副本（目录里有 .git）：绝不往仓库里写用户数据 —— 开发机跑一次
+#     测试就会污染工作副本。仍然用 %APPDATA%\Seraphine。
+#   * 程序目录写不了（放在 Program Files、写保护的 U 盘）：自动退回 %APPDATA%。
+#
+# 名字用 userdata 而不是 data：仓库里已经有一个 data/（数据仓的 update.json /
+# patch_notes.json，是被 git 跟踪的文件），同名会让「用户的配置」和「发布的数据」
+# 混成一件事。
+DATA_DIR_NAME = 'userdata'
+
+
+def _canWrite(folder: str) -> bool:
+    """真写一下再删掉 —— 只看 os.access 在 Windows 上不可靠（UAC 虚拟化会让你以为能写）"""
+    probe = os.path.join(folder, '.write-test')
+
+    try:
+        os.makedirs(folder, exist_ok=True)
+
+        with open(probe, 'w', encoding='utf-8') as f:
+            f.write('')
+
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def _legacyPath() -> str:
+    """老位置：%APPDATA%\\Seraphine（0.x 到 2.2.60 一直在这儿）"""
+    base = os.getenv('APPDATA') or os.path.expanduser('~')
+
+    return os.path.join(base, 'Seraphine')
+
+
+def _programDir() -> str:
+    """程序根目录（main.py 所在的那一层）"""
+    # app/common/config.py -> app/common -> app -> 根
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _migrateTo(legacy: str, portable: str):
+    """第一次切到绿色版时，把老位置的数据搬过来，别让用户以为配置丢了
+
+    只搬顶层的 `*.json`（config.json / lp_history.json / players.json /
+    positions.json / ChampionAlias.json / patch_notes.json …）。
+    不搬 log/、temp/、update.zip：日志和下载缓存没必要跟着走，程序目录也不该
+    被它们撑大；update.zip 更是待安装的包，搬过去会被当成新包又装一次。
+    """
+    if os.path.abspath(legacy) == os.path.abspath(portable):
+        return
+
+    if not os.path.isdir(legacy):
+        return
+
+    # 已经有 config.json 说明这份 userdata\ 是活的，别再覆盖
+    if os.path.exists(os.path.join(portable, 'config.json')):
+        return
+
+    for name in os.listdir(legacy):
+        src = os.path.join(legacy, name)
+        dst = os.path.join(portable, name)
+
+        # 白名单：只认顶层 *.json —— 目录（log/ temp/）与 update.zip 天然被挡掉
+        if not name.lower().endswith('.json') or not os.path.isfile(src):
+            continue
+
+        if os.path.exists(dst):
+            continue
+
+        try:
+            shutil.copy2(src, dst)
+        except OSError:
+            pass
+
+
+def _localPath(program: str = None, legacy: str = None) -> str:
+    """算出用户数据目录
+
+    `program` / `legacy` 只为测试留的口子（省得测试去 patch `__file__`），
+    正常调用不传。
+    """
+    legacy = legacy or _legacyPath()
+    program = program or _programDir()
+
+    if os.path.isdir(os.path.join(program, '.git')):
+        return legacy
+
+    portable = os.path.join(program, DATA_DIR_NAME)
+
+    if _canWrite(portable):
+        _migrateTo(legacy, portable)
+        return portable
+
+    return legacy
+
+
+# 配置目录：绿色版是 <程序目录>\data，否则沿用 %APPDATA%\Seraphine
+# （老用户的标签/遇见记录/设置才不会丢）
+LOCAL_PATH = _localPath()
+
+# 是不是「绿色版」：数据就在程序目录里（日志等也要跟着放进去，别一半在
+# userdata、一半在程序根上，用户找日志会找两处）
+PORTABLE = os.path.abspath(LOCAL_PATH) == os.path.abspath(
+    os.path.join(_programDir(), DATA_DIR_NAME))
 
 cfg = Config()
 # 新装默认深色：只改「默认值」，老用户 config.json 里已经存了 themeMode，
