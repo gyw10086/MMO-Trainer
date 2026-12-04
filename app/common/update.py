@@ -159,6 +159,14 @@ def verifyPackage(path: str, expectedSize: int = 0) -> tuple:
     return True, f'{size / (1024 * 1024):.2f} MB'
 
 
+# 更新完成后先等一会儿再重启：exe 刚被 robocopy 覆盖，杀软还在扫这个 8MB 的
+# PyInstaller onefile，解包到 %TEMP% 时被打断就会弹「Failed to load Python DLL」。
+RESTART_DELAY_MS = 2000
+
+# 重启后多久看结果；启动器把进程交给 pythonw 后自己就退了，所以要等过它那一轮
+RESTART_CHECK_SECONDS = 6
+
+
 SCRIPT_TEMPLATE = r'''$ErrorActionPreference = 'SilentlyContinue'
 $targetPid = {pid}
 $src = "{src}"
@@ -179,13 +187,27 @@ robocopy $src $dest /E /IS /IT /NFL /NDL /NJH /NJS /R:2 /W:1 | Out-Null
 # 清掉解压出来的临时文件
 Remove-Item -Path $src -Recurse -Force
 
-# 优先重新拉起启动器 exe; 没有 exe(纯源码运行)就用 pythonw 跑 main.py
 $exe = Join-Path $dest "{exe}"
+$pyw = "{pythonw}"
+
+# 刚覆盖的 exe 还在被杀软扫描，立刻启动会解包失败
+Start-Sleep -Milliseconds {delay}
+
 if (Test-Path $exe) {{
     Start-Process -FilePath $exe -WorkingDirectory $dest
-}} else {{
-    $pyw = Join-Path $dest "pythonw.exe"
-    if (-not (Test-Path $pyw)) {{ $pyw = "pythonw.exe" }}
+    Start-Sleep -Seconds {check}
+
+    # 启动器 2.5 秒后就把进程交给 pythonw 了，所以看 pythonw main.py 在不在，
+    # 而不是看 exe —— 看 exe 会把「启动成功」也判成失败，然后开出第二个实例。
+    # 没起来(典型: Failed to load Python DLL / 找不到指定的模块)就退回直接跑
+    # main.py：用刚刚还在跑的这个解释器，不需要再解包。
+    $alive = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" |
+               Where-Object {{ $_.CommandLine -like '*main.py*' }}).Count -gt 0
+
+    if (-not $alive -and $pyw -and (Test-Path $pyw)) {{
+        Start-Process -FilePath $pyw -ArgumentList "main.py" -WorkingDirectory $dest
+    }}
+}} elseif ($pyw -and (Test-Path $pyw)) {{
     Start-Process -FilePath $pyw -ArgumentList "main.py" -WorkingDirectory $dest
 }}
 
@@ -227,6 +249,37 @@ def isReleaseBuild(directory=None) -> bool:
     return (root / EXE_NAME).is_file() or (root / 'pythonw.exe').is_file()
 
 
+def pythonwPath() -> str:
+    """当前这套 Python 的无控制台解释器；找不到返回空串
+
+    更新完重启时优先用它，而不是再赌一次启动器 exe：exe 是 PyInstaller
+    onefile，启动时得先把 python311.dll 解包到 %TEMP%，而那一刻它刚被覆盖、
+    杀软正在扫 —— 解包失败就是用户看到的那句「Failed to load Python DLL」。
+    这个解释器是刚刚还在跑本程序的，不存在「解包」这一步。
+    """
+    exe = Path(sys.executable)
+
+    if exe.name.lower() == 'pythonw.exe':
+        return str(exe)
+
+    candidate = exe.with_name('pythonw.exe')
+
+    return str(candidate) if candidate.is_file() else ''
+
+
+def buildScript(pid: int) -> str:
+    """渲染更新脚本（拆出来是为了能离线测：语法、占位符、失败回退）"""
+    return SCRIPT_TEMPLATE.format(
+        pid=pid,
+        src=str(Path(LOCAL_PATH) / 'temp'),
+        dest=str(appDir()),
+        exe=EXE_NAME,
+        pythonw=pythonwPath(),
+        delay=RESTART_DELAY_MS,
+        check=RESTART_CHECK_SECONDS,
+    )
+
+
 def runUpdater() -> bool:
     """生成脚本并后台执行, 调用方随后应立即退出程序"""
     src = Path(LOCAL_PATH) / 'temp'
@@ -234,12 +287,7 @@ def runUpdater() -> bool:
     if not src.is_dir():
         return False
 
-    script = SCRIPT_TEMPLATE.format(
-        pid=os.getpid(),
-        src=str(src),
-        dest=str(appDir()),
-        exe=EXE_NAME,
-    )
+    script = buildScript(os.getpid())
 
     scriptPath = Path(tempfile.gettempdir()) / 'mmo_trainer_update.ps1'
 
