@@ -29,6 +29,19 @@ HEADERS = {
     'Referer': 'https://lol.qq.com/',
 }
 
+# 抓取重试：Actions 机房到腾讯活动接口偶发被对端直接掐连接
+# （`RemoteDisconnected('Remote end closed connection without response')`）。
+# 实测同一个提交能连续成功 6 次、只失败 1 次，本地用同一份脚本跑得通 ——
+# 属于网络抖动，不是官网改版。重试 3 次（间隔 2s / 5s），只有全失败才让
+# Actions 标红：那才是真的需要人去看的时候。
+# 不重试 4xx（除 429）：那说明参数或地址错了，重试只是多打几次同样的错。
+RETRY_TIMES = 3
+RETRY_DELAYS = (2, 5)
+
+# 值得重试的异常：连接被断开 / 超时 / 读一半断了
+_RETRYABLE = (requests.ConnectionError, requests.Timeout,
+              requests.exceptions.ChunkedEncodingError)
+
 # 客户端能读懂的格式版本，加字段时递增
 SCHEMA = 1
 
@@ -283,12 +296,46 @@ def _interleave(heroes: list, items: list, systems: list) -> list:
     return merged
 
 
+def _get(url: str, **kwargs):
+    """带重试的 GET：网络抖动自己扛掉，别把红叉留给人看
+
+    每次失败都把原因打出来 —— Actions 日志要能看出「重试了几次、最后一次
+    错在哪」，否则下次又只能靠猜。全部失败时抛出最后一个异常，让 main()
+    照旧非零退出、工作流照旧开 Issue。
+    """
+    lastError = None
+
+    for attempt in range(1, RETRY_TIMES + 1):
+        try:
+            resp = requests.get(url, **kwargs)
+            resp.raise_for_status()
+            return resp
+        except requests.HTTPError as error:
+            status = getattr(error.response, 'status_code', 0)
+
+            # 4xx（429 除外）= 我们自己的问题，重试没意义
+            if 400 <= status < 500 and status != 429:
+                raise
+
+            lastError = error
+        except _RETRYABLE as error:
+            lastError = error
+
+        if attempt < RETRY_TIMES:
+            delay = RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)]
+            print(f'  [{attempt}/{RETRY_TIMES}] 抓取失败 '
+                  f'（{type(lastError).__name__}: {lastError}），{delay}s 后重试',
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+    raise lastError
+
+
 def _fetchList() -> dict:
-    resp = requests.get(
+    resp = _get(
         LIST_API,
         params={'r0': 'json', 'page': 1, 'num': 60, 'target': 24, 'source': 'web_pc'},
         headers=HEADERS, timeout=12)
-    resp.raise_for_status()
 
     rows = ((resp.json() or {}).get('data') or {}).get('result') or []
 
@@ -310,8 +357,7 @@ def _fetchList() -> dict:
 
 
 def _fetchBody(url: str) -> str:
-    resp = requests.get(url, headers=HEADERS, timeout=15)
-    resp.raise_for_status()
+    resp = _get(url, headers=HEADERS, timeout=15)
 
     raw = resp.content
     for encoding in ('gbk', 'gb18030', 'utf-8'):
