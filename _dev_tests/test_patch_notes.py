@@ -567,9 +567,10 @@ class RealDataTest(unittest.TestCase):
     """用仓库里那份**真**远端 JSON 当夹具，只 mock 网络那两层
 
     夹具不是手搓的：`data/patch_notes.json` 就是每次发版后客户端真正会读到
-    的那份文件（26.23 / 19 条），它的 `fetchedAt` 恰好已经 7 天以上。
-    这里只把网络两层换掉，`_fetchFresh` / `_withVerified` / `_staleReason` /
-    `loadPatchNotes` / `writeCache` 全部走真代码。
+    的那份文件，版本和条数会随官方公告更新，因此断言只校验结构，不写死版本。
+    它的 `fetchedAt` 恰好已经 7 天以上。这里只把网络两层换掉，
+    `_fetchFresh` / `_withVerified` / `_staleReason` / `loadPatchNotes` /
+    `writeCache` 全部走真代码。
     """
 
     @staticmethod
@@ -579,7 +580,7 @@ class RealDataTest(unittest.TestCase):
         return raw
 
     def realRemote(self, days=11) -> dict:
-        """远端形状：真 19 条改动，fetchedAt 拨到 N 天前（内容生成时间冻住）"""
+        """远端形状：真改动全量，fetchedAt 拨到 N 天前（内容生成时间冻住）"""
         data = dict(self.remoteFile())
         data['fetchedAt'] = ago(days)
         data['source'] = 'remote'
@@ -598,8 +599,10 @@ class RealDataTest(unittest.TestCase):
     def test_fixture_is_the_real_one(self):
         """夹具自检：确认它真的是那条能复现 Bug 的数据"""
         remote = self.realRemote()
-        self.assertEqual(remote['version'], '26.23')
-        self.assertEqual(len(remote['items']), 19)
+        expected = self.remoteFile()
+        self.assertEqual(remote['version'], expected['version'])
+        self.assertEqual(len(remote['items']), len(expected['items']))
+        self.assertGreater(len(remote['items']), 0)
         # 远端 JSON 本来就不带 verifiedAt —— 这是「必须借」的前提
         self.assertNotIn('verifiedAt', remote)
         self.assertTrue(P._validRemote(remote))
@@ -613,7 +616,7 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(P._staleReason(self.realRemote()), 'outdated')
 
     def test_merged_winner_keeps_remote_but_borrows_verified_at(self):
-        """端到端：官方 26.23 现场核对 + 远端 26.23（11 天前）→ 不陈旧"""
+        """端到端：官方当前版本现场核对 + 远端同版本（11 天前）→ 不陈旧"""
         official, remote = self.realOfficial(), self.realRemote()
 
         with mock.patch.object(P, 'fetchPatchNotes', return_value=official), \
@@ -622,8 +625,8 @@ class RealDataTest(unittest.TestCase):
 
         # 远端赢（解析规则可热修），这条没被推翻
         self.assertEqual(winner['source'], 'remote')
-        self.assertEqual(winner['version'], '26.23')
-        self.assertEqual(len(winner['items']), 19)
+        self.assertEqual(winner['version'], remote['version'])
+        self.assertEqual(len(winner['items']), len(remote['items']))
         # verifiedAt 是刚刚；fetchedAt 仍是内容生成时间（语义没被改坏）
         self.assertEqual(winner['verifiedAt'], official['verifiedAt'])
         self.assertLess(abs(int(time.time()) - winner['verifiedAt']), 60)
@@ -649,7 +652,7 @@ class RealDataTest(unittest.TestCase):
             self.assertFalse(data['stale'], data.get('staleReason'))
             self.assertEqual(data['staleReason'], '')
         self.assertEqual(first['source'], 'remote')
-        self.assertEqual(len(first['items']), 19)
+        self.assertEqual(len(first['items']), len(remote['items']))
         self.assertTrue(written.get('verifiedAt'))
 
     def test_with_verified_does_not_borrow_across_versions(self):
