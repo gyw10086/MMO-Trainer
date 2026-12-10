@@ -6,6 +6,7 @@ import asyncio
 from PyQt5.QtCore import QObject
 
 from .exceptions import SummonerRankInfoNotFound
+from .player_stats import flashSlotOf, soloKillsOf
 from .positions import fromItems, fromSGP, lookup, resolve, resolveOne
 from .queue_filter import gameQueueId, resolveQueueIds
 from ..common.config import cfg, Language
@@ -314,6 +315,8 @@ async def parseGameData(game, positions=None):
         'championIcon': championIcon,
         'spell1Icon': spell1Icon,
         'spell2Icon': spell2Icon,
+        'spellSlot': flashSlotOf(participant),
+        'soloKills': soloKillsOf(participant),
         'champLevel': champLevel,
         'kills': kills,
         'deaths': deaths,
@@ -1745,6 +1748,8 @@ async def parseGamesDataFromSGP(game, puuid):
         'championIcon': championIcon,
         'spell1Icon': spell1Icon,
         'spell2Icon': spell2Icon,
+        'spellSlot': flashSlotOf(participant),
+        'soloKills': soloKillsOf(participant),
         'champLevel': champLevel,
         'kills': kills,
         'deaths': deaths,

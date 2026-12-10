@@ -15,7 +15,7 @@ from collections import Counter
 
 from app.lol.connector import connector
 from app.lol.player_db import TAG_TONES, playerDB
-from app.lol.player_stats import smurfHint
+from app.lol.player_stats import scoutTraits, smurfHint
 
 POSITION_ORDER = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY']
 
@@ -158,6 +158,22 @@ def buildBadges(card) -> list:
     elif winRate is not None and winRate >= 60 and kda >= 4.5:
         badges.append(('大腿', 'gold'))
 
+    # 对局画像：补位 / 当前英雄 / 闪现异位 / 生涯隐藏。
+    # 「场均单杀」在 scoutTraits 里是 badge=False，只进详情窗 ——
+    # 它有价值，但不如「补位」「绝活」那样能直接改变这一局的打法。
+    traits = {item.get('key'): item
+              for item in (card.get('scout') or {}).get('traits') or []}
+
+    for key in ('role', 'champion', 'flash', 'private'):
+        trait = traits.get(key)
+
+        if trait:
+            badges.append((trait.get('text') or '',
+                           trait.get('tone') or 'default'))
+
+        if len(badges) >= 2:
+            return badges[:2]
+
     streakType, streakCount = card.get('streak') or ('', 0)
     if streakCount >= 2:
         badges.append((f"{'连胜' if streakType == 'win' else '连败'} {streakCount}",
@@ -185,6 +201,18 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
     games = info.get('gamesInfo') or []
     kda = info.get('kda') or [0, 0, 0]
     rankInfo = (info.get('rankInfo') or {}).get('solo') or {}
+    currentPosition = normalizePosition(info.get('selectedPosition'))
+
+    traits = []
+
+    if not info.get('isAnonymous'):
+        traits = scoutTraits(
+            games,
+            championId=info.get('championId') or 0,
+            position=currentPosition,
+            isPublic=bool(info.get('isPublic', True)),
+            queueId=(games[0].get('queueId') if games else 0),
+        )
 
     card = {
         'side': side,
@@ -203,7 +231,7 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
         'isPublic': info.get('isPublic', True),
         'championId': info.get('championId') or 0,
         'championIcon': info.get('championIcon') or info.get('icon'),
-        'position': normalizePosition(info.get('selectedPosition')),
+        'position': currentPosition,
         'rank': rankInfo,
         'kda': list(kda),
         'kdaValue': _ratio(kda),
@@ -229,6 +257,7 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
         'scout': {
             'positions': (info.get('summary') or {}).get('positions') or [],
             'champions': (info.get('summary') or {}).get('champions') or [],
+            'traits': traits,
         },
         # 过滤前的总场次（0 = 这个人本来就没战绩，不是被筛掉的）
         'gamesTotal': (info.get('gamesTotal')

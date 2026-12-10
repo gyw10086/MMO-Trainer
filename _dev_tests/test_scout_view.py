@@ -125,7 +125,7 @@ def testCardCarriesScout():
     noData = cardFromSummoner({'name': 'X', 'puuid': 'P2',
                                'summary': T.buildGameSummary([])}, 'blue')
     check('没战绩时 scout 为空列表',
-          noData['scout'] == {'positions': [], 'champions': []},
+          noData['scout'] == {'positions': [], 'champions': [], 'traits': []},
           noData['scout'])
 
 

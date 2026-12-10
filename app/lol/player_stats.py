@@ -67,6 +67,16 @@ MIN_BASELINE = 5
 # 侦查卡默认看多少场
 SCOUT_WINDOW = 20
 
+# 对局画像标签的最低样本量。卡片最多只放两个角标，宁可少报也不能拿
+# 三五场就给人扣「补位 / 绝活 / 闪现异位」的帽子。
+TRAIT_MIN_GAMES = 8
+ROLE_MAX_SHARE = 0.20
+CHAMPION_MIN_GAMES = 3
+CHAMPION_MIN_SHARE = 0.30
+FLASH_MIN_EACH = 3
+FLASH_MIN_MINORITY = 0.20
+SOLO_MIN_AVG = 1.2
+
 
 # ------------------------------------------------------------------ 解包
 def innerGame(raw) -> dict:
@@ -376,6 +386,213 @@ def recentResults(rows, limit=20) -> list:
     picked = (rows or [])[:limit]
 
     return [bool(row.get('win')) for row in reversed(picked)]
+
+
+def flashSlotOf(participant) -> str:
+    """这一局闪现放在 D 还是 F；没带闪现返回空串
+
+    LCU 的 `spell1Id` 是 D 位、`spell2Id` 是 F 位；SGP 的 participant 也
+    沿用这两个字段。只在**确实带了闪现**时返回，没带闪现的局不该被算进
+    「D/F 习惯」的分母。
+    """
+    participant = participant or {}
+    spell1 = participant.get('spell1Id')
+    spell2 = participant.get('spell2Id')
+
+    if spell1 is None:
+        spell1 = participant.get('summoner1Id')
+    if spell2 is None:
+        spell2 = participant.get('summoner2Id')
+
+    try:
+        spell1 = int(spell1 or 0)
+        spell2 = int(spell2 or 0)
+    except (TypeError, ValueError):
+        return ''
+
+    if spell1 == 4:
+        return 'D'
+    if spell2 == 4:
+        return 'F'
+
+    return ''
+
+
+def soloKillsOf(participant) -> int:
+    """单杀数；接口没给就返回 -1，不能拿 0 当「没单杀过」
+
+    国服 SGP 的 participant 有时把 `soloKills` 放在 `challenges`，有时
+    放在 `stats`，老接口还可能直接放顶层。这里按三层兜底，避免因为一个
+    字段位置变化就让所有人显示「0 单杀」。
+    """
+    participant = participant or {}
+
+    for source in (participant.get('challenges'),
+                   participant.get('stats'), participant):
+        if not isinstance(source, dict):
+            continue
+
+        value = source.get('soloKills')
+
+        if value is None:
+            continue
+
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return -1
+
+    return -1
+
+
+def _roleTrait(rows, position):
+    if not position:
+        return None
+
+    from app.lol.positions import positionLabel
+
+    # 大乱斗 / 斗魂没有分路，不能拿它们当分母，否则「5 场乱斗 + 1 场中路」
+    # 会把一个主玩中单的人算成补位。
+    positionRows = [row for row in rows if row.get('position')]
+    total = len(positionRows)
+
+    if total < TRAIT_MIN_GAMES:
+        return None
+
+    count = sum(1 for row in positionRows if row.get('position') == position)
+    share = count / total
+
+    if share > ROLE_MAX_SHARE:
+        return None
+
+    label = positionLabel(position)
+
+    if not label:
+        return None
+
+    return {'key': 'role',
+            'text': '补位',
+            'detail': f'近{total}场{label}{count}场（{share * 100:.0f}%）',
+            'tone': 'brand',
+            'badge': True}
+
+
+def _championTrait(rows, championId, total):
+    if not championId or total < TRAIT_MIN_GAMES:
+        return None
+
+    picked = [row for row in rows if row.get('championId') == championId]
+    count = len(picked)
+
+    if not count:
+        return {'key': 'champion',
+                'text': '近期未玩',
+                'detail': f'近{total}场没有使用当前英雄',
+                'tone': 'muted',
+                'badge': True}
+
+    share = count / total
+
+    if count < CHAMPION_MIN_GAMES or share < CHAMPION_MIN_SHARE:
+        return None
+
+    wins = sum(1 for row in picked if row.get('win'))
+
+    return {'key': 'champion',
+            'text': f'绝活 {count}场',
+            'detail': f'近{total}场胜率 {wins / count * 100:.0f}%',
+            'tone': 'gold',
+            'badge': True}
+
+
+def _flashTrait(rows):
+    slots = [row.get('flashSlot') for row in rows
+             if row.get('flashSlot') in ('D', 'F')]
+    total = len(slots)
+
+    if total < TRAIT_MIN_GAMES:
+        return None
+
+    dCount = slots.count('D')
+    fCount = total - dCount
+
+    if dCount < FLASH_MIN_EACH or fCount < FLASH_MIN_EACH:
+        return None
+
+    if min(dCount, fCount) / total < FLASH_MIN_MINORITY:
+        return None
+
+    return {'key': 'flash',
+            'text': '闪现异位',
+            'detail': f'近{total}场 D {dCount} / F {fCount}，'
+                      f'按键习惯不一致，可能换人，也可能改键',
+            'tone': 'lose',
+            'badge': True}
+
+
+def _soloTrait(rows):
+    values = [row.get('soloKills') for row in rows
+              if row.get('soloKills') is not None
+              and row.get('soloKills') >= 0]
+
+    if len(values) < TRAIT_MIN_GAMES:
+        return None
+
+    average = sum(values) / len(values)
+
+    if average < SOLO_MIN_AVG:
+        return None
+
+    return {'key': 'solo',
+            'text': f'场均单杀 {average:.1f}',
+            'detail': f'近{len(values)}场平均单杀 {average:.1f} 次',
+            'tone': 'violet',
+            'badge': False}
+
+
+def scoutTraits(rows, championId=0, position='', isPublic=True,
+                queueId=0) -> list:
+    """把近期战绩变成「对局画像」标签
+
+    顺序就是详情窗里的展示顺序：补位 → 当前英雄 → 闪现 → 单杀 → 生涯隐藏。
+    卡片只有两个角标位，`badge=False` 的标签只进详情窗，不和「开黑 / 小号」
+    争位置。
+
+    这些标签都是**证据**，不是身份结论。「闪现异位」只说明 D/F 习惯不稳定，
+    可能换人、也可能只是换键盘或按英雄改键，不能写成「不是本人」。
+    """
+    rows = [row for row in (rows or []) if row and not row.get('remake')]
+    total = len(rows)
+    traits = []
+
+    role = _roleTrait(rows, position)
+    if role:
+        traits.append(role)
+
+    champion = _championTrait(rows, championId, total)
+    if champion:
+        traits.append(champion)
+
+    flash = _flashTrait(rows)
+    if flash:
+        traits.append(flash)
+
+    # 大乱斗里几乎没有「对线单杀」这回事，混进来会把人人都标成单杀王。
+    if (queueId or 0) not in ARAM_QUEUES:
+        soloRows = [row for row in rows
+                    if (row.get('queueId') or 0) not in ARAM_QUEUES]
+        solo = _soloTrait(soloRows)
+        if solo:
+            traits.append(solo)
+
+    if isPublic is False:
+        traits.append({'key': 'private',
+                       'text': '生涯隐藏',
+                       'detail': '战绩与成就不公开，无法判断近期状态',
+                       'tone': 'muted',
+                       'badge': True})
+
+    return traits
 
 
 def smurfHint(level, rankedGames, winRate, rows=None) -> dict:

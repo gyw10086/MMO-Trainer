@@ -669,24 +669,44 @@ class GamesFlyout(FlyoutViewBase):
             layout.addWidget(career)
 
     def __buildScout(self, layout, card):
-        """侦查区：位置偏好 + 英雄熟练度
+        """侦查区：对局画像 + 位置偏好 + 英雄熟练度
 
         为什么不放卡片本体：卡片只有两个 chip 位、三行字，120px 高。「主玩
         英雄」那排小头像曾经真的画在卡上，结果和「最近几场」那排头像撞在
         一起，根本分不清谁是谁，只能整排隐藏掉（见 `player_card` 里
-        `mainIcons` 那段注释）。详情窗是唯一放得下这两行的位置。
+        `mainIcons` 那段注释）。详情窗是唯一放得下这几行的位置。
 
-        数据来自 `buildGameSummary()` 新加的 `positions` / `champions` ——
-        直接吃已经解析好的 `gamesInfo`，不额外发请求，所以打开详情窗是瞬时的。
+        对局画像里的「闪现异位」只陈述 D/F 习惯，不等于「不是本人」；
+        单杀之类的标签也全部带样本量，详情用 tooltip 说明。
         """
         scout = card.get('scout') or {}
         positions = scout.get('positions') or []
         champions = scout.get('champions') or []
+        traits = scout.get('traits') or []
 
-        if not positions and not champions:
+        if not positions and not champions and not traits:
             return
 
         layout.addSpacing(4)
+
+        if traits:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+
+            caption = QLabel('对局画像', self)
+            caption.setStyleSheet(
+                f"QLabel {{ {font(11)} color: {color('textMuted')}; }}")
+            row.addWidget(caption)
+
+            for trait in traits[:5]:
+                chip = Chip(trait.get('text') or '',
+                            trait.get('tone') or 'default', self)
+                chip.setToolTip(trait.get('detail') or '')
+                row.addWidget(chip)
+
+            row.addStretch(1)
+            layout.addLayout(row)
 
         if positions:
             text = '　'.join(
