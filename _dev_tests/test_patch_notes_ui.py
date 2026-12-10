@@ -2,7 +2,7 @@
 """总览页 [02] 近期改动 的角标（用户真正看到的那个东西）
 
 背景：用户报的是「没自动更新」，界面上看到的是
-`26.23 版本 · 陈旧`（红色角标），而数据其实是最新的。
+`<当前版本> 版本 · 陈旧`（红色角标），而数据其实是最新的。
 数据层的用例只能证明 `_staleReason()` 返回 `''`；这条用例一路走到
 **QLabel 的 text() 和 styleSheet()**，证明界面上真的不再挂「陈旧」。
 
@@ -14,10 +14,10 @@
       → `__patchVersion.text()` / `.styleSheet()`
 
 两条用例：
-  1. 真实形状（官方现场核对 26.23 + 远端 26.23 的 fetchedAt 是 11 天前）
-     → `26.23 版本`，不含「陈旧」「缓存」，色调 brand（非红）
+  1. 真实形状（官方现场核对当前版本 + 远端同版本的 fetchedAt 是 11 天前）
+     → `<当前版本> 版本`，不含「陈旧」「缓存」，色调 brand（非红）
   2. 真降级（官方挂了，缓存里上次核对是 10 天前）
-     → `26.23 版本 · 陈旧`，色调 red
+     → `<当前版本> 版本 · 陈旧`，色调 red
 
 硬规范：不读写用户 %APPDATA%\\Seraphine（APPDATA 先指到临时目录再 import
 app；P.CACHE_FILE 指到临时目录；cfg 用 FakeCfg 不落盘；lpTracker.setPath(None)）。
@@ -75,7 +75,7 @@ def ago(days=0.0):
 
 
 def realNotes() -> dict:
-    """仓库里那份真远端 JSON（26.23 / 19 条），去掉来源标记"""
+    """仓库里那份真远端 JSON，去掉来源标记（版本和条数随官方更新）"""
     data = json.loads((ROOT / 'data' / 'patch_notes.json').read_text(encoding='utf-8'))
     data['items'] = list(data['items'])
     return data
@@ -217,14 +217,14 @@ class _BadgeCase(unittest.TestCase):
 
 
 class RealShapeBadgeTest(_BadgeCase):
-    """客户端一切正常：官方此刻核对了 26.23，远端 26.23 只是内容没变"""
+    """客户端一切正常：官方此刻核对了当前版本，远端同版本只是内容没变"""
 
     def test_badge_text_is_clean(self):
         data = self.loadThroughRealChain(
             officialNotes(), dict(remoteNotes(days=11)))
         badge = self.feed(data)
 
-        self.assertEqual(badge.text(), '26.23 版本')
+        self.assertEqual(badge.text(), f"{data['version']} 版本")
 
     def test_badge_has_no_stale_or_cache_word(self):
         data = self.loadThroughRealChain(
@@ -252,16 +252,17 @@ class RealShapeBadgeTest(_BadgeCase):
         self.assertEqual(badge.toolTip(), '当前官方版本')
 
     def test_items_are_rendered(self):
-        """角标干净还不够，19 条真改动得真的排上去"""
+        """角标干净还不够，真改动得真的排上去"""
         data = self.loadThroughRealChain(
             officialNotes(), dict(remoteNotes(days=11)))
         self.feed(data)
 
+        total = len(data['items'])
         shown = len(self.rows())
-        expected = min(19, self.view._OverviewInterface__noticeRows)
+        expected = min(total, self.view._OverviewInterface__noticeRows)
         self.assertEqual(shown, expected)
         self.assertEqual(
-            self.view._OverviewInterface__patchMore.text(), '全部 19 条 ›')
+            self.view._OverviewInterface__patchMore.text(), f'全部 {total} 条 ›')
 
 
 class ClassicCategoryUiTest(unittest.TestCase):
@@ -290,7 +291,7 @@ class DegradedBadgeTest(_BadgeCase):
             cacheSeed=seed)
         badge = self.feed(data)
 
-        self.assertEqual(badge.text(), '26.23 版本 · 陈旧')
+        self.assertEqual(badge.text(), f"{data['version']} 版本 · 陈旧")
 
     def test_badge_tone_is_red(self):
         seed = dict(remoteNotes(days=0), verifiedAt=ago(10))
@@ -332,7 +333,7 @@ class DegradedBadgeTest(_BadgeCase):
             P.PatchNotesUnavailable('官方公告页挂了'), dict(remote))
         badge = self.feed(data)
 
-        self.assertEqual(badge.text(), '26.23 版本 · 陈旧')
+        self.assertEqual(badge.text(), f"{data['version']} 版本 · 陈旧")
         self.assertIn(f'color: {RED}', badge.styleSheet())
 
 
