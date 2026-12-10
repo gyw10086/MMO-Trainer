@@ -27,8 +27,46 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+# 用户真实数据目录先留指纹，收尾时校验一个字节都没动（testNoRealUserdataTouched）
+_REAL_USER_DIR = os.path.join(os.environ.get('APPDATA') or '', 'Seraphine')
+_REAL_USER_CONFIG = os.path.join(_REAL_USER_DIR, 'config.json')
+
+
+def fingerprint(path):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+
+    return (stat.st_size, stat.st_mtime_ns)
+
+
+def dirListing(path):
+    try:
+        return sorted(os.listdir(path))
+    except OSError:
+        return []
+
+
+_USER_CONFIG_BEFORE = fingerprint(_REAL_USER_CONFIG)
+_USER_DIR_BEFORE = dirListing(_REAL_USER_DIR)
+
+# 必须在 import 任何 app.* 之前把用户数据目录挪到临时目录：
+# `app/common/config.py` 是模块级 `qconfig.load`，晚一步就已经读到真实
+# config.json 了。而真实配置会改这套件的结论 —— 实测同一个提交：
+#
+#   空配置   : 页面最小宽 972，resize(1080) 生效，详情视口 612 -> 对照成立（612 < 620）
+#   真实配置 : 页面最小宽 1101，resize(1080) 被夹到 1101，详情视口 633 -> 对照翻红
+#
+# 撑宽的是 `Other/SearchHistory`：历史查询那几个长名字（实测 4 个）把空态的
+# 最小宽顶到 833，加上侧栏 256 + 间距 12 = 1101，超过了 1080。不是关注人数 ——
+# 13 个关注只是「这台机器用过」的伴随现象（侧栏宽度固定 256，与人数无关）。
+# 隔离之后，本套件的宽度只由代码决定，不取决于用户查过谁、关注过谁。
+_USERDATA = tempfile.mkdtemp(prefix='seraphine_sidebar_test_')
+os.environ['APPDATA'] = _USERDATA
+
 from PyQt5.QtCore import QSize  # noqa: E402
-from PyQt5.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QWidget  # noqa: E402
 
 app = QApplication(sys.argv)
 
@@ -677,6 +715,21 @@ def testOverviewNarrowBoundary():
           [line.strip() for line in src.splitlines() if 'narrow = w <' in line])
 
 
+# ============================================================ 1-G 不碰用户数据
+def testNoRealUserdataTouched():
+    """本套件只许用临时目录，用户 %APPDATA%\\Seraphine 一个字节都不许动
+
+    这是前面所有宽度断言的**前提**：一旦读到真实配置，结果就随用户的使用痕迹变。
+    """
+    check('真实用户配置未被创建/改写（size + mtime + 目录列表都没变）',
+          (fingerprint(_REAL_USER_CONFIG), dirListing(_REAL_USER_DIR))
+          == (_USER_CONFIG_BEFORE, _USER_DIR_BEFORE),
+          (fingerprint(_REAL_USER_CONFIG), _USER_CONFIG_BEFORE,
+           len(dirListing(_REAL_USER_DIR)), len(_USER_DIR_BEFORE)))
+    check('配置确实落在临时目录里', str(_REAL_CFG.file).startswith(_USERDATA),
+          _REAL_CFG.file)
+
+
 def dispose():
     for widget in _widgets:
         try:
@@ -689,6 +742,9 @@ def dispose():
 
 
 if __name__ == '__main__':
+    print(f'临时 userdata: {_USERDATA}')
+    print()
+
     testBodyRegressionAnchor()
     testSidebarShape()
     testElideLongName()
@@ -699,6 +755,7 @@ if __name__ == '__main__':
     testMatchDetailNavExpanded()
     testWidestCardContent()
     testOverviewNarrowBoundary()
+    testNoRealUserdataTouched()
 
     dispose()
 

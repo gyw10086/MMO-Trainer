@@ -15,7 +15,7 @@ from ..common.qfluentwidgets import (PushButton, ToolButton, InfoBar, InfoBarPos
                                      IndeterminateProgressRing, ComboBox)
 
 from app.common.design_tokens import color, font, mono
-from app.common import theme
+from app.common import favorites, theme
 from app.common.style_sheet import StyleSheet
 from app.common.icons import Icon
 from app.common.config import cfg
@@ -27,9 +27,9 @@ from app.components.search_line_edit import SearchLineEdit
 from app.components.animation_frame import ColorAnimationFrame
 from app.components.color_label import DeathsLabel
 from app.lol.connector import connector
-from app.lol.exceptions import SummonerGamesNotFound, SummonerNotFound
+from app.lol.exceptions import SummonerGamesNotFound
 from app.lol.positions import resolve as resolvePositions
-from app.lol.tools import parseGameData, parseGameDetailData, parseGamesDataConcurrently
+from app.lol.tools import parseGameDetailData, parseGamesDataConcurrently
 from ..components.seraphine_interface import SeraphineInterface
 
 
@@ -535,6 +535,10 @@ class SearchInterface(SeraphineInterface):
         super().__init__(parent)
 
         self.puuid = 0
+        # 当前搜索结果对应的 summoner 字典（关注时要拿名字和 tagLine）
+        self.__summoner = None
+        # 自己是谁：懒加载，只取了才知道「查自己」不该给关注按钮
+        self.__loginPuuid = None
         self.gameLoadingTask: asyncio.Task = None
 
         self.vBoxLayout = QVBoxLayout(self)
@@ -594,6 +598,20 @@ class SearchInterface(SeraphineInterface):
             f"QPushButton:disabled {{ color: {color('textMuted')};"
             f"  border-color: {color('line')}; }}"))
 
+        # 关注 / 已关注：名单在右侧侧栏常驻展示近况（语义同生涯页那个按钮）
+        self.followButton = PushButton('关注')
+        # 文案会在「关注」/「已关注」之间切换，宽度必须钉死 ——
+        # 否则右边那条模式筛选框会被顶得左右位移
+        self.followButton.setFixedSize(76, 40)
+        self.followButton.setCursor(Qt.PointingHandCursor)
+        # 还没查过人时不该出现；查到人之后由 __refreshFollowButton 决定
+        self.followButton.setVisible(False)
+        self.followButton.setToolTip('加入「我的关注」，右侧侧栏一眼看到他的近况')
+        theme.styled(self.followButton, lambda: (
+            f"QPushButton {{ color: {color('textSub')}; background: transparent;"
+            f"  border: 1px solid {color('lineStrong')}; padding: 0 8px; {font(11)} }}"
+            f"QPushButton:hover {{ color: {color('brand')}; border-color: {color('brand')}; }}"))
+
         self.filterComboBox.setFixedSize(96, 40)
         self.filterComboBox.setEnabled(False)
 
@@ -649,7 +667,7 @@ class SearchInterface(SeraphineInterface):
         return head
 
     def __buildSearchBar(self) -> QWidget:
-        """整条搜索框：放大镜 + 输入 + 提示 + 查询 + 生涯 + 模式筛选"""
+        """整条搜索框：放大镜 + 输入 + 提示 + 查询 + 生涯 + 关注 + 模式筛选"""
         bar = QFrame()
         bar.setObjectName('searchBar')
         bar.setFixedHeight(40)
@@ -671,6 +689,7 @@ class SearchInterface(SeraphineInterface):
         row.addWidget(self.searchHint)
         row.addWidget(self.searchButton)
         row.addWidget(self.careerButton)
+        row.addWidget(self.followButton)
 
         # 下拉框跟着 40px 的条走，单独包一层免得被 QSS 的圆角/内边距带偏
         self.filterComboBox.move(0, 0)
@@ -716,6 +735,14 @@ class SearchInterface(SeraphineInterface):
 
         if not a0:
             self.filterComboBox.setEnabled(a0)
+            # 页面已清空，关注按钮不能还挂在上一个人身上。**puuid 也必须清**：
+            # 只隐藏按钮的话，重连之后任何一次 favoritesChanged 都会按这个
+            # 残留的 puuid 把按钮重新算成「可见」，指向一个屏幕上已经不存在的人。
+            # 清成 0 之后「生涯」回落到「看我自己」（main_window 里 `puuid or
+            # loginSummonerPuuid`），比看一个查过的人更对。
+            self.puuid = 0
+            self.__summoner = None
+            self.followButton.setVisible(False)
 
         return super().setEnabled(a0)
 
@@ -726,8 +753,14 @@ class SearchInterface(SeraphineInterface):
         self.searchLineEdit.searchButton.clicked.connect(
             self.onSearchButtonClicked)
 
+        # `self.puuid` 断开客户端后是 0，而 toCareerInterface 是 pyqtSignal(str) ——
+        # 往 str 信号里 emit int 会抛 TypeError，槽里的未捕获异常会直接把程序 abort。
+        # 空串才是「看我自己」的约定（main_window.__switchToCareerInterface）
         self.careerButton.clicked.connect(
-            lambda: signalBus.toCareerInterface.emit(self.puuid))
+            lambda: signalBus.toCareerInterface.emit(self.puuid or ''))
+        self.followButton.clicked.connect(self.__toggleFollow)
+        # 侧栏右键取消关注后，这条按钮的文案要跟着变回「关注」
+        signalBus.favoritesChanged.connect(self.__refreshFollowButton)
         self.filterComboBox.currentIndexChanged.connect(
             self.__onFilterComboxChanged)
 
@@ -742,6 +775,85 @@ class SearchInterface(SeraphineInterface):
             position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self
         )
+
+    def __showFavoriteFullMsg(self):
+        """关注位满了：不能靠 toggle() 落盘（save 会静默挤掉最早的一个人）"""
+        InfoBar.warning(
+            title=self.tr("关注位已满"),
+            content=self.tr("最多 20 人，先取消一个再关注"),
+            orient=Qt.Vertical,
+            duration=5000,
+            position=InfoBarPosition.BOTTOM_RIGHT,
+            parent=self
+        )
+
+    # ------------------------------------------------------------------ 关注
+    async def __ensureLoginPuuid(self):
+        """记下「自己」的 puuid —— 查自己的战绩时不该出现关注按钮
+
+        只在第一趟问一次 LCU。未登录 / 请求失败就保持 None：此时「我是谁」无从
+        判断，按钮照常显示（宁可多给一个关注入口，也不要因为一次接口失败把所有
+        人都判成自己），下次搜索会再试一次。异常一律吞掉，不能连累搜索流程。
+        """
+        if self.__loginPuuid is not None:
+            return
+
+        try:
+            info = await connector.getCurrentSummoner()
+        except Exception as e:
+            logger.debug(f"取当前登录账号失败，本次不判断「查自己」: {e}", TAG)
+            return
+
+        if isinstance(info, dict):
+            self.__loginPuuid = info.get('puuid') or None
+
+    def __refreshFollowButton(self):
+        """按钮的唯一真相来源：当前 puuid 是不是「别人」、在不在名单里
+
+        文案是这里唯一改它的地方 —— 搜索、点击、侧栏取消关注都汇到这一处，
+        免得三个入口各写一份判断然后走偏。
+        """
+        visible = bool(self.puuid) and self.puuid != self.__loginPuuid
+        self.followButton.setVisible(visible)
+
+        if not visible:
+            return
+
+        followed = favorites.has(self.puuid)
+        self.followButton.setText('已关注' if followed else '关注')
+        self.followButton.setToolTip(
+            '已在我的关注里，点一下取消' if followed
+            else '加入「我的关注」，右侧侧栏一眼看到他的近况')
+
+    def __followEntry(self) -> dict:
+        """把当前 summoner 收敛成名单条目（形状固定在 favorites._normalize）"""
+        info = self.__summoner or {}
+        name = str(info.get('gameName') or '').strip()
+
+        if not name:
+            # 老账号 / 部分大区没有 gameName，displayName 形如「名字#TAG」
+            name = str(info.get('displayName') or '').split('#')[0].strip()
+
+        return {
+            'puuid': self.puuid,
+            'name': name,
+            'tagLine': str(info.get('tagLine') or '').strip(),
+        }
+
+    def __toggleFollow(self):
+        """关注 / 取消关注，落盘后通知侧栏刷新"""
+        if not self.puuid:
+            return
+
+        # 满位保护：此时 toggle() 会 save() 成 21 条，被静默截掉的是最早那个人
+        if not favorites.has(self.puuid) \
+                and len(favorites.load()) >= favorites.MAX_COUNT:
+            self.__showFavoriteFullMsg()
+            return
+
+        favorites.toggle(self.__followEntry())
+        self.__refreshFollowButton()
+        signalBus.favoritesChanged.emit()
 
     # Fix: 超快速的在候选栏选中两次同样puuid会起两个task加载战绩, 100%干掉客户端 -- By Hpero4
     @asyncLockDecorator('loadFirstPageLock')
@@ -758,6 +870,9 @@ class SearchInterface(SeraphineInterface):
         if 'errorCode' in summoner:
             self.__showSummonerNotFoundMsg()
             return False
+
+        # 关注按钮要判断「这是不是我自己」，登录账号是懒加载的
+        await self.__ensureLoginPuuid()
 
         self.gamesView.setLoadingPageEnable(True)
 
@@ -776,7 +891,11 @@ class SearchInterface(SeraphineInterface):
                     await asyncio.sleep(.3)
 
             self.puuid = summoner['puuid']
+            self.__summoner = summoner
             self.gamesView.gamesTab.clear()
+
+            # 这里就刷新：下面「没有对局」那条 return 也不该让按钮停在上一人身上
+            self.__refreshFollowButton()
 
             # 先加载两页，让用户看着
             try:
@@ -802,6 +921,10 @@ class SearchInterface(SeraphineInterface):
 
             self.gameLoadingTask = asyncio.create_task(
                 self.__loadGames(self.puuid))
+        else:
+            # 生涯页「查战绩」跳过来且还是同一个人：不重开加载任务，但按钮要跟上
+            self.__summoner = summoner
+            self.__refreshFollowButton()
 
         self.gamesView.gamesTab.showTheFirstPage()
         self.gamesView.setLoadingPageEnable(False)
