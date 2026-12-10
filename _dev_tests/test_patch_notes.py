@@ -82,6 +82,53 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(P._entries('1.0', '', '', '<div class="article"></div>'), [])
 
 
+class ClassicModeCategoryTest(unittest.TestCase):
+    """经典模式必须有独立分类，不能只写在标题里、角标却显示系统。"""
+
+    BODY = '''
+    <h3><strong>经典模式</strong></h3>
+    <p>厄加特</p><p>普攻弹体速度：1300 → 1600</p>
+    <h3><strong>海克斯大乱斗</strong></h3>
+    <p>布兰德</p><p>承受伤害：110% → 105%</p>
+    <h3><strong>英雄</strong></h3>
+    <h4><em>黑暗之女 安妮</em></h4>
+    <p>R - 提伯斯之怒<br />提伯斯生命值：1150 → 1275</p>
+    '''
+
+    def test_classic_section_is_classic_even_when_hero_is_named(self):
+        items = P._entries('26.23', '', '', self.BODY)
+        classic = next(i for i in items if i['name'] == '经典模式')
+        self.assertEqual(classic['kind'], '经典模式')
+        self.assertIn('1300 → 1600', classic['title'])
+
+    def test_classic_mention_in_system_detail_stays_system(self):
+        body = ('<h3><strong>BUG修复及品质级改动</strong></h3>'
+                '<p>修复了经典模式厄加特普攻弹体速度异常的问题。</p>')
+        items = P._entries('26.23', '', '', body)
+        self.assertEqual(items[0]['kind'], '系统')
+
+    def test_other_system_and_hero_categories_are_unchanged(self):
+        items = P._entries('26.23', '', '', self.BODY)
+        self.assertEqual(next(i for i in items if i['name'] == '海克斯大乱斗')['kind'], '系统')
+        self.assertEqual(next(i for i in items if i['name'] == '安妮')['kind'], '英雄')
+
+    def test_existing_repo_classic_item_is_corrected(self):
+        data = json.loads((ROOT / 'data' / 'patch_notes.json').read_text(encoding='utf-8'))
+        classic = next(i for i in data['items'] if i.get('name') == '经典模式')
+        self.assertEqual(classic['kind'], '经典模式')
+
+    def test_refresh_script_uses_the_same_category(self):
+        import importlib.util
+
+        script = ROOT / 'tools' / 'refresh_patch_notes.py'
+        spec = importlib.util.spec_from_file_location('refresh_patch_notes', script)
+        refresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(refresh)
+        clientItems = P._entries('26.23', '', '', self.BODY)
+        refreshItems = refresh._entries('26.23', '', '', self.BODY)
+        self.assertEqual(refreshItems, clientItems)
+
+
 class DiffPairTest(unittest.TestCase):
     def test_series_picks_first_change(self):
         self.assertEqual(

@@ -17,7 +17,7 @@ from app.common.qfluentwidgets import SmoothScrollArea
 from app.components.patch_news import PatchNewsRow
 from app.view.dialogs.base import ModalShell
 
-FILTERS = ('全部', '英雄', '装备', '系统')
+FILTERS = ('全部', '英雄', '装备', '经典模式', '系统')
 
 
 class PatchNotesDialog(ModalShell):

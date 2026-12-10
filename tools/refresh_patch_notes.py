@@ -50,6 +50,7 @@ _TITLE = re.compile(r'^(\d{1,2}\.\d{1,2})\s*版本更新公告$')
 _KIND_HERO = '英雄'
 _KIND_ITEM = '装备'
 _KIND_SYSTEM = '系统'
+_KIND_CLASSIC = '经典模式'
 
 SYSTEM_SECTIONS = ('经典模式', '海克斯大乱斗', '极地大乱斗', '斗魂竞技场', 'BUG修复及品质级改动')
 
@@ -241,6 +242,11 @@ def _systemEntry(section: str, rest: str) -> dict:
     }
 
 
+def _entryKind(section: str) -> str:
+    """按条目所属小节分类，不因正文提及经典模式而改变归属。"""
+    return _KIND_CLASSIC if section == _KIND_CLASSIC else _KIND_SYSTEM
+
+
 def _entries(version: str, date: str, url: str, body: str) -> list:
     heroes, items, systems = [], [], []
 
@@ -276,6 +282,7 @@ def _entries(version: str, date: str, url: str, body: str) -> list:
         if section in SYSTEM_SECTIONS:
             entry = _systemEntry(section, rest)
             if entry:
+                entry['kind'] = _entryKind(section)
                 entry.update({'version': version, 'date': date, 'url': url})
                 systems.append(entry)
 

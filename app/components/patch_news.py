@@ -18,6 +18,7 @@ from app.common.design_tokens import color, font, mono, withAlpha
 KIND_TONE = {
     '英雄': 'red',
     '装备': 'brand',
+    '经典模式': 'accent',
     '系统': 'accent',
 }
 

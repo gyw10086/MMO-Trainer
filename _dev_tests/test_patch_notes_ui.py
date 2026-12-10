@@ -264,6 +264,22 @@ class RealShapeBadgeTest(_BadgeCase):
             self.view._OverviewInterface__patchMore.text(), '全部 19 条 ›')
 
 
+class ClassicCategoryUiTest(unittest.TestCase):
+    """真实经典模式条目在总览行显示独立角标，并可从全部列表单独筛选。"""
+
+    def test_classic_badge_text(self):
+        item = next(i for i in realNotes()['items'] if i.get('name') == '经典模式')
+        row = OV.PatchNewsRow(item)
+        badges = row.findChildren(OV.MicroBadge)
+        self.assertEqual([badge.text() for badge in badges], ['经典模式'])
+
+    def test_classic_filter_is_available(self):
+        from app.view.dialogs.patch_notes import FILTERS
+
+        self.assertIn('经典模式', FILTERS)
+        self.assertIn('系统', FILTERS)
+
+
 class DegradedBadgeTest(_BadgeCase):
     """真降级：官方一直挂着，上次核对已是 10 天前 → 必须红"""
 
