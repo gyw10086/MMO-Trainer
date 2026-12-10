@@ -158,6 +158,10 @@ class UpdateMessageBox(MessageBoxBase):
 
             host = url.split('/')[2] if '//' in url else url
 
+            # 连接阶段（DNS / TLS / 等首包）可能好几秒，这期间进度条还是 0，
+            # 什么都不写就和「点了没反应」一样。先报到哪个源、在连谁。
+            self.infoLabel.setText(f'{host}  正在连接…')
+
             try:
                 async with aiohttp.ClientSession() as sess:
                     async with sess.get(
@@ -188,6 +192,9 @@ class UpdateMessageBox(MessageBoxBase):
             except Exception as e:
                 lastError = f'{host}: {e}'
                 logger.warning(f'更新包下载失败 {url}: {e}', 'Update')
+                # 还有下一条候选地址，明确写出来是在换源重试
+                self.infoLabel.setText(
+                    self.tr("{0} 失败，正在尝试其他下载源…").format(host))
                 continue
 
             good, why = verifyPackage(zipPath, expected)

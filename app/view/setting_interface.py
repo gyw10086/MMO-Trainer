@@ -6,7 +6,7 @@ from app.common.qfluentwidgets import (SettingCardGroup, SwitchSettingCard, Comb
                                        PushSettingCard, InfoBar, InfoBarPosition,
                                        setThemeColor, PrimaryPushSettingCard, HyperlinkCard,
                                        TeachingTip, TeachingTipTailPosition, TeachingTipView, PushButton,
-                                       SwitchButton)
+                                       SwitchButton, IndeterminateProgressRing)
 from PyQt5.QtCore import Qt, QUrl, QTimer
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (QWidget, QLabel, QFileDialog, QHBoxLayout,
@@ -266,6 +266,7 @@ class SettingInterface(SeraphineInterface):
         # app/*.py 覆盖到目录上不生效，还会在旁边留一堆用不到的源码。
         # 所以这两种更新方式对它都不成立，直接说明白，别给一个点了没用的按钮。
         frozen = getattr(sys, 'frozen', False)
+        self.__frozen = frozen
 
         # 在线更新: 直接从 GitHub 拉包并重启安装，不用等人发 zip
         self.updateCheckCard = PushSettingCard(
@@ -277,6 +278,27 @@ class SettingInterface(SeraphineInterface):
                     '新版本请下载完整包后覆盖整个文件夹'),
             self.updateGroup)
         self.updateCheckCard.button.setFixedWidth(100)
+
+        # 检查更新的「进行中」状态跟着这张卡片走：
+        #   * 按钮文字 立即检查 -> 检查中…
+        #   * 按钮左边一个小转圈
+        #   * 副标题换成正在做什么
+        # 以前只弹一个 3 秒就消失的 InfoBar，而两个源各 8~12 秒，剩下的时间
+        # 界面上什么都不会动，用户会以为没点上、反复点。这里的状态一直挂到
+        # 主窗口发 `checkUpdateFinished` 才收，中途不会「假装已经结束」。
+        self.__updateChecking = False
+        self.__updateSignalHost = None
+        self.__updateCheckText = self.updateCheckCard.button.text()
+        self.__updateCheckContent = self.updateCheckCard.contentLabel.text()
+        self.__initUpdateCheckingWidget()
+
+        # 兜底：网络层卡死时（理论上 12 秒超时，实际遇过代理挂起）不能让按钮
+        # 永远停在「检查中…」。超时只收状态，不杀线程 —— 真拿到结果时主窗口
+        # 仍会照常提示
+        self.__updateWatchdog = QTimer(self)
+        self.__updateWatchdog.setSingleShot(True)
+        self.__updateWatchdog.setInterval(45000)
+        self.__updateWatchdog.timeout.connect(self.__onUpdateCheckTimeout)
 
         # 离线更新: 用户拿到 zip 就装, 不依赖网络
         self.updatePackageCard = PushSettingCard(
@@ -556,9 +578,36 @@ class SettingInterface(SeraphineInterface):
         if head is not None:
             head.resize(max(200, self.width() - 60), 32)
 
+    def __initUpdateCheckingWidget(self):
+        """按钮左边的小转圈
+
+        转圈和按钮之间留 8px，用一层容器包着：容器整体隐藏时布局不占位，
+        所以平时按钮位置和没有这个功能时一模一样，不会因为加了个看不见的
+        控件而位移。
+        """
+        host = QWidget(self.updateCheckCard)
+        layout = QHBoxLayout(host)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(0)
+
+        ring = IndeterminateProgressRing(host, start=False)
+        ring.setFixedSize(16, 16)
+        ring.setStrokeWidth(3)
+        layout.addWidget(ring)
+
+        host.hide()
+        cardLayout = self.updateCheckCard.hBoxLayout
+        cardLayout.insertWidget(
+            cardLayout.indexOf(self.updateCheckCard.button), host, 0, Qt.AlignRight)
+
+        self.__updateRingHost = host
+        self.__updateRing = ring
+
     def __connectSignalToSlot(self):
         self.lolFolderCard.clicked.connect(self.__onLolFolderCardClicked)
         self.safetyNoticeCard.clicked.connect(self.__onSafetyNoticeCardClicked)
+
+        self.__bindUpdateSignals()
 
         # 主题只留一条刷新链路：监听配置项本身。
         # 以前这里是 `comboBox.currentIndexChanged -> setTheme(...)`，而它会在
@@ -600,29 +649,114 @@ class SettingInterface(SeraphineInterface):
             # 弹窗失败不能连累设置页
             logger.error(f'failed to show safety notice: {e}', TAG)
 
+    def __bindUpdateSignals(self):
+        """接上主窗口的「检查结束」信号（只接一次）
+
+        初始化时窗口可能还没挂好，所以点击前再试一次；换过宿主窗口也能跟上。
+        """
+        window = self.window()
+
+        if window is self.__updateSignalHost:
+            return
+
+        signal = getattr(window, 'checkUpdateFinished', None)
+
+        if signal is None:
+            return
+
+        signal.connect(self.__onUpdateCheckFinished)
+        self.__updateSignalHost = window
+
+    def __setUpdateChecking(self, checking: bool):
+        """切换「正在检查」外观，进出成对调用"""
+        self.__updateChecking = checking
+
+        card = self.updateCheckCard
+        card.button.setText(
+            self.tr('检查中…') if checking else self.__updateCheckText)
+        # 独立版按钮在构造时就被禁用了，恢复时别把它点亮
+        card.button.setEnabled(not checking and not self.__frozen)
+        card.setContent(
+            self.__updateCheckContent if not checking
+            else self.tr('正在从 GitHub 获取版本信息，约 5~20 秒…'))
+
+        if checking:
+            self.__updateRingHost.show()
+            self.__updateRing.start()
+            self.__updateWatchdog.start()
+        else:
+            self.__updateRing.stop()
+            self.__updateRingHost.hide()
+            self.__updateWatchdog.stop()
+
+    def __showCheckingHint(self):
+        """重复点击时明确说一句，不要让这次点击静默消失"""
+        InfoBar.info(
+            self.tr('正在检查更新'),
+            self.tr('上一次检查还没结束，请稍候…'),
+            orient=Qt.Vertical, isClosable=True,
+            position=InfoBarPosition.BOTTOM_RIGHT,
+            duration=2500, parent=self)
+
     def __onCheckUpdateOnline(self):
         """在线检查更新
 
         实际拉取在主窗口的一次性线程里跑（两个源各 8~12 秒超时，同步跑会把
-        设置页冻住）。这里只负责给个「正在检查」的即时反馈 —— 否则用户点完
-        盯着没变化的按钮，不知道到底有没有反应。
+        设置页冻住）。这里负责给一个**持续到出结果为止**的状态：按钮文字、
+        转圈、副标题同时变；主窗口发 `checkUpdateFinished` 才恢复。
         """
         window = self.window()
 
         if not hasattr(window, 'requestCheckUpdate'):
             return
 
-        self.updateCheckCard.button.setEnabled(False)
-        InfoBar.info(
-            self.tr('正在检查更新'),
-            self.tr('正在从 GitHub 获取版本信息…'),
+        self.__bindUpdateSignals()
+
+        # 已经点过、还没出结果：再点一次给提示，别让用户以为按钮坏了。
+        # （按钮这时是灰的，正常点不到；留这条是防快捷键/辅助工具触发）
+        if self.__updateChecking:
+            self.__showCheckingHint()
+            return
+
+        # 先亮状态再发起请求：请求若当场失败（极罕见的线程起不来），
+        # 收尾信号会在函数返回前把状态清掉，不会卡在「检查中」
+        self.__setUpdateChecking(True)
+
+        try:
+            started = window.requestCheckUpdate()
+        except Exception as e:
+            logger.error(f'无法开始检查更新: {e}', TAG)
+            self.__setUpdateChecking(False)
+            InfoBar.error(
+                self.tr('检查更新失败'),
+                self.tr('无法开始检查更新，请重试'),
+                orient=Qt.Vertical, position=InfoBarPosition.BOTTOM_RIGHT,
+                duration=5000, parent=self)
+            return
+
+        if not started:
+            self.__setUpdateChecking(False)
+            self.__showCheckingHint()
+
+    def __onUpdateCheckFinished(self):
+        """主窗口的检查收尾（成功/失败/发现新版都算）"""
+        if not self.__updateChecking:
+            return
+
+        self.__setUpdateChecking(False)
+
+    def __onUpdateCheckTimeout(self):
+        """等太久：先收回状态，结果真回来了照常提示"""
+        if not self.__updateChecking:
+            return
+
+        self.__setUpdateChecking(False)
+        InfoBar.warning(
+            self.tr('检查更新超时'),
+            self.tr('长时间没有拿到版本信息，请检查网络或代理设置'),
             orient=Qt.Vertical, isClosable=True,
             position=InfoBarPosition.BOTTOM_RIGHT,
-            duration=3000, parent=self)
-
-        # 3 秒后放开按钮：检查本身可能更久，但按钮不该一直灰着
-        QTimer.singleShot(3000, lambda: self.updateCheckCard.button.setEnabled(True))
-        window.requestCheckUpdate()
+            duration=6000, parent=self)
 
     def __onChooseUpdatePackage(self):
         """选一个 zip; 真正的校验和确认交给主窗口, 和拖拽走同一条路"""

@@ -312,6 +312,30 @@ def _installIcon() -> None:
     SettingIconWidget.paintEvent = paintEvent
 
 
+def _installButtons() -> None:
+    """设置卡右侧按钮：把库里 36px 的左右内边距收窄到 12px
+
+    库给 `QPushButton` 的默认样式是 `padding: 5px 36px`，而设置页为了对齐
+    把按钮统一钉成 100px 宽：内容区只剩 100 - 72 - 2 = 26px，四个汉字
+    （「立即检查」「选择文件」）只能画出中间两个 —— 用户看到的是「即检」
+    「择文」，会以为按钮本身坏了。
+
+    按钮里的文案最长也就五六个字，12px 足够，内容区能回到 74px。
+    只改 `PushSettingCard` 自己的按钮，不碰库里其他 QPushButton（那些
+    36px 是有意留白的）。
+    """
+    from qfluentwidgets.components.settings.setting_card import PushSettingCard
+
+    originalInit = PushSettingCard.__init__
+
+    def __init__(self, *args, **kwargs):
+        originalInit(self, *args, **kwargs)
+        self.button.setStyleSheet(
+            'padding-left: 12px; padding-right: 12px;')
+
+    PushSettingCard.__init__ = __init__
+
+
 def install() -> None:
     """进程级安装，创建设置页之前调用一次"""
     global _installed
@@ -324,4 +348,5 @@ def install() -> None:
     _installExpandable()
     _installIcon()
     _installSwitch()
+    _installButtons()
     _installed = True

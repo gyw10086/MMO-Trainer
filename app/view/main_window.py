@@ -83,6 +83,9 @@ class MainWindow(FluentWindow):
     showNoticeMessageBox = pyqtSignal(str)
     checkUpdateFailed = pyqtSignal()
     checkUpdateNoUpdate = pyqtSignal()
+    # 手动检查（设置页「立即检查」）收尾：成功/失败/发现新版都发一次。
+    # 启动时的自动检查不发 —— 那时设置页没有「检查中」状态要收。
+    checkUpdateFinished = pyqtSignal()
     fetchNoticeFailed = pyqtSignal()
 
     def __init__(self):
@@ -717,15 +720,19 @@ class MainWindow(FluentWindow):
             # 只有用户主动点了才提示"已是最新", 启动时自动检查保持安静
             self.checkUpdateNoUpdate.emit()
 
-    def requestCheckUpdate(self):
+    def requestCheckUpdate(self) -> bool:
         """设置页「立即检查」的入口
 
         两个源各 8~12 秒超时，直接在主线程跑会把界面冻住十几秒。
         启动时那条是 QThread 里跑的非一次性 target，不能复用，
         这里开一条一次性的守护线程；信号 emit 是跨线程安全的（排队投递）。
+
+        返回是否真的受理了这次点击：已经在查时返回 False，调用方据此给
+        「还在查」的提示，而不是让用户点了没反应。收尾时一定会发
+        `checkUpdateFinished`，设置页据此把「检查中」状态收回去。
         """
         if getattr(self, '_checkingUpdate', False):
-            return
+            return False
 
         self._checkingUpdate = True
 
@@ -737,8 +744,19 @@ class MainWindow(FluentWindow):
                 self.checkUpdateFailed.emit()
             finally:
                 self._checkingUpdate = False
+                self.checkUpdateFinished.emit()
 
-        threading.Thread(target=run, daemon=True).start()
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except Exception as e:
+            # 线程都起不来（极罕见）：把失败和收尾一起补上，否则按钮会一直
+            # 停在「检查中…」，只能等超时兜底
+            self._checkingUpdate = False
+            logger.error(f'检查更新线程启动失败: {e}', TAG)
+            self.checkUpdateFailed.emit()
+            self.checkUpdateFinished.emit()
+
+        return True
 
     def checkNotice(self, triggerByUser):
         try:

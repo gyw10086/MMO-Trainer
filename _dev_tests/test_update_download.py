@@ -301,8 +301,15 @@ def testEntryPoints():
                encoding='utf-8').read()
     check('主窗口提供非阻塞入口 requestCheckUpdate',
           'def requestCheckUpdate' in win)
-    check('入口里开了线程（不阻塞 UI）',
-          'threading.Thread' in win.split('def requestCheckUpdate')[1][:600])
+
+    # 只取这个函数自己的函数体（到下一个方法定义为止）。原来写死前 600 字符，
+    # 文档一改长就会被判红 —— 断言的本意只是「别在主线程里同步跑」。
+    body = win.split('def requestCheckUpdate')[1].split('\n    def ')[0]
+    check('入口里开了线程（不阻塞 UI）', 'threading.Thread' in body)
+
+    check('入口会回报是否受理', 'return True' in body and 'return False' in body)
+    check('收尾一定发 checkUpdateFinished',
+          'finally:' in body and 'self.checkUpdateFinished.emit()' in body)
 
     box = open(os.path.join(ROOT, 'app', 'components', 'message_box.py'),
                encoding='utf-8').read()
