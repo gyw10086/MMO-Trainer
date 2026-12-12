@@ -33,10 +33,16 @@ RAW_PATTERN = re.compile(
 JSD_PATTERN = re.compile(
     r'^https?://cdn\.jsdelivr\.net/gh/(?P<user>[^/]+)/(?P<repo>[^/]+)'
     r'@(?P<ref>[^/]+)/(?P<path>.+)$')
+# Release 页的资产只有 github.com/releases/download 一条直链，国内基本连不上。
+# 发版脚本（release/publish_update.py）会把同一个 zip 放到 release 分支根目录，
+# 所以能换成 jsDelivr 国内 CDN 地址；分支是每次发版强推出来的，没有 @main 的缓存滞后。
+RELEASE_PATTERN = re.compile(
+    r'^https?://github\.com/(?P<user>[^/]+)/(?P<repo>[^/]+)'
+    r'/releases/download/(?P<tag>[^/]+)/(?P<name>[^?]+)(?:\?.*)?$')
 
 
 def mirrorOf(url: str) -> str:
-    """raw <-> jsDelivr 互换，认不出返回空串"""
+    """raw <-> jsDelivr 互换，Release 直链换 jsDelivr，认不出返回空串"""
     url = (url or '').strip()
 
     match = RAW_PATTERN.match(url)
@@ -53,6 +59,13 @@ def mirrorOf(url: str) -> str:
         return (f"https://raw.githubusercontent.com/{g['user']}/{g['repo']}"
                 f"/{g['ref']}/{g['path']}")
 
+    match = RELEASE_PATTERN.match(url)
+
+    if match:
+        g = match.groupdict()
+        return (f"https://cdn.jsdelivr.net/gh/{g['user']}/{g['repo']}"
+                f"@release/{g['name']}")
+
     return ''
 
 
@@ -66,6 +79,7 @@ def candidateUrls(info: dict) -> list:
 
     每条地址都会补一个镜像，去重后保序 —— 顺序就是下载时的尝试顺序。
     """
+
     info = info or {}
     raw = []
 
@@ -99,6 +113,42 @@ def candidateUrls(info: dict) -> list:
                 result.append(candidate)
 
     return result
+
+
+# 自动更新包的名字：`MMO-Trainer-2.3.0.zip`，不带 `-bundled` / `-standard`
+AUTO_UPDATE_NAME = re.compile(r'^MMO-Trainer-\d+(?:\.\d+)*\.zip$')
+
+
+def chooseUpdateAsset(info: dict) -> dict:
+    """挑出「软件内自动更新」该下载的那个包
+
+    Release 里挂了三个包：`-bundled` / `-standard` 是给手动下载的完整包，
+    只有 `MMO-Trainer-<版本>.zip` 是不含 runtime 与英雄图标的更新包。
+
+    以前这里是「取第一个带 size 的资产」，而 Release 的资产顺序取决于上传
+    顺序：完整包排在前面时，自动更新会去下 89MB，下载完 `verifyPackage`
+    又拿更新包的大小去比 —— 大小不符，更新失败。所以必须按名字挑。
+    """
+    assets = [a for a in (info or {}).get('assets') or [] if isinstance(a, dict)]
+
+    for asset in assets:
+        if AUTO_UPDATE_NAME.match(str(asset.get('name') or '')):
+            return asset
+
+    return {}
+
+
+def updateUrls(info: dict) -> list:
+    """自动更新用的候选地址：把镜像排在直链前面
+
+    github.com 在不挂代理的网络里要 1~3 分钟才超时，jsDelivr 3 秒就知道
+    能不能下；镜像先试，直链兜底。
+    """
+    asset = chooseUpdateAsset(info)
+    urls = candidateUrls({'assets': [asset]} if asset else info)
+
+    return [u for u in urls if 'cdn.jsdelivr.net' in u] + \
+           [u for u in urls if 'cdn.jsdelivr.net' not in u]
 
 
 def proxyUrl() -> str:

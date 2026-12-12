@@ -64,6 +64,20 @@ def testMirror():
     check('分支名带斜杠时不崩（已知切分限制，发布分支不带斜杠）',
           update.mirrorOf(deep).endswith('/pkg-1.zip'), update.mirrorOf(deep))
 
+    # Release 页资产只有 github.com 直链，国内连不上；发版脚本会把它同一份
+    # zip 放到 release 分支根目录，所以能换一条 jsDelivr 地址。
+    REL = ('https://github.com/gyw10086/MMO-Trainer/releases/download/v2.3.0/'
+           'MMO-Trainer-2.3.0.zip')
+    check('Release 直链 -> jsDelivr @release',
+          update.mirrorOf(REL) == ('https://cdn.jsdelivr.net/gh/gyw10086/'
+                                   'MMO-Trainer@release/MMO-Trainer-2.3.0.zip'),
+          update.mirrorOf(REL))
+    check('Release 直链带 query 也能换，且不带走 query',
+          update.mirrorOf(REL + '?download=1') == ('https://cdn.jsdelivr.net/gh/'
+                                                   'gyw10086/MMO-Trainer@release/'
+                                                   'MMO-Trainer-2.3.0.zip'),
+          update.mirrorOf(REL + '?download=1'))
+
 
 # ---------------------------------------------------------------- 候选地址
 def testCandidates():
@@ -93,6 +107,51 @@ def testCandidates():
     two = update.candidateUrls(
         {'assets': [{'browser_download_url': RAW}, {'browser_download_url': JSD}]})
     check('先写的地址排在前面', two[0] == RAW and two[1] == JSD, str(two))
+
+    # Release 来源的 info 只有一条 github.com 直链，展开后要能看到第二条
+    rel = ('https://github.com/gyw10086/MMO-Trainer/releases/download/v2.3.0/'
+           'MMO-Trainer-2.3.0.zip')
+    relUrls = update.candidateUrls(
+        {'assets': [{'browser_download_url': rel, 'size': 11165185}]})
+
+    check('Release 资产推出 2 条', len(relUrls) == 2, str(relUrls))
+    check('Release 第二条是 jsDelivr',
+          relUrls[1].startswith('https://cdn.jsdelivr.net/gh/'), str(relUrls))
+
+
+# ---------------------------------------------------------- 自动更新挑哪个包
+def asset(name, size):
+    return {'name': name, 'size': size,
+            'browser_download_url':
+                'https://github.com/gyw10086/MMO-Trainer/releases/download/'
+                f'v2.3.0/{name}'}
+
+
+def testChooseAsset():
+    bundled = asset('MMO-Trainer-2.3.0-bundled.zip', 93599109)
+    standard = asset('MMO-Trainer-2.3.0-standard.zip', 48129823)
+    slim = asset('MMO-Trainer-2.3.0.zip', 11165185)
+
+    # 上传顺序最要命：bundled 排第一时，旧逻辑会去下 89MB
+    for order in ((bundled, standard, slim), (slim, bundled, standard)):
+        picked = update.chooseUpdateAsset({'assets': list(order)})
+        check(f'自动更新挑更新包而不是完整包（{picked.get("name")}）',
+              picked.get('name') == 'MMO-Trainer-2.3.0.zip', str(picked))
+
+    check('只有完整包时不硬挑',
+          update.chooseUpdateAsset({'assets': [bundled, standard]}) == {},
+          str(update.chooseUpdateAsset({'assets': [bundled, standard]})))
+    check('没有资产时返回空 dict',
+          update.chooseUpdateAsset({}) == {} and
+          update.chooseUpdateAsset(None) == {})
+
+    urls = update.updateUrls({'assets': [bundled, standard, slim]})
+    check('自动更新只有 2 条地址（更新包 + 镜像）', len(urls) == 2, str(urls))
+    check('镜像排在直链前面',
+          urls[0].startswith('https://cdn.jsdelivr.net/gh/') and
+          urls[1].startswith('https://github.com/'), str(urls))
+    check('不会混进完整包的地址',
+          all('-bundled' not in u and '-standard' not in u for u in urls), str(urls))
 
 
 # ---------------------------------------------------------------- 包校验
@@ -313,7 +372,8 @@ def testEntryPoints():
 
     box = open(os.path.join(ROOT, 'app', 'components', 'message_box.py'),
                encoding='utf-8').read()
-    check('下载走候选地址列表', 'candidateUrls(self.info)' in box)
+    check('下载走候选地址列表', 'updateUrls(self.info)' in box)
+    check('期望大小取自动更新包', 'chooseUpdateAsset(self.info)' in box)
     check('下载前做完整性校验', 'verifyPackage(zipPath' in box)
     check('下载带代理', 'proxy=proxy' in box)
     check('全失败时把手动下载放回来', 'self.manuallyButton.setEnabled(True)' in box)
@@ -323,6 +383,7 @@ def testEntryPoints():
 def main():
     testMirror()
     testCandidates()
+    testChooseAsset()
     testVerify()
     testProxy()
     testPublishScript()

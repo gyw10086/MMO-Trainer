@@ -20,8 +20,8 @@ from app.common.qfluentwidgets import (MessageBoxBase, SmoothScrollArea,
 from app.common.config import VERSION, cfg, LOCAL_PATH, BETA, RELEASES_URL
 from app.common.util import getLolClientPidSlowly
 from app.common.signals import signalBus
-from app.common.update import (candidateUrls, isReleaseBuild, proxyUrl,
-                               runUpdater, verifyPackage)
+from app.common.update import (chooseUpdateAsset, isReleaseBuild, proxyUrl,
+                               runUpdater, updateUrls, verifyPackage)
 from app.common.logger import logger
 from app.lol.connector import connector
 from app.components.multi_champion_select import MultiChampionSelectWidget
@@ -113,7 +113,7 @@ class UpdateMessageBox(MessageBoxBase):
 
         # 候选地址可能有两条以上（jsDelivr / raw 互补），逐条试，
         # 哪条先拿到完整包就用哪条 —— 任何单条在国内都有连不上的可能
-        urls = candidateUrls(self.info)
+        urls = updateUrls(self.info)
 
         # 一个地址都没有（清单只写了公告没打包）→ 退回手动下载,
         # 别让用户点一下什么都没发生
@@ -123,15 +123,17 @@ class UpdateMessageBox(MessageBoxBase):
             self.rejected.emit()
             return
 
+        # 期望大小要取「即将下载的那个包」的，不能取第一个资产：
+        # Release 里第一个往往是 89MB 的 bundled，拿它比 10MB 的更新包会一直
+        # 报「大小不符」
         expected = 0
 
-        for asset in self.info.get('assets') or []:
-            if isinstance(asset, dict) and asset.get('size'):
-                try:
-                    expected = int(asset['size'])
-                except (TypeError, ValueError):
-                    expected = 0
-                break
+        asset = chooseUpdateAsset(self.info)
+
+        try:
+            expected = int(asset.get('size') or 0)
+        except (TypeError, ValueError):
+            expected = 0
 
         self.myYesButton.setEnabled(False)
         self.myCancelButton.setEnabled(False)
