@@ -13,6 +13,7 @@ from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
 
 from app.common.design_tokens import color, font, mono
+from app.common.motion import HoverFade
 from app.components.base.chip import Chip
 
 # 四类改动各给一个色相：蓝 / 金 / 绿 / 灰。
@@ -94,6 +95,8 @@ class PatchNewsRow(QFrame):
         self.setProperty('patchRowLast', bool(last))
         self.setFixedHeight(_ROW_HEIGHT)
         self.setCursor(Qt.PointingHandCursor)
+        # 悬停底色由 paintEvent 叠一层做渐变（QSS 没有 transition）
+        self.hover = HoverFade(self)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 0, 14, 0)
@@ -130,6 +133,10 @@ class PatchNewsRow(QFrame):
         tip = self.item.get('detail') or self.item.get('title') or ''
         if tip:
             self.setToolTip(f"{tip}\n\n点击查看官方版本公告")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):

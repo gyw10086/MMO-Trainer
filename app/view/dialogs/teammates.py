@@ -9,6 +9,7 @@ from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget)
 
 from app.common.design_tokens import color, font, mono
+from app.common.motion import HoverFade
 from app.view.dialogs.base import ModalShell
 
 
@@ -18,6 +19,8 @@ class TeammateRow(QFrame):
     def __init__(self, summoner: dict, parent=None):
         super().__init__(parent)
         self.setObjectName('teammateRow')
+        # 悬停底色由 paintEvent 叠一层做渐变（QSS 没有 transition）
+        self.hover = HoverFade(self)
         self.setFixedHeight(40)
         self.setCursor(Qt.PointingHandCursor)
         self.__puuid = summoner.get('puuid') or ''
@@ -73,6 +76,10 @@ class TeammateRow(QFrame):
             f"color: {color('win') if rate >= 50 else color('red')}; " + mono(10, bold=True))
         rateLabel.setToolTip('共同胜率 = 同队胜场 ÷ 同队场次')
         layout.addWidget(rateLabel)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.__puuid:

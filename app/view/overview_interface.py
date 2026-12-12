@@ -29,6 +29,7 @@ from app.common.config import cfg
 from app.common.design_tokens import color, font, mono
 from app.common import favorites
 from app.common import theme
+from app.common.motion import HoverFade
 from app.common.logger import logger
 from app.common.qfluentwidgets import (Action, CheckableMenu,
                                        MenuIndicatorType)
@@ -158,6 +159,9 @@ class _QuickItem(QFrame):
         self.setFixedHeight(56)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
+        # 悬停底色由 paintEvent 叠一层做渐变；底色用的是 bg2（不透明），
+        # 所以进度同时就是它的 alpha，1.0 时和原来的 :hover 完全一致
+        self.hover = HoverFade(self, color_name='bg2', radius=12)
         self.titleLabel = QLabel(title, self)
         self.hintLabel = QLabel(hint, self)
 
@@ -182,12 +186,15 @@ class _QuickItem(QFrame):
         self.setStyleSheet(
             f"QFrame#quickItem {{ background-color: {color('bg1')};"
             f" border: 1px solid {color('line')}; }}"
-            f"QFrame#quickItem:hover {{ background-color: {color('bg2')};"
-            f" border-color: {color('lineStrong')}; }}")
+            f"QFrame#quickItem:hover {{ border-color: {color('lineStrong')}; }}")
 
         self.titleLabel.setStyleSheet(f"color: {color('text')}; " + font(13))
         self.hintLabel.setStyleSheet(
             f"color: {color('textMuted')}; " + mono(10))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):

@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                              QLabel, QSizePolicy, QStackedWidget, QVBoxLayout,
                              QWidget)
 
+from app.common.motion import HoverFade
 from app.common.design_tokens import (CARD_HEIGHT, color, font, fontObject,
                                       sideColor, withAlpha)
 from app.components.base.avatar import (RING_INSIDE, SCALE_EXPAND, Avatar,
@@ -605,6 +606,10 @@ class PlayerCard(QFrame):
         self.setObjectName("PlayerCard")
         self.setCursor(Qt.PointingHandCursor)
 
+        # 悬停底色不在样式表里：QSS 没有 transition，`:hover` 只能瞬变。
+        # 这里换成 HoverFade 叠一层 bg3（原 `:hover` 就是 bg2 → bg3），100ms 渐变。
+        self.hover = HoverFade(self, color_name='bg3', radius=10)
+
         # 死亡时整张卡降到 70% 不透明度, 比换背景色干净。
         #
         # 这里**不能**再常驻一个 QGraphicsOpacityEffect：`QGraphicsEffect` 每个
@@ -1115,7 +1120,6 @@ class PlayerCard(QFrame):
 
     def __applyStyle(self):
         bg = color('bg2')
-        hover = color('bg3')
         line = color('line')
         border = '1px dashed' if self.data.get('isAnonymous') else '1px solid'
         groupColor = self.groupColor or ''
@@ -1151,9 +1155,6 @@ class PlayerCard(QFrame):
             f"  {bottom}"
             f"  border-left: 3px solid {sideColor(self.side)};"
             f"  border-radius: 10px;"
-            f"}}"
-            f"QFrame#PlayerCard:hover {{"
-            f"  background-color: {hover};"
             f"}}"
             f"QLabel#PlayerName {{"
             f"  {font(14, True)}"
@@ -1317,3 +1318,10 @@ class PlayerCard(QFrame):
                 f"{game.get('shortTime') or ''}")
 
         QApplication.clipboard().setText('\n'.join(lines))
+
+    def paintEvent(self, event):
+        # 先让 QFrame 画自己的底（QSS 里的 bg2 + 圆角 + 阵营条），
+        # 再把悬停层叠在上面、子控件下面 —— 这样渐变底色不会被子控件盖掉。
+        super().paintEvent(event)
+        self.hover.paint()
+

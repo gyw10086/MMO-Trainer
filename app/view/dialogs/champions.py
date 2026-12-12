@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QPushButton, QVBoxLayout, QWidget)
 
 from app.common.design_tokens import color, font, mono
+from app.common.motion import HoverFade
 from app.view.dialogs.base import ModalShell
 
 SORTS = ('场次', '胜率')
@@ -23,6 +24,8 @@ class _ChampionCell(QFrame):
     def __init__(self, champ: dict, parent=None):
         super().__init__(parent)
         self.setObjectName('champCell')
+        # 悬停底色由 paintEvent 叠一层做渐变（QSS 没有 transition）
+        self.hover = HoverFade(self, color_name='hoverStrong', radius=12)
         self.champ = champ
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(64)
@@ -75,6 +78,10 @@ class _ChampionCell(QFrame):
         layout.addWidget(bar)
 
         self.setProperty('rate', rate)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:

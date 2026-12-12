@@ -41,11 +41,8 @@ QFrame[patchRow="true"] {
     border-bottom: 1px solid @separator@;
 }
 
-QFrame[gameRow="true"]:hover,
-QFrame[careerRow="true"]:hover,
-QFrame[patchRow="true"]:hover {
-    background-color: @bg-hover@;
-}
+/* 悬停底色不在样式表里：QSS 没有 transition，只能瞬变。
+   三条行在 paintEvent 里用 motion.HoverFade 叠一层做 100ms 渐变（场景 05）。 */
 
 QFrame[patchRow="true"][patchRowLast="true"] {
     border-bottom: none;
@@ -62,8 +59,8 @@ QFrame[quickItem="true"] {
     border-radius: @r-lg@;
 }
 
+/* 底色同上，由 motion.HoverFade 渐变到 @bg-2@；这里只留边框的即时反馈 */
 QFrame[quickItem="true"]:hover {
-    background-color: @bg-hover@;
     border-color: @border-strong@;
 }
 
@@ -277,9 +274,9 @@ QFrame#champCell {
     border-radius: @r-lg@;
 }
 
+/* 底色由 motion.HoverFade 渐变到 hoverStrong；这里只留边框的即时反馈 */
 QFrame#champCell:hover {
     border-color: @accent@;
-    background-color: @bg-pressed@;
 }
 
 QFrame#champBar {
@@ -292,9 +289,7 @@ QFrame#teammateRow {
     background: transparent;
 }
 
-QFrame#teammateRow:hover {
-    background-color: @bg-hover@;
-}
+/* 悬停底色由 motion.HoverFade 渐变（QSS 没有 transition） */
 
 /* ═══ 三态 ═══ */
 QLabel#stateTitle {

@@ -37,9 +37,8 @@ QFrame[gameRow="true"] {
     border-bottom: 1px solid @separator@;
 }
 
-QFrame[gameRow="true"]:hover {
-    background-color: @bg-hover@;
-}
+/* 悬停底色不在样式表里：QSS 没有 transition，`:hover` 只能瞬变。
+   单场行在 paintEvent 里用 motion.HoverFade 叠一层做 100ms 渐变（场景 05）。 */
 
 QLabel#rowHero {
     background: transparent;

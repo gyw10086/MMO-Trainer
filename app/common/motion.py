@@ -27,14 +27,14 @@ import ctypes
 import logging
 import weakref
 
-from PyQt5.QtCore import (QEasingCurve, QObject, QParallelAnimationGroup,
-                          QPointF, QPropertyAnimation, QTimer, Qt,
+from PyQt5.QtCore import (QEasingCurve, QEvent, QObject, QParallelAnimationGroup,
+                          QPointF, QPropertyAnimation, QRectF, QTimer, Qt,
                           pyqtProperty, pyqtSignal)
-from PyQt5.QtGui import QPainter, QPixmap
+from PyQt5.QtGui import QColor, QCursor, QPainter, QPixmap
 from PyQt5.QtWidgets import QGraphicsEffect, QWidget
 from PyQt5 import sip
 
-from app.common.design_tokens import DUR
+from app.common.design_tokens import DUR, color
 
 _LOG = logging.getLogger(__name__)
 
@@ -778,3 +778,172 @@ class Shimmer(QObject):
 
         self._widget.update()
         self.updated.emit(self._phase)
+
+
+# ------------------------------------------------------------------ 悬停渐变
+class HoverFade(QObject):
+    """鼠标移入 / 移出时把悬停底色调淡入淡出（场景 05「列表悬停」，100ms）
+
+    为什么不用样式表：Qt 的 QSS **没有 transition**，改 `background-color` 只能
+    瞬变；每帧重设一次 stylesheet 会触发整棵子树重新 polish，10 张卡 × 20 行
+    一起悬停会抖（CSS 里一句 `transition` 就能做到的事，Qt 里代价完全不同）。
+
+    所以底色不写在 QSS 里，而是让控件在 `paintEvent` 末尾叠一层：画在 QSS 背景
+    之上、子控件之下，颜色每次绘制时从令牌现取，切主题自动跟随。
+
+    用法：
+
+        def __init__(self, ...):
+            self.hover = HoverFade(self, radius=8)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            self.hover.paint()
+
+    铁律 1 同样适用：快速进出时**打断上一次**动画，从当前进度接着走，不会闪。
+    """
+
+    def __init__(self, widget, color_name: str = 'hover', radius: int = 0,
+                 ms: int = None, parent=None):
+        super().__init__(parent if parent is not None else widget)
+        self._widget = widget
+        self._colorName = color_name
+        self._radius = int(radius)
+        self._ms = int(DUR['hover'] if ms is None else ms)
+        self._value = 0.0
+        self._anim = None
+        self._pending = False
+
+        if widget is not None:
+            widget.installEventFilter(self)
+
+    # ---- 进度属性（QPropertyAnimation 的目标）
+    def _getValue(self) -> float:
+        return self._value
+
+    def _setValue(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+
+        if abs(value - self._value) < 1e-3:
+            return
+
+        self._value = value
+        self._repaint()
+
+    value = pyqtProperty(float, _getValue, _setValue)
+
+    def isActive(self) -> bool:           # noqa: N802  (对外 API 用驼峰)
+        anim = self._anim
+
+        if anim is None:
+            return False
+
+        try:
+            return anim.state() == QPropertyAnimation.Running
+        except RuntimeError:
+            return False
+
+    # ---- 事件
+    def eventFilter(self, obj, event):    # noqa: N802  (Qt 命名)
+        if obj is not self._widget:
+            return False
+
+        kind = event.type()
+
+        if kind == QEvent.Enter:
+            self._to(1.0)
+        elif kind == QEvent.Leave:
+            # 行里有 QLabel 子控件，鼠标从行移到字上会先给父控件一个 Leave。
+            # 不能直接淡出，等这一轮事件走完再看指针是否还在行内。
+            self._pending = True
+            QTimer.singleShot(0, self.__checkLeave)
+        elif kind == QEvent.Hide:
+            self._stop()
+            self._value = 0.0
+
+        return False
+
+    def __checkLeave(self):
+        self._pending = False
+
+        widget = self._widget
+
+        if not _alive(widget):
+            return
+
+        inside = widget.rect().contains(widget.mapFromGlobal(QCursor.pos()))
+
+        if not inside:
+            self._to(0.0)
+
+    # ---- 内部
+    def _stop(self) -> None:
+        anim, self._anim = self._anim, None
+
+        if anim is None:
+            return
+
+        try:
+            anim.stop()
+            anim.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _to(self, target: float) -> None:
+        if abs(target - self._value) < 1e-3 and not self.isActive():
+            self._target = target
+
+            return
+
+        self._stop()
+
+        if not motionEnabled() or self._ms <= 0:
+            self._value = float(target)
+            self._repaint()
+
+            return
+
+        anim = QPropertyAnimation(self, b'value', self)
+        # 从当前进度接着走：快速进出时不会先跳回 0 再爬升
+        anim.setDuration(max(1, int(self._ms * abs(target - self._value))))
+        anim.setStartValue(self._value)
+        anim.setEndValue(float(target))
+        anim.setEasingCurve(EASE_OUT)
+        self._anim = anim
+        anim.start()
+        self._target = target
+
+    def _repaint(self) -> None:
+        widget = self._widget
+
+        if _alive(widget):
+            widget.update()
+
+    def paint(self) -> None:
+        """在控件 `paintEvent` 末尾调用：按当前进度叠一层悬停色"""
+        if self._value <= 0.002:
+            return
+
+        widget = self._widget
+
+        if not _alive(widget) or not widget.isVisible():
+            return
+
+        fill = QColor(color(self._colorName))
+        fill.setAlphaF(min(1.0, fill.alphaF() * self._value))
+
+        painter = QPainter(widget)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(fill)
+
+        rect = QRectF(widget.rect())
+
+        if self._radius > 0:
+            # 内缩半像素，圆角边缘才不会带一圈毛边
+            rect = rect.adjusted(0.5, 0.5, -0.5, -0.5)
+            painter.drawRoundedRect(rect, self._radius, self._radius)
+        else:
+            painter.drawRect(rect)
+
+        painter.end()

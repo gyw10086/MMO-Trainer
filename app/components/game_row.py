@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
                              QWidget)
 
 from app.common.design_tokens import color, font, mono, withAlpha
+from app.common.motion import HoverFade
 from app.common import theme
 from app.components.career_row import deltaTone, queueShort
 from app.lol.lp_tracker import deltaText, toInt
@@ -90,6 +91,8 @@ class GameRow(QFrame):
         # 这里统一留 2px 余量，12px 正文上下不顶格
         self.setFixedHeight(44 if variant == 'today' else 38)
         self.setCursor(Qt.PointingHandCursor)
+        # 悬停底色不再写进 QSS（那里只能瞬变），由 paintEvent 叠一层做 100ms 渐变
+        self.hover = HoverFade(self)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(2, 0, 8, 0)
@@ -254,6 +257,10 @@ class GameRow(QFrame):
         duration = getattr(self, '_GameRow__duration', None)
         if duration is not None:
             duration.setVisible(not compact)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):

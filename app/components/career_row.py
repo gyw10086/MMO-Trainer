@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
                              QWidget)
 
 from app.common.design_tokens import color, font, mono
+from app.common.motion import HoverFade
 from app.components.patch_news import ElidedLabel
 from app.lol.lp_tracker import deltaText, toInt
 
@@ -177,6 +178,8 @@ class CareerRow(QFrame):
         self.setProperty('careerRow', True)
         self.setFixedHeight(self.HEIGHT)
         self.setCursor(Qt.PointingHandCursor)
+        # 悬停底色由 paintEvent 叠一层做渐变（QSS 没有 transition）
+        self.hover = HoverFade(self)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 6, 0)
@@ -328,6 +331,10 @@ class CareerRow(QFrame):
         self.__duration.setVisible(level < 2)
         self.__cs.setVisible(level < 3)
         self.__time.setVisible(level < 3)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
