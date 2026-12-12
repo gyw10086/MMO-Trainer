@@ -99,6 +99,16 @@ def rankCode(tier: str, division: str) -> str:
     return f'{code}{_DIVISION_DIGIT.get(division, "")}'
 
 
+def isBlank(value) -> bool:
+    """这一项 LCU 到底有没有给
+
+    看别人的生涯时，客户端只返回段位和 LP：场次 / 胜率 / 胜负 / 最高 / 上季
+    全是 `'--'`。以前不管有没有都拼成一行，于是卡片底部出现
+    「— 场 · — 胜率 · — 胜 — 负」，既没信息又像坏了 —— 拿不到就别画。
+    """
+    return value is None or str(value).strip() in ('', '--', '—', '-')
+
+
 
 
 class RankCard(QFrame):
@@ -209,6 +219,10 @@ class RankCard(QFrame):
     def update(self, row: list = None):
         if not row or len(row) < 7:
             self.__apply('未定级', '', '--', 0, '未定级')
+            # 这一行也必须清：切到下一个玩家时如果没清，卡片底部会留着
+            # 上一个玩家的「27 场 · 48% 胜率 …」
+            self.__meta.setText('')
+            self.__metaRight.setText('')
             return
 
         queue, total, winRate, wins, losses, rankText, lp = row[:7]
@@ -230,10 +244,22 @@ class RankCard(QFrame):
 
         if rated:
             # 左：本赛季战绩；右：最高段位与上季结算
-            self.__meta.setText(
-                f'{total} 场 · {winRate} 胜率 · {wins} 胜 {losses} 负')
-            self.__metaRight.setText(
-                f'最高 {shortTier(highest)}　上季 {shortTier(previous)}')
+            # 逐项判空：看别人的生涯时 LCU 只给段位 + LP，这些全是 '--'
+            stats = []
+            if not isBlank(total):
+                stats.append(f'{total} 场')
+            if not isBlank(winRate):
+                stats.append(f'{winRate} 胜率')
+            if not isBlank(wins) and not isBlank(losses):
+                stats.append(f'{wins} 胜 {losses} 负')
+            self.__meta.setText(' · '.join(stats))
+
+            right = []
+            if not isBlank(highest):
+                right.append(f'最高 {shortTier(highest)}')
+            if not isBlank(previous):
+                right.append(f'上季 {shortTier(previous)}')
+            self.__metaRight.setText('　'.join(right))
         else:
             self.__meta.setText('本赛季还没有打完定级赛')
             self.__metaRight.setText('')
