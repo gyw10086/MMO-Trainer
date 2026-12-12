@@ -308,7 +308,9 @@ class Spell(QFrame):
 
         self.gamesLabel.setFixedWidth(81)
         self.gamesLabel.setAlignment(Qt.AlignCenter)
-        self.pickRateLabel.setFixedWidth(43)
+        # 43px 只放得下 "44.37%"；这些比率是按列表归一化的，只有一种组合时
+        # 值为 1 → "100.00%"，定宽会把最前面那个 1 裁掉，看起来像 "00.00%"。
+        self.pickRateLabel.setMinimumWidth(43)
         self.pickRateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
     def __initLayout(self):
@@ -349,7 +351,8 @@ class Spell(QFrame):
             self.winRateLabel.setText(f"{(data.get('winRate') or 0)*100:.2f}%")
             self.gamesLabel.setText("")
 
-        self.pickRateLabel.setText(f"{data['pickRate']*100:.2f}%")
+        self.pickRateLabel.setText(
+            f"{data['pickRate']*100:.2f}%" if data.get('pickRate') is not None else "--")
 
 
 class SummonerSpellsWidget(BuildWidgetBase):
@@ -383,7 +386,15 @@ class SummonerSpellsWidget(BuildWidgetBase):
             return
 
         self.spell1.updateSpell(data[0])
-        self.spell2.updateSpell(data[1])
+
+        # op.gg 只在有第二种组合时才给第二条；只有一种组合时它返回单元素列表
+        # （pick_rate 恒为 1），这里以前直接取 data[1] 会 IndexError。
+        second = data[1] if len(data) > 1 else None
+        if second:
+            self.spell2.updateSpell(second)
+
+        self.vLine.setVisible(bool(second))
+        self.spell2.setVisible(bool(second))
 
         self.setVisible(True)
 
@@ -431,7 +442,9 @@ class ChampionSkillsWidget(BuildWidgetBase):
 
         self.gamesLabel.setFixedWidth(81)
         self.gamesLabel.setAlignment(Qt.AlignCenter)
-        self.pickRateLabel.setFixedWidth(43)
+        # 43px 只放得下 "44.37%"；这些比率是按列表归一化的，只有一种组合时
+        # 值为 1 → "100.00%"，定宽会把最前面那个 1 裁掉，看起来像 "00.00%"。
+        self.pickRateLabel.setMinimumWidth(43)
         self.pickRateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
     def __initLayout(self):
@@ -499,7 +512,8 @@ class ChampionSkillsWidget(BuildWidgetBase):
             self.gamesLabel.setText("")
             self.winRateLabel.setText(f"{(data.get('winRate') or 0)*100:.2f}%")
 
-        self.pickRateLabel.setText(f"{data['pickRate']*100:.2f}%")
+        self.pickRateLabel.setText(
+            f"{data['pickRate']*100:.2f}%" if data.get('pickRate') is not None else "--")
 
         self.setVisible(True)
 
@@ -533,7 +547,9 @@ class ItemsWidget(QFrame):
 
         self.gamesLabel.setFixedWidth(81)
         self.gamesLabel.setAlignment(Qt.AlignCenter)
-        self.pickRateLabel.setFixedWidth(43)
+        # 43px 只放得下 "44.37%"；这些比率是按列表归一化的，只有一种组合时
+        # 值为 1 → "100.00%"，定宽会把最前面那个 1 裁掉，看起来像 "00.00%"。
+        self.pickRateLabel.setMinimumWidth(43)
         self.pickRateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
     def __initLayout(self):
@@ -583,7 +599,8 @@ class ItemsWidget(QFrame):
             self.winRateLabel.setText(f"{(data.get('winRate') or 0)*100:.2f}%")
             self.gamesLabel.setText("")
 
-        self.pickRateLabel.setText(f"{data['pickRate']*100:.2f}%")
+        self.pickRateLabel.setText(
+            f"{data['pickRate']*100:.2f}%" if data.get('pickRate') is not None else "--")
 
 
 class ChampionItemWidget(BuildWidgetBase):
@@ -691,7 +708,8 @@ class CounterChampionWidget(QFrame):
     def __initWidget(self):
         self.winRateLabel.setObjectName("boldBodyLabel")
         self.winRateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.winRateLabel.setFixedWidth(43)
+        # 同上：1 场 1 胜的组合胜率就是 "100.00%"，定宽 43 会把 1 裁掉
+        self.winRateLabel.setMinimumWidth(43)
         self.winRateLabel.setContentsMargins(0, 0, 0, 2)
 
         self.playsLabel.setObjectName("grayBodyLabel")
@@ -1204,7 +1222,9 @@ class PerksSummaryWidget(NoBorderColorAnimationFrame):
         self.playsLabel.setFixedWidth(81)
         self.pickRateLabel.setObjectName("boldBodyLabel")
         self.pickRateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.pickRateLabel.setFixedWidth(43)
+        # 43px 只放得下 "44.37%"；这些比率是按列表归一化的，只有一种组合时
+        # 值为 1 → "100.00%"，定宽会把最前面那个 1 裁掉，看起来像 "00.00%"。
+        self.pickRateLabel.setMinimumWidth(43)
 
     def __initLayout(self):
         self.playsLayout.setAlignment(Qt.AlignCenter)
@@ -1238,7 +1258,8 @@ class PerksSummaryWidget(NoBorderColorAnimationFrame):
             self.winRateLabel.setText(f"{(data.get('winRate') or 0)*100:.2f}%")
             self.playsLabel.setText("")
 
-        self.pickRateLabel.setText(f"{data['pickRate']*100:.2f}%")
+        self.pickRateLabel.setText(
+            f"{data['pickRate']*100:.2f}%" if data.get('pickRate') is not None else "--")
 
 
 class PerksWidget(QFrame):
@@ -1739,7 +1760,9 @@ class SynergyItemWidget(QFrame):
 
         self.pickRateLabel.setObjectName("boldBodyLabel")
         self.pickRateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.pickRateLabel.setFixedWidth(43)
+        # 43px 只放得下 "44.37%"；这些比率是按列表归一化的，只有一种组合时
+        # 值为 1 → "100.00%"，定宽会把最前面那个 1 裁掉，看起来像 "00.00%"。
+        self.pickRateLabel.setMinimumWidth(43)
 
     def __initLayout(self):
         self.averagePlaceLayout.setContentsMargins(0, 0, 0, 0)
