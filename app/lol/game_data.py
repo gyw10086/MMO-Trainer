@@ -13,9 +13,10 @@ UI 只认识本模块输出的 "卡片数据", 这样 `PlayerCard` 不必关心�
 import re
 from collections import Counter
 
+from app.common.config import cfg
 from app.lol.connector import connector
 from app.lol.player_db import TAG_TONES, playerDB
-from app.lol.player_stats import scoutTraits, smurfHint
+from app.lol.player_stats import metricSummary, scoutTraits, smurfHint
 
 POSITION_ORDER = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY']
 
@@ -118,6 +119,68 @@ def enrichWithPlayerMeta(card: dict) -> dict:
     return card
 
 
+def _localSummoner() -> dict:
+    """本地登录账号的召唤师信息；未登录 / 还没拉到就返回空
+
+    `connector.manager` 在刚启动、LCU 断开时可能是 None，直接取属性会炸在
+    整个对局信息刷新链路上，所以这里一律吞掉。
+    """
+    try:
+        return connector.manager.summoner or {}
+    except Exception:
+        return {}
+
+
+def _isSelf(puuid='', name='', tagLine='') -> bool:
+    """这张卡是不是本地账号
+
+    选人 / 结算阶段按 puuid 比；对局中（Live Client Data）拿不到 puuid，
+    只能按「名字#编号」比。任一条件不成立就返回 False —— 宁可少标一个
+    「我」，也别把别人标成自己。
+    """
+    local = _localSummoner()
+
+    if puuid and local.get('puuid'):
+        return puuid == local.get('puuid')
+
+    if name and local.get('gameName'):
+        return (name == local.get('gameName')
+                and (not tagLine or tagLine == (local.get('tagLine') or '')))
+
+    return False
+
+
+#: 每个画像标签归哪个设置开关管
+#:
+#: 「生涯隐藏」不在表里：它不是「要不要看」的提示，而是「这人根本没法判断」
+#: 的前提，关掉会让浮层看起来像什么都没查出来。
+TRAIT_GATES = {
+    'role': 'showRoleTag',
+    'champion': 'showChampionTag',
+    'flash': 'showFlashTag',
+    'solo': 'showSoloTag',
+}
+
+
+def filterTraits(traits) -> list:
+    """按设置筛掉用户不想看的画像标签
+
+    过滤放在数据组装处，而不是浮层 / 卡片各判一次：两处各自判的话，很容易
+    出现「卡片上关掉了、浮层里还在」这种前后不一致。
+    """
+    kept = []
+
+    for trait in traits or []:
+        gate = TRAIT_GATES.get((trait or {}).get('key'))
+
+        if gate and not cfg.get(getattr(cfg, gate)):
+            continue
+
+        kept.append(trait)
+
+    return kept
+
+
 def buildBadges(card) -> list:
     """按设计稿的标签体系生成胶囊, 最多两个
 
@@ -132,6 +195,11 @@ def buildBadges(card) -> list:
     if card.get('isAnonymous'):
         return [('匿名', 'muted')]
 
+    # 「我」永远排第一：自己那张卡第一眼要认出自己，不跟别人抢语义。
+    # `isSelf` 由 `cardFromSummoner` 比对本地账号 puuid 得到。
+    if card.get('isSelf') and cfg.get(cfg.showSelfTag):
+        badges.append(('我', 'muted'))
+
     # 用户自己标的优先, 因为那是他专门记下来的
     for tag in (card.get('userTags') or [])[:2]:
         badges.append((tag, TAG_TONES.get(tag, 'violet')))
@@ -141,7 +209,7 @@ def buildBadges(card) -> list:
 
     premade = card.get('premade') or 0
 
-    if premade >= 2:
+    if premade >= 2 and cfg.get(cfg.showPremadeTag):
         badges.append((card.get('premadeLabel') or f"开黑 {premade}", 'premade'))
 
     winRate = card.get('winRate')
@@ -153,21 +221,37 @@ def buildBadges(card) -> list:
     # 用红色（lose）而不是金色：这是一个「小心」的提示，不是一个夸奖。
     smurf = card.get('smurf') or {}
 
-    if smurf.get('kind') == 'smurf':
-        badges.append((smurf.get('text') or '疑似小号', 'lose'))
-    elif winRate is not None and winRate >= 60 and kda >= 4.5:
-        badges.append(('大腿', 'gold'))
+    if cfg.get(cfg.showSmurfTag):
+        if smurf.get('kind') == 'smurf':
+            badges.append((smurf.get('text') or '疑似小号', 'lose'))
+        elif winRate is not None and winRate >= 60 and kda >= 4.5:
+            badges.append(('大腿', 'gold'))
+
+    # 评分角标：8.x 的分数看着像官方评价，其实是本地自算的，所以默认关着，
+    # 而且只在真的打得好（≥7）时才亮 —— 一个「这局他状态在线」的提示。
+    metrics = (card.get('scout') or {}).get('metrics') or {}
+
+    if cfg.get(cfg.showScoreTag) and (metrics.get('score') or 0) >= 7:
+        badges.append((f"评分 {metrics['score']:.1f}", 'gold'))
 
     # 对局画像：补位 / 当前英雄 / 闪现异位 / 生涯隐藏。
     # 「场均单杀」在 scoutTraits 里是 badge=False，只进详情窗 ——
     # 它有价值，但不如「补位」「绝活」那样能直接改变这一局的打法。
     traits = {item.get('key'): item
               for item in (card.get('scout') or {}).get('traits') or []}
+    gates = {
+        'role': cfg.showRoleTag,
+        'champion': cfg.showChampionTag,
+        'flash': cfg.showFlashTag,
+        # 生涯隐藏不是一个「可以关掉的提示」：它决定了这个人能不能被判断
+        'private': None,
+    }
 
     for key in ('role', 'champion', 'flash', 'private'):
         trait = traits.get(key)
+        gate = gates.get(key)
 
-        if trait:
+        if trait and (gate is None or cfg.get(gate)):
             badges.append((trait.get('text') or '',
                            trait.get('tone') or 'default'))
 
@@ -175,17 +259,19 @@ def buildBadges(card) -> list:
             return badges[:2]
 
     streakType, streakCount = card.get('streak') or ('', 0)
-    if streakCount >= 2:
+    if streakCount >= 2 and cfg.get(cfg.showStreakTag):
         badges.append((f"{'连胜' if streakType == 'win' else '连败'} {streakCount}",
                        'win' if streakType == 'win' else 'lose'))
 
     fateFlag = card.get('fateFlag')
-    if fateFlag == 'enemy':
-        badges.append(('上局对手', 'lose'))
-    elif fateFlag == 'ally':
-        badges.append(('上局队友', 'muted'))
 
-    if winRate is not None and winRate >= 60:
+    if cfg.get(cfg.showFateTag):
+        if fateFlag == 'enemy':
+            badges.append(('上局对手', 'lose'))
+        elif fateFlag == 'ally':
+            badges.append(('上局队友', 'muted'))
+
+    if winRate is not None and winRate >= 60 and cfg.get(cfg.showHighWinRateTag):
         badges.append(('高胜率', 'brand'))
 
     return badges[:2]
@@ -204,6 +290,7 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
     currentPosition = normalizePosition(info.get('selectedPosition'))
 
     traits = []
+    metrics = {}
 
     if not info.get('isAnonymous'):
         traits = scoutTraits(
@@ -213,6 +300,10 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
             isPublic=bool(info.get('isPublic', True)),
             queueId=(games[0].get('queueId') if games else 0),
         )
+        traits = filterTraits(traits)
+        # 浮层指标块要的团队占比得看整局 10 人，所以从原始对局重算一遍。
+        # 这里不担心开销：20 场 × 10 人的整数加法，比一次 LCU 请求便宜得多。
+        metrics = metricSummary(games, info.get('puuid') or '')
 
     card = {
         'side': side,
@@ -228,6 +319,7 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
         'tagLine': info.get('tagLine') or '',
         'puuid': info.get('puuid') or '',
         'isAnonymous': bool(info.get('isAnonymous')),
+        'isSelf': _isSelf(info.get('puuid')),
         'isPublic': info.get('isPublic', True),
         'championId': info.get('championId') or 0,
         'championIcon': info.get('championIcon') or info.get('icon'),
@@ -258,6 +350,7 @@ def cardFromSummoner(info: dict, side: str, phase='select') -> dict:
             'positions': (info.get('summary') or {}).get('positions') or [],
             'champions': (info.get('summary') or {}).get('champions') or [],
             'traits': traits,
+            'metrics': metrics,
         },
         # 过滤前的总场次（0 = 这个人本来就没战绩，不是被筛掉的）
         'gamesTotal': (info.get('gamesTotal')
@@ -313,6 +406,7 @@ async def cardFromLive(player: dict, side: str, phase='game',
         'tagLine': tagLine.strip(),
         'puuid': '',
         'isAnonymous': not bool(name.strip()),
+        'isSelf': _isSelf(name=name.strip(), tagLine=tagLine.strip()),
         'isPublic': True,
         'championId': championId,
         'championName': championName,

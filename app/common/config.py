@@ -125,6 +125,39 @@ class Config(QConfig):
     gameInfoAutoDensity = ConfigItem(
         "Functions", "GameInfoAutoDensity", True, BoolValidator())
 
+    # 玩家卡标签：卡片只有两个角标位，勾选的按优先级占用，其余进浮层。
+    #
+    # 每项一个开关而不是「一个总开关 + 排序」：用户判断的是「这个提示我要不要
+    # 看到」，不是「它排第几」。排序留在 buildBadges 里，按信息价值固定。
+    showSelfTag = ConfigItem(
+        "Functions", "ShowSelfTag", True, BoolValidator())
+    showPremadeTag = ConfigItem(
+        "Functions", "ShowPremadeTag", True, BoolValidator())
+    showFateTag = ConfigItem(
+        "Functions", "ShowFateTag", True, BoolValidator())
+    showStreakTag = ConfigItem(
+        "Functions", "ShowStreakTag", True, BoolValidator())
+    showHighWinRateTag = ConfigItem(
+        "Functions", "ShowHighWinRateTag", True, BoolValidator())
+    showSmurfTag = ConfigItem(
+        "Functions", "ShowSmurfTag", True, BoolValidator())
+    # 评分角标默认关：8.x 的分数看着像官方评价，其实是自算的，先让人自己选
+    showScoreTag = ConfigItem(
+        "Functions", "ShowScoreTag", False, BoolValidator())
+    showRoleTag = ConfigItem(
+        "Functions", "ShowRoleTag", True, BoolValidator())
+    showChampionTag = ConfigItem(
+        "Functions", "ShowChampionTag", True, BoolValidator())
+    showFlashTag = ConfigItem(
+        "Functions", "ShowFlashTag", True, BoolValidator())
+    showSoloTag = ConfigItem(
+        "Functions", "ShowSoloTag", False, BoolValidator())
+    # 浮层指标块里的团队三项：伤害 / 承伤 / 经济占比
+    showShareTag = ConfigItem(
+        "Functions", "ShowShareTag", True, BoolValidator())
+    showGoldShareTag = ConfigItem(
+        "Functions", "ShowGoldShareTag", False, BoolValidator())
+
     # BP 阶段在敌方卡上显示"谁克制他"
     enableChampionCounter = ConfigItem(
         "Functions", "EnableChampionCounter", True, BoolValidator())

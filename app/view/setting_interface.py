@@ -123,6 +123,8 @@ class SettingInterface(SeraphineInterface):
         # 克制数据源不再单独给开关：跟着 OP.GG 窗口的地区下拉走
         # （国服 -> 101，韩服/全部地区 -> OP.GG），两处设置容易打架，已经并掉
 
+        self.__initPlayerTagCards()
+
         self.opggGroup = SettingCardGroup(self.tr("OP.GG"),
                                           self.scrollWidget)
 
@@ -359,6 +361,81 @@ class SettingInterface(SeraphineInterface):
         self.__initLayout()
         self.__connectSignalToSlot()
 
+    def __initPlayerTagCards(self):
+        """玩家卡标签：四个分组、每项一个开关
+
+        为什么拆成四个组而不是一长串：这 13 项里「开黑 / 上局对手」回答的是
+        「这局他和我是什么关系」，「补位 / 绝活」回答的是「他这局会怎么打」，
+        「团队占比」是浮层里的数字 —— 混在一起用户没法判断自己该关哪个。
+
+        卡片只有两个角标位，所以开关控制的是「允许出现哪些」，排序固定在
+        `buildBadges` 里按信息价值排，不让用户去调顺序（调了也记不住）。
+        """
+        self.tagRelationGroup = SettingCardGroup(
+            self.tr("对局关系"), self.scrollWidget)
+        self.tagVerdictGroup = SettingCardGroup(
+            self.tr("战绩判断"), self.scrollWidget)
+        self.tagScoutGroup = SettingCardGroup(
+            self.tr("对局画像"), self.scrollWidget)
+        self.tagMetricGroup = SettingCardGroup(
+            self.tr("核心数据"), self.scrollWidget)
+
+        self.tagSelfCard = SwitchSettingCard(
+            Icon.PERSONAVAILABLE, self.tr("我"),
+            self.tr("自己那张卡右上角标一个「我」，永远排在最前"),
+            cfg.showSelfTag, self.tagRelationGroup)
+        self.tagPremadeCard = SwitchSettingCard(
+            Icon.TEAM, self.tr("预组队 · 开黑几排"),
+            self.tr("同队 2 人以上时标出人数，同组同色"),
+            cfg.showPremadeTag, self.tagRelationGroup)
+        self.tagFateCard = SwitchSettingCard(
+            Icon.CIRCLELINE, self.tr("上局对手 / 队友"),
+            self.tr("和这个人上一局是同队还是对位"),
+            cfg.showFateTag, self.tagRelationGroup)
+
+        self.tagStreakCard = SwitchSettingCard(
+            Icon.ARROWREPEAT, self.tr("连胜 / 连败"),
+            self.tr("连续 2 场以上才标"),
+            cfg.showStreakTag, self.tagVerdictGroup)
+        self.tagWinRateCard = SwitchSettingCard(
+            Icon.TROPHY, self.tr("高胜率"),
+            self.tr("近 20 场胜率 ≥ 60% 才亮"),
+            cfg.showHighWinRateTag, self.tagVerdictGroup)
+        self.tagSmurfCard = SwitchSettingCard(
+            Icon.EYES, self.tr("疑似小号 / 大腿"),
+            self.tr("等级低、排位场次少、胜率高，三条同时成立才提示"),
+            cfg.showSmurfTag, self.tagVerdictGroup)
+        self.tagScoreCard = SwitchSettingCard(
+            Icon.TEXTCHECK, self.tr("评分角标"),
+            self.tr("近 20 场四维评分 ≥ 7 才亮；评分是本地自算，不是官方评价"),
+            cfg.showScoreTag, self.tagVerdictGroup)
+
+        self.tagRoleCard = SwitchSettingCard(
+            Icon.SCALEFIT, self.tr("补位"),
+            self.tr("本局分路不是他最近最常打的位置"),
+            cfg.showRoleTag, self.tagScoutGroup)
+        self.tagChampionCard = SwitchSettingCard(
+            Icon.CERTIFICATE, self.tr("绝活英雄"),
+            self.tr("近 20 场这个英雄玩得多且胜率高"),
+            cfg.showChampionTag, self.tagScoutGroup)
+        self.tagFlashCard = SwitchSettingCard(
+            Icon.CHECKBOXFILL, self.tr("闪现异位"),
+            self.tr("D / F 习惯不稳定，只陈述事实，不判断是不是本人"),
+            cfg.showFlashTag, self.tagScoutGroup)
+        self.tagSoloCard = SwitchSettingCard(
+            Icon.CIRCLEMARK, self.tr("场均单杀"),
+            self.tr("只在数字够高时才提示，默认关掉落"),
+            cfg.showSoloTag, self.tagScoutGroup)
+
+        self.tagShareCard = SwitchSettingCard(
+            Icon.APPLIST, self.tr("团队三项占比"),
+            self.tr("伤害 / 承伤 / 经济占比，显示在点开卡片后的浮层里"),
+            cfg.showShareTag, self.tagMetricGroup)
+        self.tagGoldShareCard = SwitchSettingCard(
+            Icon.DOCUMENT, self.tr("经济占比"),
+            self.tr("浮层指标块的第九格，默认关掉落"),
+            cfg.showGoldShareTag, self.tagMetricGroup)
+
     def showEvent(self, event):
         """首帧再补一次开关文案
 
@@ -421,6 +498,20 @@ class SettingInterface(SeraphineInterface):
         self.aboutGroup.addSettingCard(self.aboutCard)
         self.aboutGroup.addSettingCard(self.safetyNoticeCard)
 
+        self.tagRelationGroup.addSettingCard(self.tagSelfCard)
+        self.tagRelationGroup.addSettingCard(self.tagPremadeCard)
+        self.tagRelationGroup.addSettingCard(self.tagFateCard)
+        self.tagVerdictGroup.addSettingCard(self.tagStreakCard)
+        self.tagVerdictGroup.addSettingCard(self.tagWinRateCard)
+        self.tagVerdictGroup.addSettingCard(self.tagSmurfCard)
+        self.tagVerdictGroup.addSettingCard(self.tagScoreCard)
+        self.tagScoutGroup.addSettingCard(self.tagRoleCard)
+        self.tagScoutGroup.addSettingCard(self.tagChampionCard)
+        self.tagScoutGroup.addSettingCard(self.tagFlashCard)
+        self.tagScoutGroup.addSettingCard(self.tagSoloCard)
+        self.tagMetricGroup.addSettingCard(self.tagShareCard)
+        self.tagMetricGroup.addSettingCard(self.tagGoldShareCard)
+
         # 七个分组一屏放不下，滚动条的解法是「越滚越不知道还有多少」；
         # 改成左侧二级导航，点哪个只显示哪一组（设计稿 S4）
         self.__groups = [
@@ -430,6 +521,7 @@ class SettingInterface(SeraphineInterface):
             ('04', '窗口与外观', self.personalizationGroup),
             ('05', '更新与关于', None),
             ('06', '日志', self.logGroup),
+            ('07', '玩家卡标签', 'tags'),
         ]
         groups = self.__groups
 
@@ -446,6 +538,8 @@ class SettingInterface(SeraphineInterface):
         for i, (code, title, group) in enumerate(groups):
             if group is None:
                 page, group = self.__updateAndAboutPage()
+            elif group == 'tags':
+                page, group = self.__playerTagPage()
             else:
                 page = self.__groupPage(group)
             self.stack.addWidget(page)
@@ -482,6 +576,25 @@ class SettingInterface(SeraphineInterface):
         layout.addWidget(group)
         layout.addStretch(1)
         return page
+
+    def __playerTagPage(self) -> tuple:
+        """玩家卡标签页：四组开关叠在一页，组头依次带编号
+
+        只有第一组挂 `setSerial` 的编号 —— 和「更新与关于」页一样的做法：
+        一页多个组时，编号只标在页首，不然四组各挂一个 07 看着像错了。
+        """
+        page = QWidget(self.stack)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 20)
+        layout.setSpacing(18)
+
+        for group in (self.tagRelationGroup, self.tagVerdictGroup,
+                      self.tagScoutGroup, self.tagMetricGroup):
+            layout.addWidget(group)
+
+        layout.addStretch(1)
+
+        return page, self.tagRelationGroup
 
     def __updateAndAboutPage(self) -> tuple:
         """更新与关于合成一页：一个卡片 + 一个链接卡，单独占一页太空"""

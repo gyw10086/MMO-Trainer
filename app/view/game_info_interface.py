@@ -31,6 +31,7 @@ from app.common import theme
 from app.common.signals import signalBus
 from app.components.base.paint import barTrack
 from app.components.layout_util import discardWidget
+from app.components.metric_block import MetricBlock
 from app.components.page_head import PageHead
 from app.components.player_card import Chip, PlayerCard, shortNumber
 from app.components.seraphine_interface import SeraphineInterface
@@ -619,35 +620,60 @@ class GamesFlyout(FlyoutViewBase):
         rank = card.get('rank') or {}
         rankText = f"{rank.get('tier', '')}{rank.get('division', '')}".strip()
         winRate = card.get('winRate')
+        meta = card.get('meta') or {}
+        lastSeen = formatLastSeen(meta.get('lastSeen'))
+
+        # 标题行：名字 + 段位 + 我 + 右侧「遇见」
+        #
+        # 「遇见 N 次」原来自己占一整行、放在标题下面，跟「胜率 · KDA」那行
+        # 抢注意力。它对身份有意义、对数据没意义，压到标题行右端更合适。
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
 
         title = QLabel(name + (f" #{card['tagLine']}" if card.get('tagLine')
                                else ''), self)
         title.setStyleSheet(f"QLabel {{ {font(13, True)} color: {color('text')}; }}")
+        head.addWidget(title)
+
+        if rankText:
+            head.addWidget(Chip(rankText, 'default', self))
+
+        if card.get('isSelf'):
+            head.addWidget(Chip('我', 'muted', self))
+
+        head.addStretch(1)
+
+        if meta.get('total') and cfg.get(cfg.showFateTag):
+            seen = QLabel(
+                f"遇见 {meta['total']} 次 · 同队 {meta['ally']} / "
+                f"对手 {meta['enemy']}", self)
+            seen.setStyleSheet(
+                f"QLabel {{ {font(10)} color: {color('brand')}; }}")
+
+            if lastSeen:
+                seen.setToolTip(f'最近一次：{lastSeen}')
+
+            head.addWidget(seen)
+
+        layout.addLayout(head)
 
         subtitle = QLabel(' · '.join(filter(None, [
-            rankText,
             f"胜率 {winRate}%" if winRate is not None else '',
             f"KDA {card.get('kdaValue', 0):.1f}" if card.get('kdaValue') else '',
         ])), self)
         subtitle.setStyleSheet(
             f"QLabel {{ {font(11)} color: {color('textMuted')}; }}")
 
-        layout.addWidget(title)
-
         if subtitle.text():
             layout.addWidget(subtitle)
 
-        meta = card.get('meta') or {}
-        lastSeen = formatLastSeen(meta.get('lastSeen'))
+        # 核心数据块：8 项默认、团队三项与经济占比跟设置开关走
+        metrics = (card.get('scout') or {}).get('metrics') or {}
 
-        if meta.get('total'):
-            seen = QLabel(
-                f"遇见 {meta['total']} 次 · 同队 {meta['ally']} / "
-                f"对手 {meta['enemy']}" + (f" · {lastSeen}" if lastSeen else ''),
-                self)
-            seen.setStyleSheet(
-                f"QLabel {{ {font(10)} color: {color('brand')}; }}")
-            layout.addWidget(seen)
+        if metrics.get('games'):
+            layout.addSpacing(2)
+            layout.addWidget(MetricBlock(metrics, self))
 
         if card.get('puuid'):
             layout.addSpacing(2)

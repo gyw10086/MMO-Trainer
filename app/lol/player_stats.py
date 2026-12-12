@@ -67,6 +67,10 @@ MIN_BASELINE = 5
 # 侦查卡默认看多少场
 SCOUT_WINDOW = 20
 
+# 浮层指标块看多少场。比基线窗口小：指标块是「这个人最近什么样」，
+# 20 场已经能抹平一两局送人头，再多会让「最近状态」变成「历史平均」
+METRIC_WINDOW = 20
+
 # 对局画像标签的最低样本量。卡片最多只放两个角标，宁可少报也不能拿
 # 三五场就给人扣「补位 / 绝活 / 闪现异位」的帽子。
 TRAIT_MIN_GAMES = 8
@@ -217,6 +221,134 @@ def rowsOf(rawGames, puuid, limit=0) -> list:
             break
 
     return rows
+
+
+# ------------------------------------------------------------ 浮层指标块
+def _teamOf(game, participant) -> list:
+    """这局的同一队 5 人
+
+    算不了占比时返回空列表而不是整局：拿整局当分母会把每个人的占比都压到
+    「十人份」，比不显示更糟。
+    """
+    teamId = (participant or {}).get('teamId')
+
+    if teamId is None:
+        return []
+
+    return [mate for mate in game.get('participants') or []
+            if mate.get('teamId') == teamId]
+
+
+def _share(participant, mates, key) -> float:
+    total = sum(float(mate.get(key) or 0) for mate in mates)
+
+    return (float(participant.get(key) or 0) / total) if total > 0 else 0.0
+
+
+def metricSummary(rawGames, puuid, window=METRIC_WINDOW) -> dict:
+    """近 N 场的核心数据，给玩家卡浮层那块 2×4 指标用
+
+    三件事值得说明：
+
+    1. **按局算完再平均**，不是先加总再除。一局 15 分钟的投降局和一局 40 分钟
+       的拉锯局放进同一次除法，会把「每分钟」类指标带偏。
+    2. **团队占比要整局 10 人的数据**，所以从原始对局算，不能复用 `summary`
+       里已经算好的数字（那边只有本人）。
+    3. 缺什么返回 0，不返回 None —— 调用方用 `if metrics['vision']` 判空就够。
+
+    @return: {'games', 'winRate', 'score', 'kda', 'farm', 'vision',
+              'damageGold', 'killParticipation', 'damageShare',
+              'takenShare', 'goldShare'}
+    """
+    # 延迟导入：tools 在模块顶层依赖本模块，这里再 import 会成环
+    from app.lol.tools import gameScore
+
+    samples = []
+
+    for raw in rawGames or []:
+        game = innerGame(raw)
+        participant = participantOf(game, puuid)
+
+        if not participant:
+            continue
+
+        # 重开/秒退局没有参考价值：时长 0、伤害 0，会把每分钟指标拉成 0
+        if (participant.get('gameEndedInEarlySurrender')
+                or minutesOf(participant) < 5):
+            continue
+
+        minutes = minutesOf(participant)
+        mates = _teamOf(game, participant)
+
+        kills = participant.get('kills') or 0
+        deaths = participant.get('deaths') or 0
+        assists = participant.get('assists') or 0
+        farm = ((participant.get('totalMinionsKilled') or 0)
+                + (participant.get('neutralMinionsKilled') or 0))
+        damage = participant.get('totalDamageDealtToChampions') or 0
+        gold = participant.get('goldEarned') or 0
+        taken = participant.get('totalDamageTaken') or 0
+        teamKills = sum(float(mate.get('kills') or 0) for mate in mates)
+
+        samples.append({
+            'win': bool(participant.get('win')),
+            'score': gameScore(kills, deaths, assists, damage, farm,
+                               int(participant.get('timePlayed') or 0)),
+            'kda': (kills + assists) / max(1, deaths),
+            'farm': farm / minutes,
+            'vision': (participant.get('visionScore') or 0) / minutes,
+            'damageGold': (damage / gold) if gold > 0 else 0.0,
+            'killParticipation': ((kills + assists) / teamKills
+                                  if teamKills > 0 else 0.0),
+            'damageShare': _share(participant, mates,
+                                  'totalDamageDealtToChampions'),
+            'takenShare': _share(participant, mates, 'totalDamageTaken'),
+            'goldShare': _share(participant, mates, 'goldEarned'),
+            'queueId': game.get('queueId') or 0,
+        })
+
+        if window and len(samples) >= window:
+            break
+
+    if not samples:
+        return {'games': 0}
+
+    total = len(samples)
+
+    def mean(key, skip=()):
+        values = [sample[key] for sample in samples
+                  if not sample.get('queueId') in skip]
+
+        return sum(values) / len(values) if values else 0.0
+
+    def ratio(key):
+        """占比类封顶 1.0
+
+        正常一局里队友数据齐全，不会超过 100%；但观战/重连拿到的对局偶尔
+        只有半队的人，分母偏小就会算出 150% —— 与其显示一个不可能的数，
+        不如按 100% 处理。
+        """
+        return min(1.0, mean(key))
+
+    # 大乱斗没有视野这回事：`visionScore` 恒为 0，算进去会显示「视野崩盘」
+    pve = [sample for sample in samples
+           if (sample.get('queueId') or 0) not in ARAM_QUEUES]
+    vision = (sum(sample['vision'] for sample in pve) / len(pve)
+              if pve else 0.0)
+
+    return {
+        'games': total,
+        'winRate': sum(1 for sample in samples if sample['win']) / total,
+        'score': mean('score'),
+        'kda': mean('kda'),
+        'farm': mean('farm'),
+        'vision': vision,
+        'damageGold': mean('damageGold'),
+        'killParticipation': ratio('killParticipation'),
+        'damageShare': ratio('damageShare'),
+        'takenShare': ratio('takenShare'),
+        'goldShare': ratio('goldShare'),
+    }
 
 
 # ------------------------------------------------------------------ 基线

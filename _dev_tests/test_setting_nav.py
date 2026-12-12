@@ -70,7 +70,7 @@ def main():
           f'{nav.width()} vs {SI.NAV_WIDTH}')
 
     buttons = view.navButtons
-    check('六个导航按钮', len(buttons) == 6, len(buttons))
+    check('七个导航按钮', len(buttons) == 7, len(buttons))
     check('按钮 128 = 160 - 左右各 16',
           all(b.width() == 128 for b in buttons),
           [b.width() for b in buttons])

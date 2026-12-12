@@ -114,14 +114,14 @@ from app.view.setting_interface import SettingInterface  # noqa: E402
 page = SettingInterface()
 page.show()
 settle()
-check('六个分组按钮', len(page.navButtons) == 6, len(page.navButtons))
-check('六页堆栈', page.stack.count() == 6, page.stack.count())
+check('七个分组按钮（多了玩家卡标签）', len(page.navButtons) == 7, len(page.navButtons))
+check('七页堆栈', page.stack.count() == 7, page.stack.count())
 check('默认第一组', page.stack.currentIndex() == 0)
 page.navButtons[4].click()
 settle()
 check('点「更新与关于」切到第 5 页', page.stack.currentIndex() == 4, page.stack.currentIndex())
 check('只有当前按钮是选中态',
-      [b.isChecked() for b in page.navButtons] == [False, False, False, False, True, False],
+      [b.isChecked() for b in page.navButtons] == [False, False, False, False, True, False, False],
       [b.isChecked() for b in page.navButtons])
 
 print('生涯英雄筛选')

@@ -224,7 +224,18 @@ class CardTraitsTest(unittest.TestCase):
         games[1]['flashSlot'] = 'F'
         games[2]['flashSlot'] = 'F'
 
-        card = cardFromSummoner(self.info(games), 'blue')
+        # 场均单杀在设置里默认关（只当详情里的一行），这条用例验证「开起来
+        # 之后四类标签都进 card」，所以临时把开关打开再还原。
+        from app.common.config import cfg
+
+        saved = cfg.get(cfg.showSoloTag)
+        cfg.set(cfg.showSoloTag, True)
+
+        try:
+            card = cardFromSummoner(self.info(games), 'blue')
+        finally:
+            cfg.set(cfg.showSoloTag, saved)
+
         traits = traitMap(card['scout']['traits'])
 
         self.assertIn('role', traits)
