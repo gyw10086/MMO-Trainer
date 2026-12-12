@@ -103,12 +103,16 @@ def positionText(game: dict) -> str:
 
 
 def damageText(value) -> str:
-    """19400 → 19.4k；不到一千直接给整数"""
+    """19400 → 19.4k；不到一千直接给整数
+
+    阈值必须是 1000 而不是 10000：伤害普遍在 5k–30k 之间，用 10000 时
+    「7517 / 6152」会和「23.0k / 18.8k」挤在同一列里，一列数字宽窄不一。
+    """
     try:
         value = int(value or 0)
     except (TypeError, ValueError):
         return '--'
-    if value >= 10000:
+    if value >= 1000:
         return f'{value / 1000:.1f}k'
     return str(value)
 

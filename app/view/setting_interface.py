@@ -176,8 +176,7 @@ class SettingInterface(SeraphineInterface):
             parent=self.logGroup)
         self.viewLogCard = PushSettingCard(
             self.tr("打开"), Icon.DOCUMENT, self.tr("日志文件"),
-            self.
-            tr("Open log directory"),
+            self.tr("打开日志所在目录"),
             self.logGroup)
         self.viewLogCard.button.setFixedWidth(100)
 
@@ -193,9 +192,8 @@ class SettingInterface(SeraphineInterface):
             parent=self.generalGroup)
         self.deleteResourceCard = PushSettingCard(
             self.tr("删除"), Icon.DELETE, self.tr("清理缓存"),
-            self.
-            tr("Delete all game resources (Apply it when game resources update)"
-               ), self.generalGroup)
+            self.tr("删掉已下载的游戏资源，游戏资源更新后再点这个"),
+            self.generalGroup)
 
         self.deleteResourceCard.button.setFixedWidth(100)
         self.deleteResourceCard.button.setStyleSheet(

@@ -347,3 +347,38 @@ QScrollArea > QWidget > QWidget {
     background-color: @bg-window@;
     border: none;
 }
+
+/* ── 「我的关注」那颗裸 QScrollArea 的滚动条 ──
+   全站其它列表都是 qfluentwidgets 的 SmoothScrollArea（自绘浮层滑块），
+   只有这一颗是裸 QScrollArea（要它扣宽度，别压住卡片右边的连胜徽标）。
+   不写这段的话，深色下露出来的是 Windows 原生滚动条：白边框 + 上下箭头 +
+   棋盘格槽底，和整站风格完全不是一套。按对象名收窄，别碰自绘的那几个。 */
+QScrollArea#favoritesScroll QScrollBar:vertical {
+    background: transparent;
+    border: none;
+    width: 8px;
+    margin: 0;
+}
+
+QScrollArea#favoritesScroll QScrollBar::handle:vertical {
+    background: @border-strong@;
+    min-height: 28px;
+    border-radius: @r-xs@;
+    margin: 1px;
+}
+
+QScrollArea#favoritesScroll QScrollBar::handle:vertical:hover {
+    background: @text-tertiary@;
+}
+
+QScrollArea#favoritesScroll QScrollBar::add-line:vertical,
+QScrollArea#favoritesScroll QScrollBar::sub-line:vertical {
+    height: 0;
+    border: none;
+    background: transparent;
+}
+
+QScrollArea#favoritesScroll QScrollBar::add-page:vertical,
+QScrollArea#favoritesScroll QScrollBar::sub-page:vertical {
+    background: transparent;
+}

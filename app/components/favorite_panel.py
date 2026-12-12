@@ -390,13 +390,18 @@ class FavoritePanel(QWidget):
         self.hint.setObjectName('favoritePanelEmpty')
 
         # 竖向列表的容器：宽高都由 QScrollArea 分配（widgetResizable），
-        # 自己 adjustSize 那条路走不通 —— 里面全是定高卡片，撑不出一个宽度来
+        # 自己 adjustSize 那条路走不通 —— 里面全是定高卡片，撑不出一个宽度来。
+        # 这里保留裸 QScrollArea 是有意的：它会把竖向滚动条的宽度从视口里扣掉，
+        # 卡片不会被滚动条盖住（换成 qfluentwidgets 的 SmoothScrollArea 是浮层
+        # 滚动条，256 宽的侧栏里会压到最右边的「连败 3」徽标）。
+        # 它的外观由 components.qss 里 `QScrollArea#favoritesScroll` 那段统一成令牌色。
         self.body = QWidget()
         self.bodyLayout = QVBoxLayout(self.body)
         self.bodyLayout.setContentsMargins(0, 0, 0, 0)
         self.bodyLayout.setSpacing(6)
 
         self.scroll = QScrollArea(self)
+        self.scroll.setObjectName('favoritesScroll')
         # 这一行就是上一版空白的根因：widgetResizable(False) 时没人给 body 定尺寸，
         # body 停在 0×0，父级 0 宽高把卡片全裁掉了
         self.scroll.setWidgetResizable(True)

@@ -157,9 +157,7 @@ class StartInterface(SeraphineInterface):
     def __showLolClientPathErrorInfo(self):
         InfoBar.error(
             title=self.tr("路径无效"),
-            content=self.
-            tr('Please set the correct directory of the LOL client in the setting page'
-               ),
+            content=self.tr('请在设置页里指向正确的英雄联盟客户端目录'),
             orient=Qt.Vertical,
             isClosable=True,
             position=InfoBarPosition.BOTTOM_RIGHT,
