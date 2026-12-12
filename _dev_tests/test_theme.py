@@ -84,6 +84,26 @@ for label, palette in (('深色', DARK), ('浅色', LIGHT)):
     ratio = contrast(palette['brand'], palette['bg0'])
     check(f'{label}: 品牌黄 / 页面底色 >= 3', ratio >= 3, f'{ratio:.1f}')
 
+print('段位色')
+
+_rankKeys = [k for k in DARK if k.startswith('rank') and k.endswith('Ink')]
+
+check('11 个段位墨色齐全', len(_rankKeys) == 11, len(_rankKeys))
+
+for _key in _rankKeys:
+    for _label, _palette in (('深色', DARK), ('浅色', LIGHT)):
+        _ratio = contrast(_palette[_key], _palette['bgCard'])
+        check(f'{_label}: {_key} 在卡片底上 >= 4.5', _ratio >= 4.5,
+              f'{_palette[_key]} -> {_ratio:.2f}')
+
+# 徽章填充是**色块**不是文字，不适用 4.5:1；只要和卡片底能分出边界即可。
+# 浅色下银/金/铂/翠/王者这几个本来就偏亮（设计图同值，QA 已过），阈值取 1.4。
+for _key in [k for k in DARK if k.startswith('rank') and not k.endswith('Ink')]:
+    for _label, _palette in (('深色', DARK), ('浅色', LIGHT)):
+        _ratio = contrast(_palette[_key], _palette['bgCard'])
+        check(f'{_label}: {_key} 徽章填充与卡片底可分辨 >= 1.4', _ratio >= 1.4,
+              f'{_palette[_key]} -> {_ratio:.2f}')
+
 print('组排色')
 
 check('两套色板不重复',

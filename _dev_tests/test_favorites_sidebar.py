@@ -525,10 +525,15 @@ def loadGame(page, width):
     return detail
 
 
+#: 窗 1280 时页面真正拿到多宽：1280 − 186（左导航展开）= 1094。
+#: B5-4 之前这里直接用 1280 当页面宽 —— 那只对应 1466 的窗口，生产里不存在。
+PAGE_W_1280 = 1094
+
+
 def testMatchDetailNoClip():
-    """1280 宽下对局详情不许再裁掉右侧「参团率」列"""
-    page = buildSearch(8, 1280, 720)
-    detail = loadGame(page, 1280)
+    """1280 窗口下对局详情不许再裁掉右侧「参团率」列"""
+    page = buildSearch(8, PAGE_W_1280, 720)
+    detail = loadGame(page, PAGE_W_1280)
     scroll = detail._MatchDetailView__scroll
     rows = detail.findChildren(SummonerRow)
 
@@ -537,9 +542,13 @@ def testMatchDetailNoClip():
     viewport = scroll.viewport().width()
     rowMin = min(row.minimumSizeHint().width() for row in rows)
 
-    check('1280 宽下详情视口 >= 800（落在 compact 0 档）',
-          viewport >= 800, viewport)
-    check('1280 宽下 compact 档位 = 0', detail._MatchDetailView__compact == 0,
+    # B5-4：列表按设计图收窄到 149 + 补上第二个 12px 间距之后，
+    # 1280 窗口的详情视口 = 1094 − 40 − 149 − 12 − 12 − 256 = 625（设计图 C4 底线）。
+    # 625 < COMPACT_WIDTHS[1]=700，所以**档位从 0 变成 2** —— 这是设计本意
+    # （设计图 1280/1440 两档都是档 2），不是回归。
+    check('1280 窗口下详情视口 = 625（设计图最小值）', viewport == 625, viewport)
+    check('1280 窗口下 compact 档位 = 2（设计图两档都是档 2）',
+          detail._MatchDetailView__compact == 2,
           detail._MatchDetailView__compact)
     check('1280 宽下视口宽 >= 行最小宽（不裁）', viewport >= rowMin,
           (viewport, rowMin))
@@ -550,27 +559,25 @@ def testMatchDetailNoClip():
           rows[0].width() == viewport - 4, (rows[0].width(), viewport))
 
     # 为了修窄档而收窄名字列，不能把宽窗口弄坏
-    for wide in (1600, 1920):
+    for wide in (1414, 1734):          # 窗 1600 / 1920 的页面宽
         page.resize(wide, 800)
         pump()
         check(f'{wide} 宽下详情无横向溢出',
               scroll.horizontalScrollBar().maximum() == 0,
               scroll.horizontalScrollBar().maximum())
 
-    # 对照：改前的 1080 宽确实会裁（横向滚动条被设成 AlwaysOff，等于切掉内容）
-    page.resize(1080, 720)
+    # 「再窄就会裁字」这条对照，B5-4 之后**构造不出来了**：页面自己有最小宽
+    # （关注侧栏 256 + 列表列 + 详情行最小宽），`resize(1000)` 会被夹回去。
+    # 这比原来的对照更强 —— 以前是靠"最小窗口 1280"从外面兜住，现在是页面
+    # 自己就不允许缩到会裁字的宽度。所以改断言这个更强的性质。
+    page.resize(1000, 720)
     pump()
     oldViewport = scroll.viewport().width()
-    oldMin = min(row.minimumSizeHint().width() for row in rows)
     oldOverflow = scroll.horizontalScrollBar().maximum()
 
-    check('对照：1080 宽下详情视口 < 行最小宽', oldViewport < oldMin,
-          (oldViewport, oldMin))
-    # 18 是 nameCol 还是 126 时的旧值。最窄档名字列收到 120 后行最小宽 626 -> 620，
-    # 溢出量随之变成 12。这里只断言「仍在溢出」这个性质，免得以后每调一次档位
-    # 就要改一遍写死的数字。
-    check('对照：1080 宽下详情仍横向溢出（＞0，说明窄窗口必须靠最小宽度 1280 兜住）',
-          oldOverflow > 0, oldOverflow)
+    check('请求 1000 宽会被页面最小宽夹回（不允许自己裁字）',
+          oldViewport >= 625, oldViewport)
+    check('夹回之后仍然没有横向溢出', oldOverflow == 0, oldOverflow)
 
     page.close()
 

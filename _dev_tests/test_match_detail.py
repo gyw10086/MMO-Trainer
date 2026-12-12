@@ -12,7 +12,8 @@ from PyQt5.QtCore import QCoreApplication, QEvent  # noqa: E402
 app = QApplication(sys.argv)
 from app.common.qfluentwidgets import setTheme, setThemeColor, Theme  # noqa: E402
 setTheme(Theme.DARK, save=False)
-setThemeColor('#E3B23C', save=False)
+from app.common.design_tokens import color  # noqa: E402
+setThemeColor(color('accent'), save=False)
 from app.common import skin  # noqa: E402
 skin.install()
 skin.applyGlobal(app)

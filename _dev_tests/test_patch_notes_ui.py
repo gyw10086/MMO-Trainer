@@ -241,7 +241,10 @@ class RealShapeBadgeTest(_BadgeCase):
         badge = self.feed(data)
         sheet = badge.styleSheet()
 
-        self.assertIn(f'color: {BRAND}', sheet)
+        # B5-1：角标正文是 9px 小字，品牌色改走墨色档（`accentInk`）——
+        # 浅色下 `#007AFF` 在卡片底上只有 3.59:1，墨色 5.57。语义没变：
+        # 仍然是"品牌蓝"这一支，而不是红色。
+        self.assertIn(f'color: {color("accentInk")}', sheet)
         self.assertNotIn(f'color: {RED}', sheet)
 
     def test_badge_tooltip_says_current_version(self):
@@ -279,6 +282,37 @@ class ClassicCategoryUiTest(unittest.TestCase):
 
         self.assertIn('经典模式', FILTERS)
         self.assertIn('系统', FILTERS)
+
+
+class CategoryToneTest(unittest.TestCase):
+    """四条公告的分类角标统一中性色
+
+    B1 换肤把 `brand` 并进 `accent`（黄 -> 蓝）之后，原来的
+    「英雄=红 / 装备=brand / 系统=accent / 经典模式=accent」会变成
+    **一红三蓝**，红色还正好撞上「负」的语义色 —— 比换肤前更难分辨。
+    正确解是分类不拿亮色编码：四类统一中性，靠「英雄」「装备」「经典模式」
+    「系统」这四个不同的字面本身区分。这条用例守住那次退化。
+    """
+
+    def test_all_kinds_are_neutral(self):
+        from app.components.patch_news import KIND_TONE
+
+        self.assertEqual(set(KIND_TONE), {'英雄', '装备', '经典模式', '系统'})
+        # B5-1：`neutral`(#6E7585/#8A919C) 当 9px 小字是 3.65 / 2.84，两套主题都不达标；
+        # 换成 `neutralInk` —— 它仍然是**中性**（字色 = textSecondary），
+        # 不是语义亮色。这条用例守的是"分类不许拿亮色编码"，不是具体哪个中性档。
+        self.assertEqual(set(KIND_TONE.values()), {'neutralInk'},
+                         f'分类角标不许再用语义亮色: {KIND_TONE}')
+
+    def test_badge_uses_neutral_not_semantic_colour(self):
+        from app.components.patch_news import KIND_TONE, MicroBadge
+
+        badge = MicroBadge('英雄', KIND_TONE['英雄'])
+        sheet = badge.styleSheet()
+
+        self.assertIn(f'color: {color("textSub")}', sheet)
+        self.assertNotIn(f'color: {color("red")}', sheet)
+        self.assertNotIn(f'color: {color("accent")}', sheet)
 
 
 class DegradedBadgeTest(_BadgeCase):

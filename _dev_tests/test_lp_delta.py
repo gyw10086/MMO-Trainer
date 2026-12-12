@@ -257,7 +257,8 @@ def testZeroDelta():
     # 0 分和「查不到」不能是同一个颜色：一个是有数据没变化，一个是没数据
     check('0 分用 textSub（不是 textMuted）',
           deltaTone(0) == color('textSub'), deltaTone(0))
-    check('正数用 win 色', deltaTone(22) == color('win'), deltaTone(22))
+    # B5-3：胜点是 9~11px 小字，走墨色档（浅色下 win 只有 3.72）
+    check('正数用 winInk 色', deltaTone(22) == color('winInk'), deltaTone(22))
     check('负数用 red 色', deltaTone(-18) == color('red'), deltaTone(-18))
     check('没数据用 textMuted', deltaTone(None) == color('textMuted'),
           deltaTone(None))

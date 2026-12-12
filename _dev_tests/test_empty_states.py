@@ -223,11 +223,26 @@ if state is not None:
     available = recordsPanel.height() - 30 - 1 - 20 - 24
     check('空态吃掉整个列表区（不留死白）', state.height() >= available - 4,
           f'{state.height()} / {available}')
-    title = state.findChild(QLabel, 'stateTitle')
-    hint = state.findChild(QLabel, 'stateHint')
-    center = (title.geometry().center().y()
-              + hint.geometry().center().y()) / 2
-    check('空文案垂直居中',
+    def groupCenter(node):
+        """「图标 + 标题 + 说明」整组的中线
+
+        B5-4b 起状态可能带 64 圆图标：**居中说的是整组**，不是文字块。
+        只量标题+说明会在有图标时偏下 38px（曾经的失败）。
+        """
+        labels = [node.findChild(QLabel, n) for n in
+                  ('stateGlyph', 'stateTitle', 'stateHint')]
+        shown = [l for l in labels if l is not None and l.isVisible()]
+
+        if not shown:
+            return node.height() / 2
+
+        top = min(l.geometry().top() for l in shown)
+        bottom = max(l.geometry().bottom() for l in shown)
+
+        return (top + bottom) / 2
+
+    center = groupCenter(state)
+    check('空态整组（图标+文案）垂直居中',
           abs(center - state.height() / 2) <= 12,
           f'{center} vs {state.height() / 2}')
     check('空态没有固定高度（能被拉伸）', state.maximumHeight() != state.height(),
@@ -558,10 +573,13 @@ check('空态用的是三态控件', isinstance(emptyHint, EmptyState),
 check('空态占满侧栏（不再是一行贴顶的文字）',
       emptyHint.height() >= emptyPanel.height() - 40,
       f'{emptyHint.height()} / {emptyPanel.height()}')
-title = emptyHint.findChild(QLabel, 'stateTitle')
-hint = emptyHint.findChild(QLabel, 'stateHint')
-center = (title.geometry().center().y() + hint.geometry().center().y()) / 2
-check('侧栏空态文案垂直居中',
+labels = [emptyHint.findChild(QLabel, n) for n in
+          ('stateGlyph', 'stateTitle', 'stateHint')]
+shown = [l for l in labels if l is not None and l.isVisible()]
+center = ((min(l.geometry().top() for l in shown)
+           + max(l.geometry().bottom() for l in shown)) / 2
+          if shown else emptyHint.height() / 2)
+check('侧栏空态整组（图标+文案）垂直居中',
       abs(center - emptyHint.height() / 2) <= 14,
       f'{center} vs {emptyHint.height() / 2}')
 check('有人时不显示空态', not fullPanel.hint.isVisible())

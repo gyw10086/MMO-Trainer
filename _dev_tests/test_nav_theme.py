@@ -19,7 +19,7 @@
 
 这里锁住四件事：
 
-* 深浅两套下，未选中项的像素都等于当前主题的 bg0（不是写死的浅灰）
+* 深浅两套下，未选中项的像素都等于当前主题的 bg1/侧栏色（不是写死的浅灰）
 * 容器 / 项 / 分割线用同一套调色板 —— 整张导航图里不出现系统默认浅灰
 * 双向切换都成立（LIGHT → DARK → LIGHT → DARK）
 * 调色板层也跟着主题重算，且钩子在 `update()` 之前跑
@@ -45,7 +45,8 @@ from app.common.qfluentwidgets import (                           # noqa: E402
     Theme, setThemeColor, NavigationInterface, NavigationItemPosition,
     FluentIcon)
 
-setThemeColor('#E3B23C', save=False)
+from app.common.design_tokens import color  # noqa: E402
+setThemeColor(color('accent'), save=False)
 
 from app.common import skin                                       # noqa: E402
 
@@ -55,7 +56,7 @@ from app.common import nav_skin, theme                            # noqa: E402
 from app.common.design_tokens import color                        # noqa: E402
 from app.components.avatar_widget import NavigationAvatarWidget    # noqa: E402
 from qfluentwidgets.components.navigation.navigation_widget import (  # noqa: E402
-    NavigationWidget, NavigationTreeItem)
+    NavigationAvatarWidget, NavigationWidget, NavigationTreeItem)
 from qfluentwidgets.components.navigation.navigation_interface import (  # noqa: E402
     NavigationInterface as _NavInterface)
 
@@ -110,6 +111,8 @@ def buildNav():
         avatar='app/resource/images/game.png', name='示例召唤师')
     nav.addWidget(routeKey='avatar', widget=avatar, position=bottom)
 
+    # 主窗口里的 __initNavigation（内缩画在 nav_skin._paint_button 里，
+    # 布局 margin 仍是原来的 0/1）
     for layout in (nav.panel.scrollLayout, nav.panel.bottomLayout):
         layout.setContentsMargins(0, 0, 1, 0)
 
@@ -130,11 +133,36 @@ def settle(times=8):
         app.processEvents()
 
 
+def onBackground(token: str, background: str) -> str:
+    """把带 alpha 的令牌色（#AARRGGBB）合成到不透明背景上，得到实际像素色
+
+    B1 起 `line` / `border` 这类描边是 rgba 令牌（design 要求描边半透明，
+    这样叠在卡片或窗口上都自然），而 `QImage.pixelColor()` 拿到的是合成后的
+    不透明值 —— 直接比字符串必然不等，所以先算一次合成。
+    """
+    fg = (token or '').lstrip('#')
+    bg = (background or '').lstrip('#')[-6:]      # 背景只需后 6 位
+
+    if len(fg) != 8:
+        return '#' + fg.lower()
+
+    alpha = int(fg[:2], 16) / 255.0
+    out = []
+
+    for i, j in ((2, 0), (4, 2), (6, 4)):
+        mixed = int(fg[i:i + 2], 16) * alpha + int(bg[j:j + 2], 16) * (1 - alpha)
+        out.append(int(round(mixed)))
+
+    return '#%02x%02x%02x' % tuple(out)
+
+
 def itemProbes(nav):
     """每个可见导航项的取样点
 
-    x=6 落在图标（11.5~27.5）左边、选中强调条（0~2）右边，不会读到文字或图标；
-    y 取中线。这样拿到的就是「项这一层的底色」本身。
+    x=+14：B2 起选中胶囊是「项 rect 左右各内缩 8」画的，所以 +8..+19.5
+    这一段是**胶囊内部、图标左边**的纯底色区 —— 选中项读到 bg3，
+    未选中项读到 bg1，两者都不会踩到图标（胶囊内 11.5 起）或圆角抗锯齿。
+    y 取中线。
     """
     out = []
 
@@ -142,18 +170,24 @@ def itemProbes(nav):
         if not item.isVisible() or item.width() < 40 or item.height() < 20:
             continue
 
+        # 头像项画的是图片（启动英雄联盟那一项），取样点会读到头像像素，
+        # 那和「项这一层的底色」无关
+        if isinstance(item, NavigationAvatarWidget):
+            continue
+
         point = item.mapTo(nav, item.rect().topLeft())
-        out.append((item, point.x() + 6, point.y() + item.height() // 2))
+        out.append((item, point.x() + 14, point.y() + item.height() // 2))
 
     return out
 
 
-def leftStripe(img, x0=4, x1=9):
-    """导航项里「纯底色」的一条窄带
+def leftStripe(img, x0=3, x1=7):
+    """导航容器左侧的「纯容器底色」窄带
 
-    避开了左侧强调条（0~2）和图标（11.5~27.5），也避开了文字 ——
-    这一带每一行都应该是底色（选中项是 bg3，其余是 bg0，分割线行是 line），
-    出现别的颜色就说明项这一层垫了别的东西（比如 QPalette 的系统浅灰）。
+    B2 起导航项左右各内缩 8，所以 0~7 这一段**永远**是容器底色（bg1），
+    分隔线行是 line。取样带收在 3~6（不含 x=7 的过渡像素）：
+    胶囊的圆角在 x=8 处有抗锯齿过渡色，扫进去会让断言误报。
+    这一带出现别的颜色就说明项这一层垫了别的东西（比如 QPalette 的系统浅灰）。
     """
     seen = set()
 
@@ -189,16 +223,16 @@ for tag, target in (('LIGHT', Theme.LIGHT), ('DARK', Theme.DARK),
     theme.applyTheme(target)
     settle()
     img = nav.grab().toImage()
-    bg0 = color('bg0').lower()
+    bg1 = color('bg1').lower()
     bg3 = color('bg3').lower()
-    line = color('line').lower()
+    line = onBackground(color('line'), color('bg1'))
 
     rows = []
     for item, x, y in itemProbes(nav):
         rows.append((item, img.pixelColor(x, y).name().lower()))
 
     stripe = leftStripe(img)
-    snapshot[tag] = (bg0, bg3, rows, stripe, dominant(img), img)
+    snapshot[tag] = (bg1, bg3, rows, stripe, dominant(img), img)
 
     unselected = [(i, px) for i, px in rows if not i.isSelected]
     selected = [(i, px) for i, px in rows if i.isSelected]
@@ -206,22 +240,22 @@ for tag, target in (('LIGHT', Theme.LIGHT), ('DARK', Theme.DARK),
     check(f'{tag}: 采到了导航项', len(rows) >= 8, f'{len(rows)} 个')
     check(f'{tag}: 选中项存在（容器和项都进了采集）', len(selected) >= 1,
           f'{len(selected)} 个')
-    check(f'{tag}: 未选中项底色 = 当前主题 bg0',
-          bool(unselected) and all(px == bg0 for _, px in unselected),
+    check(f'{tag}: 未选中项底色 = 当前主题 bg1（侧栏色）',
+          bool(unselected) and all(px == bg1 for _, px in unselected),
           str([px for _, px in unselected]))
     check(f'{tag}: 选中项底色 = 当前主题 bg3',
           bool(selected) and all(px == bg3 for _, px in selected),
           str([px for _, px in selected]))
-    check(f'{tag}: 整张导航图的主色是 bg0', dominant(img) == bg0, dominant(img))
-    check(f'{tag}: 窄带里只有 bg0 / bg3 / line（没垫系统浅灰）',
-          stripe <= {bg0, bg3, line}, str(sorted(stripe - {bg0, bg3, line})))
+    check(f'{tag}: 整张导航图的主色是 bg1（侧栏色）', dominant(img) == bg1, dominant(img))
+    check(f'{tag}: 窄带里只有 bg1 / bg3 / line（没垫系统浅灰）',
+          stripe <= {bg1, bg3, line}, str(sorted(stripe - {bg1, bg3, line})))
     check(f'{tag}: 系统默认浅灰彻底不出现（用户看到的那条 #F0F0F0）',
           not (stripe & BAD_GRAYS), str(sorted(stripe & BAD_GRAYS)))
 
 light = snapshot['LIGHT']
 dark = snapshot['DARK']
 
-check('深浅两套的 bg0 不同', light[0] != dark[0], f'{light[0]} / {dark[0]}')
+check('深浅两套的 bg1（侧栏色）不同', light[0] != dark[0], f'{light[0]} / {dark[0]}')
 check('浅色切深色：导航项底色确实变了',
       [px for _, px in light[2]] != [px for _, px in dark[2]],
       f'{light[2][0][1]} -> {dark[2][0][1]}')
@@ -245,22 +279,26 @@ sepBad = []
 for sep in separator:
     origin = sep.mapTo(nav, sep.rect().topLeft())
 
+    lineOnBase = onBackground(color('line'), color('bg1'))
+
     for row in range(sep.height()):
         px = img.pixelColor(origin.x() + 40, origin.y() + row).name().lower()
-        if px not in {color('bg0').lower(), color('line').lower()}:
-            sepBad.append((row, px))
+        if px not in {color('bg1').lower(), lineOnBase}:
+            sepBad.append((row, px, lineOnBase))
 
-check('分割线 3px 每一行都是 bg0 / line（不露调色板垫底）',
+check('分割线 3px 每一行都是 bg1 / line（不露调色板垫底）',
       not sepBad, str(sepBad[:6]))
 
-check('分割线右侧 1px 是 line', img.pixelColor(nav.width() - 1, 4).name().lower()
-      == color('line').lower(), img.pixelColor(nav.width() - 1, 4).name())
+check('分割线右侧 1px 是 line',
+      img.pixelColor(nav.width() - 1, 4).name().lower()
+      == onBackground(color('line'), color('bg1')),
+      img.pixelColor(nav.width() - 1, 4).name())
 
 print('调色板层也跟上（兜底 NavigationWidget 子类）')
 
 item = nav.findChildren(NavigationTreeItem)[0]
-check('切主题后 QPalette.Window = 当前主题 bg0',
-      item.palette().color(QPalette.Window).name().lower() == color('bg0').lower(),
+check('切主题后 QPalette.Window = 当前主题 bg1（侧栏色）',
+      item.palette().color(QPalette.Window).name().lower() == color('bg1').lower(),
       item.palette().color(QPalette.Window).name())
 check('autoFillBackground 仍然开着（后备缓冲兜底没丢）',
       item.autoFillBackground())
@@ -268,7 +306,7 @@ check('autoFillBackground 仍然开着（后备缓冲兜底没丢）',
 theme.applyTheme(Theme.LIGHT)
 settle()
 check('切回浅色后 QPalette.Window 也跟着回去',
-      item.palette().color(QPalette.Window).name().lower() == color('bg0').lower(),
+      item.palette().color(QPalette.Window).name().lower() == color('bg1').lower(),
       item.palette().color(QPalette.Window).name())
 
 print('刷新钩子')
@@ -359,16 +397,16 @@ try:
 
     pickTheme('深色')
     darkByCombo = navColors()
-    check('下拉框选「深色」：导航项全部变成深色 bg0',
-          all(px in (color('bg0').lower(), color('bg3').lower())
+    check('下拉框选「深色」：导航项全部是深色侧栏色',
+          all(px in (color('bg1').lower(), color('bg3').lower())
               for px in darkByCombo), str(darkByCombo))
     check('下拉框选「深色」：确实没有浅灰残留（用户看到的那条）',
           not (set(darkByCombo) & BAD_GRAYS), str(sorted(set(darkByCombo) & BAD_GRAYS)))
 
     pickTheme('浅色')
     lightByCombo = navColors()
-    check('下拉框选「浅色」：导航项回到浅色 bg0',
-          all(px in (color('bg0').lower(), color('bg3').lower())
+    check('下拉框选「浅色」：导航项回到浅色侧栏色',
+          all(px in (color('bg1').lower(), color('bg3').lower())
               for px in lightByCombo), str(lightByCombo))
     check('下拉框双向切换颜色真的不同',
           set(darkByCombo) != set(lightByCombo),

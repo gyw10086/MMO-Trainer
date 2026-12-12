@@ -29,14 +29,16 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PyQt5.QtCore import QCoreApplication, QEvent, pyqtSignal  # noqa: E402
+from PyQt5.QtCore import (QCoreApplication, QEvent, QPoint,  # noqa: E402
+                          pyqtSignal)
 from PyQt5.QtWidgets import QApplication, QWidget  # noqa: E402
 
 app = QApplication(sys.argv)
 
 from app.common.qfluentwidgets import setTheme, setThemeColor, Theme  # noqa: E402
 setTheme(Theme.DARK, save=False)
-setThemeColor('#E3B23C', save=False)
+from app.common.design_tokens import color  # noqa: E402
+setThemeColor(color('accent'), save=False)
 
 from app.common import skin  # noqa: E402
 skin.install()
@@ -44,6 +46,9 @@ skin.applyGlobal(app)
 
 from app.view.setting_interface import SettingInterface  # noqa: E402
 from app.view.main_window import MainWindow  # noqa: E402
+import app.view.setting_interface as SI  # noqa: E402
+import app.view.main_window as MW  # noqa: E402
+from app.common.config import VERSION  # noqa: E402
 
 passed = failed = 0
 
@@ -66,6 +71,47 @@ def settle():
     app.processEvents()
 
 
+# ---------------------------------------------------------------- 反馈捕获
+class StubBar:
+    """把 InfoBar 换成记录器：只关心「弹了几条、哪种、说什么」
+
+    两处调用风格不一样：设置页全用关键字参数，主窗口用位置参数
+    （`InfoBar.success(title, content, ...)`），两种都得收。
+    """
+
+    records = []
+
+    @staticmethod
+    def _record(kind, args, kwargs):
+        title = args[0] if len(args) > 0 else kwargs.get('title', '')
+        content = args[1] if len(args) > 1 else kwargs.get('content', '')
+
+        StubBar.records.append((kind, title, content))
+
+    @staticmethod
+    def success(*args, **kwargs):
+        StubBar._record('success', args, kwargs)
+
+    @staticmethod
+    def warning(*args, **kwargs):
+        StubBar._record('warning', args, kwargs)
+
+    @staticmethod
+    def error(*args, **kwargs):
+        StubBar._record('error', args, kwargs)
+
+    @staticmethod
+    def info(*args, **kwargs):
+        StubBar._record('info', args, kwargs)
+
+
+def takeBars():
+    bars = list(StubBar.records)
+    StubBar.records.clear()
+
+    return bars
+
+
 # ---------------------------------------------------------------- 页面状态机
 class Host(QWidget):
     """最小主窗口替身：只需要收尾信号 + 检查入口"""
@@ -84,6 +130,9 @@ class Host(QWidget):
 
 def testPageState():
     print('设置页状态机')
+
+    SI.InfoBar = StubBar       # 页面里的提示也走记录器，才能断言「不静默」
+    takeBars()
 
     host = Host()
     page = SettingInterface(host)
@@ -113,15 +162,30 @@ def testPageState():
     check('按钮文案变成检查中', button.text() == '检查中…', button.text())
     check('按钮被禁用', not button.isEnabled(), button.isEnabled())
     check('转圈出现', not ringHost.isHidden(), ringHost.isHidden())
+    spinner = page._SettingInterface__updateRing
+    check('转圈是规范尺寸 12×12',
+          (spinner.width(), spinner.height()) == (12, 12),
+          (spinner.width(), spinner.height()))
+    ringRight = spinner.mapTo(card, QPoint(spinner.width(), 0)).x()
+    check('转圈和按钮之间留 8px',
+          card.button.x() - ringRight == 8,
+          (ringRight, card.button.x()))
     check('副标题说明正在做什么',
           'GitHub' in card.contentLabel.text(), card.contentLabel.text())
     check('超时兜底已启动', watchdog.isActive(), watchdog.isActive())
 
     # 2) 检查没结束前再触发：不能重复发请求
+    takeBars()
     page._SettingInterface__onCheckUpdateOnline()
     settle()
     check('重复点击不再发请求', host.calls == 1, host.calls)
     check('重复点击仍在检查态', button.text() == '检查中…', button.text())
+
+    hint = takeBars()
+    check('重复点击不静默：给出一条 info', len(hint) == 1, hint)
+    check('重复点击的提示说清「上一次还没结束」',
+          bool(hint) and hint[0][0] == 'info' and '还没结束' in hint[0][2],
+          hint[0] if hint else None)
 
     # 3) 主窗口收尾 -> 恢复
     host.checkUpdateFinished.emit()
@@ -151,12 +215,22 @@ def testPageState():
     settle()
     check('超时前是检查态', button.text() == '检查中…', button.text())
 
+    takeBars()
     watchdog.timeout.emit()
     settle()
 
     check('超时后按钮恢复', button.text() == idleText, button.text())
     check('超时后按钮可点', button.isEnabled(), button.isEnabled())
     check('超时后转圈收起', ringHost.isHidden(), ringHost.isHidden())
+
+    timeoutBars = takeBars()
+    check('超时走失败分支：一条 warning',
+          len(timeoutBars) == 1 and timeoutBars[0][0] == 'warning',
+          timeoutBars)
+    check('超时文案说清「超时」+ 下一步',
+          bool(timeoutBars) and '超时' in timeoutBars[0][1]
+          and ('网络' in timeoutBars[0][2] or '代理' in timeoutBars[0][2]),
+          timeoutBars[0] if timeoutBars else None)
 
     # 6) 按钮内边距：100px 宽时四个汉字必须放得下（旧样式只剩 26px）
     check('按钮自带收窄后的内边距',
@@ -258,9 +332,43 @@ def testRequestContract():
     waitUntil(lambda: not host._checkingUpdate, 3)
 
 
+def testUpdateFeedback():
+    """结果 Toast 的两条：成功（已是最新）/ 失败（连不上 GitHub）
+
+    这两条不住在设置页里 —— 检查是主窗口发起、主窗口收尾，Toast 也在主窗口。
+    设置页只负责把「检查中」收回去。所以断言要分两处：
+      * 设置页：`checkUpdateFinished` -> 状态回 idle（已在 testPageState 里）；
+      * 主窗口：`checkUpdateNoUpdate` -> success、`checkUpdateFailed` -> warning。
+    """
+    print('检查更新的两条结果 Toast')
+
+    SI.InfoBar = StubBar
+    MW.InfoBar = StubBar
+
+    surface = QWidget()
+    takeBars()
+
+    MW.MainWindow._MainWindow__onCheckUpdateNoUpdate(surface)
+    ok = takeBars()
+    check('成功弹一条 success', len(ok) == 1 and ok[0][0] == 'success', ok)
+    check('成功文案含「已是最新」+ 版本号',
+          bool(ok) and '已是最新' in ok[0][1] and VERSION in ok[0][2],
+          ok[0] if ok else None)
+
+    MW.MainWindow._MainWindow__onCheckUpdateFailed(surface)
+    bad = takeBars()
+    check('失败弹一条 warning', len(bad) == 1 and bad[0][0] == 'warning', bad)
+    check('失败文案说清「连不上 GitHub」',
+          bool(bad) and 'GitHub' in bad[0][2], bad[0] if bad else None)
+
+    surface.deleteLater()
+    settle()
+
+
 def main():
     testPageState()
     testRequestContract()
+    testUpdateFeedback()
 
     print(f'\n{passed} passed, {failed} failed')
     return 1 if failed else 0

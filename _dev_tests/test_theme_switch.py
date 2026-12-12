@@ -27,7 +27,8 @@ app = QApplication(sys.argv)
 
 from app.common.qfluentwidgets import Theme, qconfig, setThemeColor  # noqa: E402
 
-setThemeColor('#E3B23C', save=False)
+from app.common.design_tokens import color  # noqa: E402
+setThemeColor(color('accent'), save=False)
 
 from app.common import skin  # noqa: E402
 
@@ -119,10 +120,10 @@ check('只重画的控件收到了 update()', len(paints) >= 1, f'{len(paints)} 
 print('组件 qss 分层挂载')
 
 check('容器上挂了组件 qss', skin.MARKER in stack.styleSheet())
-check('组件 qss 跟着主题换色', '#F4F5F7' in stack.styleSheet().upper(),
+check('组件 qss 跟着主题换色', '#F1F2F4' in stack.styleSheet().upper(),
       stack.styleSheet()[:80])
 check('容器自己的骨架样式也在', 'QStackedWidget' in stack.styleSheet())
-check('骨架样式也换了主题', '#F4F5F7' in stack.styleSheet().upper())
+check('骨架样式也换了主题', '#F1F2F4' in stack.styleSheet().upper())
 check('组件 qss 段只有一份', stack.styleSheet().count(skin.MARKER) == 1)
 
 for _ in range(3):
@@ -141,8 +142,8 @@ theme.applyTheme(Theme.LIGHT)
 lightBg = color('bg0')
 lightQss = skin.componentsQss()
 
-check('深色底色近黑', darkBg.lower() == '#0a0b0d', darkBg)
-check('浅色底色浅灰白', lightBg.lower() == '#f4f5f7', lightBg)
+check('深色底色近黑', darkBg.lower() == '#0f1012', darkBg)
+check('浅色底色浅灰白', lightBg.lower() == '#f1f2f4', lightBg)
 check('两套组件 qss 内容不同', darkQss != lightQss)
 
 print('隐藏页延迟刷新')
@@ -157,7 +158,7 @@ careerPage.repaint()
 app.processEvents()
 
 check('隐藏页翻过去后补刷成新主题',
-      '#F4F5F7' in careerPage.styleSheet().upper()
+      '#F1F2F4' in careerPage.styleSheet().upper()
       or careerPage.styleSheet() != hiddenBefore,
       careerPage.styleSheet()[:80])
 stack.setCurrentIndex(0)

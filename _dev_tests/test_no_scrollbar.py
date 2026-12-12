@@ -7,6 +7,12 @@
 修法：[03] 改用 stretch=1 吃掉左列剩余高度（外加纵向 Ignored，
 行内容再重也不会把文档顶高），删掉 `left.addStretch(1)` 与 `todayH` 公式。
 
+「满数据」= **每一列都真的塞满**（含右栏常用英雄 / 最近队友、含胜点列）。
+曾经这里 `fakeTeammates` 返回空、`loginSummonerPuuid=None`（不建胜点列），
+于是"满数据"只满了左列：右栏最小高度只有空态的 381，1280×720 上真塞满
+5+5 行时会溢出 50px 出滚动条，而这里一直是绿的。**"满数据"不是形容词，
+是清单**：左列 20 场、右栏 9 英雄 + 8 队友、胜点列建出来，缺一项就不算满。
+
 覆盖（不许 mock 被测层，数据层用假 connector / 假图标）：
   1. 总览页 6 档尺寸 × 空/满数据：Vmax == 0 且 Hmax == 0（12 条）
      满数据 = [04] 12 场（混队列）/ [05] 4 行 / [02] 5 条 / [03] 4 人
@@ -21,6 +27,7 @@ app；lpTracker.setPath(None) 双保险）；不连真实客户端；cfg 用 Fak
 运行: cd F:\code\MMO-Trainer\source && D:\ANACONDA\python.exe _dev_tests\test_no_scrollbar.py
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -204,6 +211,11 @@ def lcuGame(queueId, index, puuid='PUUID-A', championId=103):
 # 生涯页满数据：20 场混合队列（同 test_career_all_games 的 MIXED_QUEUES）
 MIXED_QUEUES = [440] * 12 + [420] * 6 + [3100] + [2400]
 
+#: 生涯页"满数据"的常用英雄：**9 个不同英雄**。
+#: 原来 20 场全用 103，`getRecentChampions()` 只返回 1 个 → 右栏上半只有 1 行，
+#: 右栏最小高度根本顶不到可用高度，1280×720 的溢出就永远测不出来。
+MIXED_CHAMPS = [103, 22, 64, 99, 517, 21, 1, 7, 105]
+
 # 总览 [04] 满数据：12 场混队列、4 个英雄（→ [05] 4 行）
 OV_QUEUES = [440, 440, 420, 420, 440, 3100, 2400, 450, 440, 420, 420, 440]
 OV_CHAMPS = [103, 22, 64, 99] * 3     # 12 场轮换 4 个英雄
@@ -337,10 +349,48 @@ def buildOverview(size, full: bool):
     return view
 
 
+#: 生涯页"满数据"的右栏：8 个队友 —— 5 行放得下、5 行放不下时都要能测
+#: （截断的显示是「4/8 人」，数据本身必须真的有 8 个，不然测不出截断）
+TEAMMATE_COUNT = 8
+
+
+def careerTeammates():
+    return {'summoners': [
+        {'name': f'队友{i}', 'icon': '', 'puuid': f'PUUID-T{i}',
+         'total': 12 - i, 'wins': 7, 'losses': 5 - i % 3,
+         'lastStr': '11-28 20:00', 'lastStamp': NOW_MS - i}
+        for i in range(TEAMMATE_COUNT)]}
+
+
+def lpFixture():
+    """给 lpTracker 一份**临时档**（不碰用户目录），让胜点列真的建出来
+
+    胜点列只在「看本人 + 本机有采集」时才建。原来自驾 `loginSummonerPuuid
+    = None` 走的是"看别人"，这一列从来没被测到过。
+    """
+    path = os.path.join(tempfile.mkdtemp(prefix='mmot-nsc-lp-'), 'lp.json')
+    entries = {}
+
+    for index in range(len(MIXED_QUEUES)):
+        entries[str(1000 + index)] = {
+            'queueType': 'RANKED_SOLO_5x5',
+            'delta': 22 if index % 2 == 0 else -14,
+            'lp': 40, 'tier': 'PLATINUM', 'division': 'III',
+        }
+
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'schema': 1, 'entries': entries}, f, ensure_ascii=False)
+
+    lpTracker.setPath(path)
+
+    return path
+
+
 def loadCareerPage(size):
-    """生涯页满数据：20 场（真实 updateInterface 链路，只桩传输层）"""
+    """生涯页满数据：20 场 + 右栏 8 队友 + 胜点列（真实 updateInterface 链路）"""
     page = keep(CareerInterface())
-    page.loginSummonerPuuid = None       # 看别人 → 不碰 lpTracker 本地库
+    page.loginSummonerPuuid = 'PUUID-A'   # 本人 → 胜点列才会建
+    lpFixture()
     width, height = size
     page.resize(width, height)
     page.show()
@@ -352,7 +402,9 @@ def loadCareerPage(size):
                'xpSinceLastLevel': 10, 'xpUntilNextLevel': 90,
                'privacy': 'PUBLIC'}
 
-    raw = [lcuGame(queueId, i) for i, queueId in enumerate(MIXED_QUEUES)]
+    raw = [lcuGame(queueId, i,
+                   championId=MIXED_CHAMPS[i % len(MIXED_CHAMPS)])
+           for i, queueId in enumerate(MIXED_QUEUES)]
 
     async def fakeSummoner(puuid):
         return dict(summary)
@@ -368,7 +420,7 @@ def loadCareerPage(size):
         return {}
 
     async def fakeTeammates(games, puuid):
-        return {'puuid': puuid, 'summoners': []}
+        return dict(careerTeammates(), puuid=puuid)
 
     with patch.object(connector, 'getSummonerByPuuid', fakeSummoner), \
             patch.object(connector, 'getRecentGames', fakeRecent), \
@@ -468,6 +520,12 @@ for size in SIZES:
     page = loadCareerPage(size)
     total = len(page.allGames)
     vmax, hmax = measure(page)
+    print(f'   [{size[0]}x{size[1]}] games={page.gamesPanel.height()} '
+          f'champ={page.champPanel.height()} team={page.teamPanel.height()} '
+          f'rows={page.pager.perPage()} '
+          f'champRows={page._CareerInterface__champRows} '
+          f'teamRows={page._CareerInterface__teamRows} '
+          f'内容={page.widget().height()} 视口={page.viewport().height()}')
     check(f'生涯 {size[0]}x{size[1]} 满数据 20 场已载入', total == 20, total)
     check(f'生涯 {size[0]}x{size[1]} Vmax==0', vmax == 0, f'Vmax={vmax}')
     check(f'生涯 {size[0]}x{size[1]} Hmax==0', hmax == 0, f'Hmax={hmax}')
