@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QVBoxLayout,
 from app.common import favorites, theme
 from app.common.design_tokens import color, font, mono
 from app.common.logger import logger
+from app.common.motion import HoverFade
 from app.components.career_row import queueShort
 from app.components.champion_icon_widget import RoundIcon
 from app.components.glyph_button import ChevronButton
@@ -479,6 +480,8 @@ class _MiniGame(QFrame):
         layout.addWidget(kda)
 
         self.__kda = kda
+        # 小格是可点的（点开那一局的详情）：悬停时底色抬一档，给点「按得动」的反馈
+        self.hover = HoverFade(self, color_name='hover', radius=6)
         self.__applyStyle()
         theme.register(self)
 
@@ -506,6 +509,10 @@ class _MiniGame(QFrame):
         self.__mode.setStyleSheet(
             f"color: {color('textSub')}; " + font(9))
         self.__kda.setStyleSheet(f"color: {ink}; " + mono(8, bold=True))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
 
     def mouseReleaseEvent(self, event):
         # 必须 accept 且不往上传：QWidget 默认会把未处理的鼠标事件冒泡给
@@ -586,6 +593,8 @@ class FriendActivityRow(QFrame):
         # Qt 调的是 C++ 虚函数，不会查实例字典，赋值了也不触发。
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip('点击查看他的生涯 · 点右侧小格看那一局的详情')
+        # 整行可点：悬停铺一层淡淡的底（设计稿里列表行都是 .mrow:hover）
+        self.hover = HoverFade(self, color_name='hover', radius=8)
         self.__labels = []
 
         puuid = self.summary.get('puuid') or ''
@@ -712,6 +721,10 @@ class FriendActivityRow(QFrame):
             self.careerRequested.emit(self.summary['puuid'])
 
         super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
 
     # ---- 手动排序 ----
     def setReorderMode(self, manual: bool):

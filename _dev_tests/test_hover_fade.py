@@ -206,12 +206,13 @@ def testAllRowsWired():
     from app.components.game_row import GameRow
     from app.components.patch_news import PatchNewsRow
     from app.view.dialogs.champions import _ChampionCell
+    from app.components.friend_activity import FriendActivityRow, _MiniGame
     from app.components.player_card import PlayerCard
     from app.view.dialogs.teammates import TeammateRow
     from app.view.overview_interface import _QuickItem
 
     for cls in (CareerRow, GameRow, PatchNewsRow, TeammateRow, PlayerCard,
-                _ChampionCell, _QuickItem):
+                FriendActivityRow, _MiniGame, _ChampionCell, _QuickItem):
         signature = getattr(cls.__init__, '__code__', None)
         source = io.open(os.path.join(*cls.__module__.split('.')).replace(
             os.sep, os.sep) + '.py', encoding='utf-8').read()
