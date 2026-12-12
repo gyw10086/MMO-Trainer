@@ -9,9 +9,10 @@ GamesView {
     background-color: transparent;
 }
 
-/* 搜索空态：设计稿 S6 的虚线框 */
+/* 搜索空态：设计稿 S6 的虚线框。用 border-strong 而不是 border ——
+   border 是 8% 白，深色底上这条虚线基本看不见，稿子里它是能看见的 */
 #searchEmpty {
-    border: 1px dashed @border@;
+    border: 1px dashed @border-strong@;
     background-color: transparent;
     border-radius: @r-lg@;
 }

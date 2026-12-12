@@ -203,6 +203,11 @@ def buildSearch(count, width, height):
         page.show()
         pump()
 
+        # 空态按设计稿 S6 收起了关注栏（单面板），这一组用例测的是**结果态**
+        # 的侧栏形态，所以先把页面切到详情页，几何断言才有意义
+        page.gamesView.stackWidget.setCurrentWidget(page.gamesView.infoPage)
+        pump()
+
     return page
 
 
@@ -364,9 +369,11 @@ def testEmptyState():
     panel = page.favoritePanel
 
     check('空名单时不崩（页面已构造）', isinstance(panel, fpMod.FavoritePanel))
-    check('空名单时显示引导语', panel.hint.isVisible(), panel.hint.isVisible())
+    # 用 isHidden() 看面板内部：空态时整个关注栏会被收起（设计稿 S6 是单面板），
+    # isVisible() 会因父链隐藏而恒为 False，测不到 hint / 列表的真实状态
+    check('空名单时显示引导语', not panel.hint.isHidden(), panel.hint.isHidden())
     check('空名单时看不到列表体',
-          not panel.scroll.isVisible(), panel.scroll.isVisible())
+          panel.scroll.isHidden(), panel.scroll.isHidden())
     check('空名单时 0 张卡', len(panel._FavoritePanel__cards) == 0,
           len(panel._FavoritePanel__cards))
     check('空名单时侧栏宽度仍是 256',
@@ -378,6 +385,30 @@ def testEmptyState():
           panel._FavoritePanel__count.text())
 
     page.close()
+
+
+def testEmptyStateCollapsesPanel():
+    """空态是单面板（设计稿 S6）：关注栏收起，进结果态才出现，回空态再收起"""
+    with patch.object(fpMod.favorites, 'load', lambda: entries(3)):
+        page = keep(SearchInterface())
+        page.resize(1280, 720)
+        page.show()
+        pump()
+
+        check('空态时关注栏收起', page.favoritePanel.isHidden(),
+              page.favoritePanel.isVisible())
+
+        page.gamesView.stackWidget.setCurrentWidget(page.gamesView.infoPage)
+        pump()
+        check('结果态关注栏出现', not page.favoritePanel.isHidden(),
+              page.favoritePanel.isHidden())
+
+        page.gamesView.stackWidget.setCurrentWidget(page.gamesView.emptyPage)
+        pump()
+        check('回到空态又收起', page.favoritePanel.isHidden(),
+              page.favoritePanel.isVisible())
+
+        page.close()
 
 
 # ============================================================ 1-D 窗口尺寸
@@ -756,6 +787,7 @@ if __name__ == '__main__':
     testSidebarShape()
     testElideLongName()
     testEmptyState()
+    testEmptyStateCollapsesPanel()
     testWindowSizeDefaults()
     testWindowSizePersistence()
     testMatchDetailNoClip()

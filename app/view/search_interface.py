@@ -886,6 +886,20 @@ class SearchInterface(SeraphineInterface):
         bottom.addWidget(self.favoritePanel)
         self.vBoxLayout.addLayout(bottom, 1)
 
+        # 空态时收起关注侧栏：设计稿 S6 的空态是「一个面板居中」，三栏
+        # （列表 / 详情 / 256 侧栏）是 06-search.html 结果态的形态。空态就把
+        # 256px 的侧栏摆出来，主面板会被挤窄，跟稿子差得最明显。
+        self.gamesView.stackWidget.currentChanged.connect(
+            self.__onResultStackChanged)
+        self.__onResultStackChanged(self.gamesView.stackWidget.currentIndex())
+
+    def __onResultStackChanged(self, index: int) -> None:
+        """只在「空态」这一页收起关注栏，结果态/加载态照旧保留"""
+        page = self.gamesView.stackWidget.widget(index)
+        isEmpty = page is not None and page.objectName() == 'searchEmpty'
+
+        self.favoritePanel.setVisible(not isEmpty)
+
     def resizeEvent(self, event):
         """列表列两档：页面宽 ≥1245 → 300（设计图 1440 档），否则 149（1280 档）
 

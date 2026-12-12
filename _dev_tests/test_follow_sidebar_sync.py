@@ -339,7 +339,10 @@ def cardNames(page):
 
 def panelVisibleState(page):
     panel = page.favoritePanel
-    return {'hint': panel.hint.isVisible(), 'scroll': panel.scroll.isVisible(),
+    # 注意用 isHidden() 而不是 isVisible()：空态时整个面板会被收起（设计稿 S6），
+    # isVisible() 会因为父链隐藏而全为 False，测不到「内部 hint/列表」的真实状态
+    return {'hint': not panel.hint.isHidden(),
+            'scroll': not panel.scroll.isHidden(),
             'count': panelCount(page), 'cards': panelCards(page),
             'names': cardNames(page)}
 
@@ -494,7 +497,7 @@ def testSidebarGrowsWithoutLoop():
 
     check('空名单时侧栏显示空态、计数为空',
           panelVisibleState(page)['count'] == ''
-          and not panelCards(page) and page.favoritePanel.hint.isVisible(),
+          and not panelCards(page) and not page.favoritePanel.hint.isHidden(),
           panelVisibleState(page)['count'])
 
     search(page, fake, '念尘词#20001')
@@ -544,8 +547,8 @@ def testSidebarRightClickUnfollowFlipsButton():
     check('按钮仍然可见（人还在查）', page.followButton.isVisible())
     check('侧栏卡片没了', cardNames(page) == [], cardNames(page))
     check('侧栏回到空态（计数清空 + 空态提示出现）',
-          panelCount(page) == '' and page.favoritePanel.hint.isVisible(),
-          (panelCount(page), page.favoritePanel.hint.isVisible()))
+          panelCount(page) == '' and not page.favoritePanel.hint.isHidden(),
+          (panelCount(page), not page.favoritePanel.hint.isHidden()))
     # `__onRemove` 顺手把缓存也 pop 掉了，所以这里反过来验：确实清干净了，
     # 下次再关注他是重新拉数据，不会拿一份过期 KDA 画卡片
     check('取消关注后侧栏缓存里也把这个人清掉了（不会拿过期数据重画）',

@@ -453,6 +453,10 @@ def testFavoriteSidebarPosition():
         page.show()
         app.processEvents()
 
+        # 空态收起关注栏（设计稿 S6 是单面板），所以先切到结果态再看几何
+        page.gamesView.stackWidget.setCurrentWidget(page.gamesView.infoPage)
+        app.processEvents()
+
         panel = page.favoritePanel
 
         check('侧栏在对局视图右边',
