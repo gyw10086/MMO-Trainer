@@ -28,6 +28,7 @@ from app.components.base.card_head import CardHead
 from app.components.rank_card import _SHORT, isApex
 from app.components.states import ErrorState
 from app.components.summoner_name_button import SummonerName
+from app.lol.spell_notes import spellNote
 
 # 窗口宽度断点：行的固定列加起来约 780，再窄就得收列
 #   0 宽裕      全列
@@ -376,8 +377,17 @@ class SummonerRow(QFrame):
         self.__nameCol.setFixedWidth(150)
         layout.addWidget(self.__nameCol)
 
-        for path in (summoner.get('spell1Icon'), summoner.get('spell2Icon')):
-            layout.addWidget(SquareIcon(path or '', 17, self))
+        # 双招：图 + tooltip（认得出闪现，但「净化 / 屏障 / 雪球」常常认不出）
+        for path, spellId in (
+                (summoner.get('spell1Icon'), summoner.get('spell1Id')),
+                (summoner.get('spell2Icon'), summoner.get('spell2Id'))):
+            icon = SquareIcon(path or '', 17, self)
+            note = spellNote(spellId)
+
+            if note:
+                icon.setToolTip(note)
+
+            layout.addWidget(icon)
         layout.addWidget(SquareIcon(summoner.get('runeIcon') or '', 17, self))
 
         items = QHBoxLayout()

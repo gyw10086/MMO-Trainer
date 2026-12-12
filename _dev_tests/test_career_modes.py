@@ -83,6 +83,8 @@ class FakeCfg:
 
 class DummyRow(QWidget):
     clicked = pyqtSignal(dict)
+    # 页面现在还会连右键菜单信号（复盘/回放），假行也得有
+    menuRequested = pyqtSignal(dict)
 
     def __init__(self, game=None, parent=None, showLp=True):
         # CareerRow(game) 把对局当第一个参数传，不是 parent；

@@ -245,6 +245,10 @@ class LolClientConnector(QObject):
         self.__rawGames = {}
         self.__rawGameAt = 0.0
 
+        # 对局时间轴缓存：gameId -> dict。一局 90KB 左右，关掉复盘再打开不该
+        # 重新请求一遍；只留最近 12 局，够翻一页历史
+        self.__timelines = {}
+
     async def autoStart(self):
         '''
         只是为了 debug 的时候省事罢了
@@ -1232,6 +1236,54 @@ class LolClientConnector(QObject):
         res = await self.__get("/lol-game-queues/v1/queues")
         return await res.json()
 
+    @retry()
+    async def getGameTimeline(self, gameId) -> dict:
+        """一局的时间轴（每分钟一帧：经济、等级、事件）
+
+        没打完 / 太老的局这个接口会给 404，调用方按「没有时间轴」降级，
+        不要当成错误弹提示 —— 复盘卡的主体（十人数据）仍然是可用的。
+        """
+        gameId = int(gameId)
+
+        cached = self.__timelines.get(gameId)
+
+        if cached is not None:
+            return cached
+
+        res = await self.__get(f"/lol-match-history/v1/game-timelines/{gameId}")
+
+        payload = await res.json()
+
+        # 只留最近 12 局：一局 90KB，翻十来局也才 1MB
+        if len(self.__timelines) >= 12:
+            self.__timelines.pop(next(iter(self.__timelines)))
+
+        self.__timelines[gameId] = payload
+
+        return payload
+
+    @retry()
+    async def downloadReplay(self, gameId):
+        """让客户端下载并打开这一局的回放
+
+        LCU 的 download 接口在文件就绪后会自己拉起观战端，所以这里不需要
+        再调 watch；`componentType` 是客户端内部用来表示「从战绩页点进来的」，
+        写成别的值也能跑，但官方战绩页用的就是这一个。
+        """
+        data = {
+            'componentType': 'replay-button_match-history',
+            'gameId': int(gameId),
+        }
+
+        return await self.__post(f"/lol-replays/v1/rofls/{int(gameId)}/download",
+                                 data=data)
+
+    @retry()
+    async def getReplayMetadata(self, gameId) -> dict:
+        res = await self.__get(f"/lol-replays/v1/metadata/{int(gameId)}")
+
+        return await res.json()
+
     # 同意交换英雄
     @retry()
     async def acceptTrade(self, id):
@@ -1626,17 +1678,6 @@ class LolClientConnector(QObject):
     @retry()
     async def getFriends(self):
         res = await self.__get("/lol-chat/v1/friends")
-
-        return await res.json()
-
-    async def getGameReplay(self, gameId):
-        data = {"componentType": "replay-button_match-history", "gameId": gameId}
-        res = await self.__post(f"/lol-replays/v1/rofls/{gameId}/download", data=data)
-
-        return res
-
-    async def getReplayMetadata(self, gameId):
-        res = await self.__get(f"/lol-replays/v1/metadata/{gameId}")
 
         return await res.json()
 

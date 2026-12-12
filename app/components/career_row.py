@@ -166,6 +166,8 @@ class CareerRow(QFrame):
     """
 
     clicked = pyqtSignal(dict)
+    # 右键菜单由页面来弹：行自己不知道该提供哪些动作（复盘/回放要页面的 puuid）
+    menuRequested = pyqtSignal(dict)
 
     HEIGHT = 40
 
@@ -340,3 +342,7 @@ class CareerRow(QFrame):
         if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
             self.clicked.emit(self.game)
         super().mouseReleaseEvent(e)
+
+    def contextMenuEvent(self, e):
+        self.menuRequested.emit(self.game)
+        e.accept()

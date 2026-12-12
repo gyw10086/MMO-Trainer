@@ -121,6 +121,24 @@ class MatchDetailDialog(QDialog):
         self.__prev.clicked.connect(lambda: self.__step(-1))
         self.__next.clicked.connect(lambda: self.__step(1))
 
+        # 复盘 / 回放：两个都要等详情回来才有意义，所以先禁用
+        self.__reviewButton = QPushButton('复盘', self.__shell)
+        self.__replayButton = QPushButton('看回放', self.__shell)
+
+        for btn in (self.__reviewButton, self.__replayButton):
+            btn.setFixedSize(64, 26)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(buttonStyle)
+            btn.setVisible(False)
+
+        self.__reviewButton.clicked.connect(self.__openReview)
+        self.__replayButton.clicked.connect(self.__openReplay)
+
+        self.__sep = QFrame(self.__shell)
+        self.__sep.setFixedSize(1, 14)
+        self.__sep.setStyleSheet(f'background: {color("line")};')
+        self.__sep.setVisible(False)
+
         bar = _TitleBar(self, self.__shell)
         bar.setObjectName('matchDetailTitleBar')
         bar.setFixedHeight(44)
@@ -130,6 +148,9 @@ class MatchDetailDialog(QDialog):
         barLayout.addWidget(self.__title)
         barLayout.addWidget(self.__subtitle)
         barLayout.addStretch(1)
+        barLayout.addWidget(self.__reviewButton)
+        barLayout.addWidget(self.__replayButton)
+        barLayout.addWidget(self.__sep)
         barLayout.addWidget(self.__prev)
         barLayout.addWidget(self.__next)
         barLayout.addSpacing(8)
@@ -220,6 +241,11 @@ class MatchDetailDialog(QDialog):
         self.__shell.setFixedSize(width, height)
         self.__shell.move((self.width() - width) // 2,
                           (self.height() - height) // 2)
+        self.__rawDetail = None
+        self.__reviewButton.setVisible(False)
+        self.__replayButton.setVisible(False)
+        self.__sep.setVisible(False)
+
         self.__loading.setGeometry(self.__shell.rect())
 
     # ---- 对外 ----
@@ -245,6 +271,11 @@ class MatchDetailDialog(QDialog):
 
         self.__subtitle.setText(
             f"#{gameId} · {game.get('name', '')} · {game.get('time', '')}")
+        self.__rawDetail = None
+        self.__reviewButton.setVisible(False)
+        self.__replayButton.setVisible(False)
+        self.__sep.setVisible(False)
+
         self.__loading.setGeometry(self.__shell.rect())
         self.__loading.show()
         self.__loading.raise_()
@@ -265,6 +296,7 @@ class MatchDetailDialog(QDialog):
                 if not owner:
                     owner = (await connector.getCurrentSummoner())['puuid']
 
+                self.__rawDetail = raw
                 detail = await parseGameDetailData(owner, raw)
             except Exception as e:
                 # 拉不到就停在空态, 但原因得留痕, 否则只有一个白框无从排查
@@ -274,6 +306,11 @@ class MatchDetailDialog(QDialog):
             if detail:
                 self.view.updateGame(detail)
                 self.view.setLoadingPageEnabled(False)
+                # 详情到位后复盘/回放才有意义
+                has = self.__rawDetail is not None
+                self.__reviewButton.setVisible(has)
+                self.__replayButton.setVisible(has)
+                self.__sep.setVisible(has)
             else:
                 self.view.setLoadingPageEnabled(False)
                 self.view.setError('对局详情读取失败', '客户端可能没响应，或这场记录已过期')
@@ -291,6 +328,46 @@ class MatchDetailDialog(QDialog):
         self.__next.setVisible(has)
         self.__prev.setEnabled(has and self.__index > 0)
         self.__next.setEnabled(has and self.__index < len(self.__context) - 1)
+
+    def __openReview(self):
+        """复盘用浮层接在详情之上：同一个 gameId，不再多要一次详情请求"""
+        from app.view.dialogs.review import ReviewDialog
+
+        if not self.__rawDetail:
+            return
+
+        gameId = self.__rawDetail.get('gameId')
+
+        if not gameId:
+            return
+
+        dialog = ReviewDialog(self.window())
+        dialog.load(gameId, self.__puuid, detail=self.__rawDetail)
+        dialog.exec_()
+
+    def __openReplay(self):
+        """回放：交给客户端自己下载并拉起观战端，下载完成前先给一句提示"""
+        from app.common.qfluentwidgets import InfoBar, InfoBarPosition
+
+        if not self.__rawDetail:
+            return
+
+        gameId = self.__rawDetail.get('gameId')
+        self.__replayButton.setEnabled(False)
+
+        async def run():
+            try:
+                await connector.downloadReplay(gameId)
+                InfoBar.success('回放开始下载', '下载完成后客户端会自动打开观战端',
+                                InfoBarPosition.TOP_RIGHT, 3200, self.window())
+            except Exception as e:
+                logger.exception(f'download replay failed: {gameId}', e, TAG)
+                InfoBar.error('回放下载失败', '可能是这局太旧，客户端没留回放文件',
+                              InfoBarPosition.TOP_RIGHT, 4000, self.window())
+            finally:
+                self.__replayButton.setEnabled(True)
+
+        asyncio.ensure_future(run())
 
     def __step(self, delta: int):
         target = self.__index + delta

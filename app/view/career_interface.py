@@ -16,16 +16,17 @@ import asyncio
 
 import pyperclip
 from PyQt5.QtCore import QEvent, QPoint, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
+from PyQt5.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                              QVBoxLayout, QWidget)
 from qasync import asyncSlot
 
 from app.common.config import cfg
 from app.common.logger import logger
+from app.common.motion import HoverFade
 from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.icons import Icon
-from app.common.qfluentwidgets import (IndeterminateProgressRing,
+from app.common.qfluentwidgets import (Action, IndeterminateProgressRing, RoundMenu,
                                        ToolButton, InfoBar, InfoBarPosition)
 from app.common import theme
 from app.common import favorites
@@ -241,6 +242,29 @@ class _PrimaryCard(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setProperty('primary', True)
+
+
+class _ChampRow(QWidget):
+    """常用英雄里的一行：整行可点，点了就按这个英雄筛逐场记录
+
+    行本身只是个容器，没有焦点也不吃键盘；给手型光标 + 悬停渐变就够了。
+    """
+    clicked = pyqtSignal(str)
+
+    def __init__(self, name: str, parent=None):
+        super().__init__(parent)
+        self.__name = name or ''
+        self.setCursor(Qt.PointingHandCursor)
+        self.hover = HoverFade(self, color_name='hover', radius=8)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.hover.paint()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
+            self.clicked.emit(self.__name)
+        super().mouseReleaseEvent(e)
 
 
 class CareerInterface(SeraphineInterface):
@@ -1203,6 +1227,8 @@ class CareerInterface(SeraphineInterface):
             row = CareerRow(game, showLp=showLp)
             row.setCompact(self.__compact)
             row.clicked.connect(self.__onGameClicked)
+            row.menuRequested.connect(
+                lambda g=game, r=row: self.__onRowMenu(g, r))
             self.gamesBox.addWidget(row)
             self.__rows.append(row)
 
@@ -1229,8 +1255,10 @@ class CareerInterface(SeraphineInterface):
         self.champBox.addStretch(1)
 
     def __champRow(self, champ: dict) -> QWidget:
-        row = QWidget()
+        name = champ.get('name') or ''
+        row = _ChampRow(name)
         row.setFixedHeight(38)
+        row.clicked.connect(self.__filterByChampion)
 
         icon = QLabel(row)
         icon.setFixedSize(24, 24)
@@ -1239,8 +1267,8 @@ class CareerInterface(SeraphineInterface):
         if not pix.isNull():
             icon.setPixmap(pix)
 
-        name = QLabel(champ.get('name') or '--', row)
-        name.setStyleSheet(f"color: {color('text')}; " + font(12))
+        nameLabel = QLabel(name or '--', row)
+        nameLabel.setStyleSheet(f"color: {color('text')}; " + font(12))
 
         games = champ.get('total', 0)
         wins = champ.get('wins', 0)
@@ -1266,7 +1294,7 @@ class CareerInterface(SeraphineInterface):
         layout.setContentsMargins(8, 0, 8, 0)
         layout.setSpacing(8)
         layout.addWidget(icon)
-        layout.addWidget(name, 1)
+        layout.addWidget(nameLabel, 1)
         layout.addWidget(meta)
         layout.addWidget(rateLabel)
         return row
@@ -1386,6 +1414,59 @@ class CareerInterface(SeraphineInterface):
     def __clearChampFilter(self):
         self.__champFilter = None
         self.__onModeChanged(self.modeSegment.index())
+
+    def __onRowMenu(self, game: dict, row):
+        """逐场行右键：详情 / 复盘 / 回放
+
+        左键一行的默认动作还是看详情；复盘和回放不占常驻按钮，
+        但也不能藏进详情里再点一次 —— 打完之后想复盘的路径要短。
+        """
+        menu = RoundMenu(parent=row)
+
+        detail = Action('查看详情', menu)
+        detail.triggered.connect(lambda: self.__onGameClicked(game))
+        menu.addAction(detail)
+
+        review = Action('赛后复盘', menu)
+        review.triggered.connect(lambda: self.__openReview(game))
+        menu.addAction(review)
+
+        replay = Action('看回放', menu)
+        replay.triggered.connect(lambda: self.__openReplay(game))
+        menu.addAction(replay)
+
+        menu.exec_(QCursor.pos())
+
+    def __openReview(self, game: dict):
+        from app.view.dialogs.review import ReviewDialog
+
+        gameId = game.get('gameId')
+
+        if not gameId:
+            return
+
+        dialog = ReviewDialog(self.window())
+        dialog.load(gameId, self.puuid)
+        dialog.exec_()
+
+    def __openReplay(self, game: dict):
+        from app.common.qfluentwidgets import InfoBar, InfoBarPosition
+
+        gameId = game.get('gameId')
+
+        if not gameId:
+            return
+
+        async def run():
+            try:
+                await connector.downloadReplay(gameId)
+                InfoBar.success('回放开始下载', '下载完成后客户端会自动打开观战端',
+                                InfoBarPosition.TOP_RIGHT, 3200, self.window())
+            except Exception:
+                InfoBar.error('回放下载失败', '可能是这局太旧，客户端没留回放文件',
+                              InfoBarPosition.TOP_RIGHT, 4000, self.window())
+
+        asyncio.ensure_future(run())
 
     def __onGameClicked(self, game: dict):
         """本页浮层看详情, 不再跳去战绩查询页 —— 那边没有回程"""

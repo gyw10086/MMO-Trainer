@@ -316,6 +316,9 @@ async def parseGameData(game, positions=None):
         'championIcon': championIcon,
         'spell1Icon': spell1Icon,
         'spell2Icon': spell2Icon,
+        # 图标之外还要 id：详情页靠它给双招挂 tooltip 说明
+        'spell1Id': spell1Id,
+        'spell2Id': spell2Id,
         'spellSlot': flashSlotOf(participant),
         'soloKills': soloKillsOf(participant),
         'champLevel': champLevel,
@@ -1750,6 +1753,9 @@ async def parseGamesDataFromSGP(game, puuid):
         'championIcon': championIcon,
         'spell1Icon': spell1Icon,
         'spell2Icon': spell2Icon,
+        # 图标之外还要 id：详情页靠它给双招挂 tooltip 说明
+        'spell1Id': spell1Id,
+        'spell2Id': spell2Id,
         'spellSlot': flashSlotOf(participant),
         'soloKills': soloKillsOf(participant),
         'champLevel': champLevel,
