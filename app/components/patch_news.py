@@ -12,51 +12,41 @@
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
 
-from app.common.design_tokens import color, font, mono, withAlpha
+from app.common.design_tokens import color, font, mono
+from app.components.base.chip import Chip
 
-# 三类改动对应设计稿的三个角标色：英雄=红、装备=金、系统=青
+# 四类改动统一中性色，靠**文字本身**区分（「英雄」「装备」「经典模式」「系统」）。
+#
+# B1 之前这里是「英雄=红 / 装备=金 / 系统=青」，那套色是跟着旧品牌金走的：
+# `brand` 并入 `accent` 之后，四个角标会变成「一红三蓝」——红还正好撞上「负」的
+# 语义色，比换肤前更难分辨。分类不是状态，Apple 这条线本来就不拿亮色编码分类，
+# 所以这里一次性把 红/绿/蓝/橙 全部让给状态与操作，角标只留中性底 + 文字。
+# 图标留给 B3 的 Chip 组件补；补图标时不用动本表，只需在 Chip 里认 kind。
+# 分类角标是 9px 小字：设计稿 `.tag.cat` 给的是 `--text-secondary`，
+# 而 `neutral`(#6E7585/#8A919C) 当小字是 3.65 / 2.84（深/浅都不达标）。
 KIND_TONE = {
-    '英雄': 'red',
-    '装备': 'brand',
-    '经典模式': 'accent',
-    '系统': 'accent',
+    '英雄': 'neutralInk',
+    '装备': 'neutralInk',
+    '经典模式': 'neutralInk',
+    '系统': 'neutralInk',
 }
 
 _ROW_HEIGHT = 44
 _DATE_WIDTH = 44
 
 
-class MicroBadge(QLabel):
-    """18px 小角标
+class MicroBadge(Chip):
+    """18px 描边角标
 
-    设计稿 `.badge`：1px 边框 + 同色 8% 底 + 9px 等宽字。
-    比 QPushButton 轻，又不用每处重抄一遍样式。
+    设计稿 `.badge`：1px 同色 40% 描边 + 7% 同色软底 + 9px 等宽字。
+    B3 起它就是 `base.chip.Chip` 的 `badge` 形态 —— 原来这里是独立的一个类，
+    和 `player_card.Chip` 各写一套样式表；现在两边共用一份配色映射
+    （`base.style.chipStyle`），像素表现不变。
     """
 
-    clicked = pyqtSignal()
-
     def __init__(self, text: str = '', tone: str = 'info', parent=None):
-        super().__init__(text, parent)
+        super().__init__(text, tone, parent, variant='badge')
         self.setObjectName('microBadge')
-        self.setAlignment(Qt.AlignCenter)
-        self.setFixedHeight(18)
-        self.setCursor(Qt.PointingHandCursor)
-        self.applyTone(tone)
-
-    def applyTone(self, tone: str):
-        accent = color(tone) if tone in ('red', 'brand', 'accent', 'win', 'textMuted') else color('textSub')
-        self.setStyleSheet(
-            f"QLabel#microBadge {{"
-            f" color: {accent};"
-            f" border: 1px solid {withAlpha(accent, 0x66)};"
-            f" background: {withAlpha(accent, 0x12)};"
-            f" padding: 0 6px;"
-            f" {mono(9)} }}")
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
 
 
 class ElidedLabel(QLabel):

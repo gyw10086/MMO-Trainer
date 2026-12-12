@@ -2,13 +2,14 @@ import sys
 
 from PyQt5.QtCore import (Qt, QRectF, QPoint, QPropertyAnimation, QParallelAnimationGroup,
                           QEasingCurve, QSize, QRect)
-from PyQt5.QtGui import QHideEvent, QPainter, QPainterPath, QPen, QFont, QPixmap, QColor
+from PyQt5.QtGui import QHideEvent, QPainter, QPainterPath, QPen, QFont, QColor
 from PyQt5.QtWidgets import (QWidget, QApplication, QMainWindow, QHBoxLayout,
                              QLabel, QVBoxLayout, QGridLayout, QFrame, QGraphicsDropShadowEffect)
 
 from app.lol.aram import AramBuff
 from app.common.qfluentwidgets import (ProgressRing, ToolTipFilter, ToolTipPosition, isDarkTheme,
                                        themeColor, FlyoutViewBase, TextWrap, FlyoutAnimationType)
+from app.components.base.avatar import SCALE_EXPAND, Avatar
 from app.components.color_label import ColorLabel
 from app.components.tool_tip import CustomToolTip
 from app.common.style_sheet import StyleSheet
@@ -55,7 +56,15 @@ class ProgressArc(ProgressRing):
         painter.drawText(text_rect, Qt.AlignCenter, f"{self.text}")
 
 
-class RoundLevelAvatar(QWidget):
+class RoundLevelAvatar(Avatar):
+    """英雄头像 + 外圈经验进度环
+
+    头像不是铺满控件：内缩 `0.3 * diameter / 2` 给进度环让位。
+    B3b 起头像绘制走 `Avatar`（`inset` 就是这个让位量），`ProgressArc`
+    仍然是子控件、画在头像之上（子控件总在父的 paintEvent 之后绘制，
+    这一点和改造前完全相同）。
+    """
+
     def __init__(self,
                  icon,
                  xpSinceLastLevel,
@@ -64,14 +73,20 @@ class RoundLevelAvatar(QWidget):
                  text="",
                  aramInfo=None,
                  parent=None):
-        super().__init__(parent)
-        self.diameter = diameter
         self.sep = .3 * diameter
         self.iconPath = icon
 
-        self.image = QPixmap(self.iconPath)
+        super().__init__(diameter, None,
+                         # 英雄原图自带一圈外边距，先裁掉再缩
+                         overscaled=5 if 'champion' in icon else 0,
+                         scaling=SCALE_EXPAND,
+                         # 原实现只开了 Antialiasing，没开 SmoothPixmapTransform；
+                         # 少了这一档，40px 的图落到 39px 的框里会差出半圈毛边
+                         smooth=False,
+                         fill=None,
+                         parent=parent)
 
-        self.setFixedSize(self.diameter, self.diameter)
+        self.pixmap = icon
 
         self.xpSinceLastLevel = xpSinceLastLevel
         self.xpUntilNextLevel = xpUntilNextLevel
@@ -89,6 +104,29 @@ class RoundLevelAvatar(QWidget):
         self.mFlyout = None
         self.aramInfo = aramInfo
 
+    def avatarRect(self) -> QRectF:
+        """头像圆在控件里内缩，给外圈进度环让位
+
+        注意原实现是 `QRectF(self.sep // 2, self.sep // 2, w - self.sep, h - self.sep)`：
+        **位置用整除、尺寸不整除**（56px 时是 8.0 / 39.2，不是 8.4 / 39.2）。
+        看着像笔误，但改了就错 0.4px 的位置，所以照抄。
+        """
+        offset = self.sep // 2
+
+        return QRectF(offset, offset,
+                      self.diameter - self.sep, self.diameter - self.sep)
+
+    def scaleTarget(self) -> QSize:
+        """缩放目标尺寸
+
+        原实现是 `self.size() - QSize(int(sep), int(sep))`：先取整再减，
+        和上面绘制矩形用的 `diameter - sep`（不取整）差最多 1px。
+        直径是整数倍时两者一样；同样照抄那个 `int(sep)`。
+        """
+        size = int(self.diameter - int(self.sep))
+
+        return QSize(size, size) * self.devicePixelRatioF()
+
     def paintEvent(self, event):
         if self.paintXpSinceLastLevel != self.xpSinceLastLevel or self.paintXpUntilNextLevel != self.xpUntilNextLevel or self.callUpdate:
             self.progressRing.setVal(self.xpSinceLastLevel * 100 //
@@ -97,35 +135,13 @@ class RoundLevelAvatar(QWidget):
             self.paintXpSinceLastLevel = self.xpSinceLastLevel
             self.callUpdate = False
 
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-
-        size = (self.size() - QSize(int(self.sep), int(self.sep))) * \
-            self.devicePixelRatioF()
-
-        image = self.image
-        if 'champion' in self.iconPath:
-            width = image.width() - 10
-            height = image.height() - 10
-            image = image.copy(5, 5, width, height)
-
-        scaledImage = image.scaled(size,
-                                   Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                   Qt.TransformationMode.SmoothTransformation)
-
-        clipPath = QPainterPath()
-
-        rect = QRectF(self.sep // 2, self.sep // 2,
-                      self.width() - self.sep,
-                      self.height() - self.sep)
-        clipPath.addEllipse(rect)
-
-        painter.setClipPath(clipPath)
-        painter.drawPixmap(rect.toRect(), scaledImage)
+        super().paintEvent(event)
 
     def updateIcon(self, icon: str, xpSinceLastLevel=None, xpUntilNextLevel=None, text=""):
         self.iconPath = icon
-        self.image = QPixmap(self.iconPath)
+        self.overscaled = 5 if 'champion' in icon else 0
+        self.pixmap = icon
+        self.update()
 
         if xpSinceLastLevel is not None and xpUntilNextLevel is not None:
             self.xpSinceLastLevel = xpSinceLastLevel

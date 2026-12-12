@@ -28,7 +28,7 @@ from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
                              QWidget)
 
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import color, font, mono, withAlpha
 from app.common import theme
 from app.components.career_row import deltaTone, queueShort
 from app.lol.lp_tracker import deltaText, toInt
@@ -173,8 +173,10 @@ class GameRow(QFrame):
         win = bool(g.get('win'))
         remake = bool(g.get('remake'))
 
+        # 结果块里的「胜 / 负 / 重开」是 9px 小字 → 胜色走墨色档
+        # （`win` 在浅色卡片底上只有 3.72）；边框和 8% 底是这个色派生出来的
         accent = (color('textMuted') if remake
-                  else (color('win') if win else color('red')))
+                  else (color('winInk') if win else color('red')))
         self.__accent.setStyleSheet(f'background: {accent}; border: none;')
 
         icon = g.get('championIcon')
@@ -225,9 +227,11 @@ class GameRow(QFrame):
         self.__stat.setStyleSheet(f"color: {color('textSub')}; " + mono(10))
 
         self.__result.setText('重开' if remake else ('胜' if win else '负'))
+        # ⚠ 8 位颜色必须走 `withAlpha()`：`#34C759` + '66' 会被 Qt 当成
+        # alpha=0x34、颜色 #C75966（橙），不是 40% 的胜色
         self.__result.setStyleSheet(
-            f'color: {accent}; border: 1px solid {accent}66; '
-            f'background: {accent}14; ' + font(9, bold=True))
+            f'color: {accent}; border: 1px solid {withAlpha(accent, 0x66)}; '
+            f'background: {withAlpha(accent, 0x14)}; ' + font(9, bold=True))
 
     def modeLabelText(self) -> str:
         """模式列上的两字缩写；不显示模式列（或还没填）时是空字符串"""

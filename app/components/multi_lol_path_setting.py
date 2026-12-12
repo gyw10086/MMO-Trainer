@@ -11,6 +11,9 @@ from app.common.qfluentwidgets import (TransparentToolButton, FluentIcon, Search
 from app.common.style_sheet import StyleSheet
 from app.components.draggable_widget import DraggableItem, ItemsDraggableWidget
 
+#: 路径行高（规范值 40）
+ROW_H = 40
+
 
 class PathTabItem(DraggableItem):
     closedRequested = pyqtSignal()
@@ -29,7 +32,8 @@ class PathTabItem(DraggableItem):
         self.__initLayout()
 
     def __intiWidget(self):
-        self.setFixedSize(400, 44)
+        # 行高 40 = 规范值（原来 44，比同一页的卡片行 56 之外的所有行都高）
+        self.setFixedSize(400, ROW_H)
         self.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
 
         self.editButton.setIconSize(QSize(12, 12))
@@ -65,7 +69,7 @@ class PathTabItem(DraggableItem):
             self.closeButton, alignment=Qt.AlignRight | Qt.AlignVCenter)
 
     def sizeHint(self):
-        return QSize(250, 44)
+        return QSize(250, ROW_H)
 
 
 class PathDraggableWidget(ItemsDraggableWidget):

@@ -11,15 +11,20 @@
 """
 
 from PyQt5.QtCore import QEvent, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import (QColor, QPainter, QPainterPath, QPen, QPixmap)
-from PyQt5.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect,
-                             QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
-                             QStackedWidget, QVBoxLayout, QWidget)
+from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
+from PyQt5.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
+                             QLabel, QSizePolicy, QStackedWidget, QVBoxLayout,
+                             QWidget)
 
 from app.common.design_tokens import (CARD_HEIGHT, color, font, fontObject,
                                       sideColor, withAlpha)
+from app.components.base.avatar import (RING_INSIDE, SCALE_EXPAND, Avatar,
+                                        Badge, ink)
+from app.components.base.chip import Chip
+from app.components.base.paint import barTrack, roundPixmap
+from app.components.base.style import CHIP_TONES as _CHIP_TONES
 from app.common.qfluentwidgets import Action, RoundMenu
-from app.common import theme
+from app.common import motion, theme
 from app.common.signals import signalBus
 
 # LCU 与 gameflow 里的分路字段不完全统一, 这里做一次归一
@@ -34,18 +39,12 @@ POSITION_TEXT = {
     'SUPPORT': '辅助',
 }
 
-# 标签配色: 背景用半透明色, 深浅主题都能用; 前景色按语义取
-# 'premade' 是占位, 实际颜色由 Chip.setAccent() 按组排色动态给
-CHIP_TONES = {
-    'default': ('chipBg', 'textSub'),
-    'brand': ('brandSoft', 'brand'),
-    'gold': ('rgba(233, 196, 106, 0.16)', 'gold'),
-    'win': ('rgba(62, 207, 142, 0.14)', 'win'),
-    'lose': ('rgba(255, 107, 107, 0.14)', 'red'),
-    'violet': ('rgba(150, 120, 255, 0.16)', 'accent'),
-    'muted': ('chipBg', 'textMuted'),
-    'premade': ('chipBg', 'textSub'),
-}
+# 标签配色已并到 `app.components.base.style`（B3）：这里只留一层转发，
+# 老代码 `from ...player_card import CHIP_TONES` 仍然可用。
+# 注意：`gold / win / lose / violet` 这四个键原来的值写的是 `rgba(...)` 字面量，
+# `color()` 不认识就回退成近白的 `textPrimary` —— 四个标签底色一直是白的。
+# 现在统一走 `*Soft` 令牌，见 `base/style.py` 的说明。
+CHIP_TONES = _CHIP_TONES
 
 
 def shortNumber(value):
@@ -61,78 +60,56 @@ def shortNumber(value):
     return f"{int(round(number))}"
 
 
-class Chip(QLabel):
-    """10px 胶囊标签
+#: B4a 卡面视觉对齐开关。
+#:
+#: `True` = 对齐设计图之后的卡面，`False` = 改造前那一版。
+#:
+#: 做成常量**不是**为了"可配置"（没有环境变量、没有 UI 开关、运行期不会变），
+#: 是为了让"改前"随时能重建：QA 的 `design/_qa/b4a_card.py` 会临时把它置
+#: `False` 渲一张对照图出来逐像素比。否则要么在 QA 里复制一遍 `__applyStyle`
+#: （两份必漂移），要么拿改造前的截图当基线（改完就再也造不出来）。
+CARD_ALIGNED = True
 
-    `tone='premade'` 时颜色由 `setAccent()` 给, 因为同一个"双排"标签在
-    不同组里要显示不同颜色 —— 靠固定色调表做不到。
+#: 区块标签（`近5场` / `克制`）的字重。Qt5 的 QSS 支持数字字重，
+#: 实测 500 与 400 的墨量差 84 → 123 像素（不是被忽略）。
+CAPTION_WEIGHT = 500
+
+# 标签实现并到 `app.components.base.chip`（B3）：两个形态（pill / badge）
+# 共用一套配色表。这里只转发，`player_card.Chip` 的构造签名与语义不变。
+
+
+class CardAvatar(Avatar):
+    """44px 圆形头像, 支持阵营描边 / 等级角标 / 匿名像素化 + 锁
+
+    改造前这里自带一份 `paintEvent`（底色 / 马赛克 / 描边 / 锁 / 角标各写一遍）。
+    B3b 起绘制序列并到 `app.components.base.avatar`：本类只声明"和别的头像
+    哪里不一样"，剩下的交给 `Avatar`。构造签名、`setData` 与四个公开属性
+    （`side` / `level` / `mask` / `iconPath`）全部不变。
     """
 
-    def __init__(self, text='', tone='default', parent=None):
-        super().__init__(text, parent)
-
-        self.tone = tone
-        self.accent = ''
-
-        self.setAlignment(Qt.AlignCenter)
-        self.setFixedHeight(16)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-
-        self.applyStyle()
-
-    def setTone(self, tone: str):
-        if tone != self.tone:
-            self.tone = tone
-            self.applyStyle()
-
-    def setAccent(self, accent: str):
-        accent = accent or ''
-
-        if accent != self.accent:
-            self.accent = accent
-            self.applyStyle()
-
-    def applyStyle(self):
-        if self.tone == 'premade' and self.accent:
-            self.setStyleSheet(
-                f"Chip {{"
-                f"  background-color: {withAlpha(self.accent, 0x2E)};"
-                f"  color: {self.accent};"
-                f"  border-radius: 8px;"
-                f"  padding: 0 6px;"
-                f"  {font(10, True)}"
-                f"}}"
-            )
-            return
-
-        bg, fg = CHIP_TONES.get(self.tone, CHIP_TONES['default'])
-
-        self.setStyleSheet(
-            f"Chip {{"
-            f"  background-color: {color(bg)};"
-            f"  color: {color(fg)};"
-            f"  border-radius: 8px;"
-            f"  padding: 0 6px;"
-            f"  {font(10)}"
-            f"}}"
-        )
-
-
-class CardAvatar(QWidget):
-    """44px 圆形头像, 支持阵营描边 / 等级角标 / 匿名像素化 + 锁"""
+    #: 等级角标直径 / 马赛克粒度，两个都是像素硬值，改之前先量卡面
+    BADGE_SIZE = 15
+    PIXELATE = 6
 
     def __init__(self, diameter=44, parent=None):
-        super().__init__(parent)
+        super().__init__(
+            diameter,
+            None,
+            scaling=SCALE_EXPAND,
+            fill='bg3',
+            ring=sideColor('blue'),
+            ringWidth=2,
+            ringAt=RING_INSIDE,
+            # 玩家卡的阵营环是取消裁剪后画的整圈，和图标环的画法不同
+            ringClip=False,
+            parent=parent)
 
-        self.diameter = diameter
-        self.pixmap = QPixmap()
         self.iconPath = None
         self.side = 'blue'
         self.level = 0
         # 是否遮住英雄图 (只有连英雄都不知道时才为 True)
         self.mask = False
 
-        self.setFixedSize(diameter, diameter)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
     def setData(self, iconPath, side='blue', level=0, mask=False):
@@ -140,93 +117,66 @@ class CardAvatar(QWidget):
         self.level = level
         self.mask = mask
 
+        # 阵营色是"按主题取值"的（浅色下是加深版），所以每次都要重取
+        self.ring = sideColor(side)
+        self.badge = (self.badgeFor(self.diameter, level, side)
+                      if level else None)
+        self.pixelate = self.PIXELATE if mask else 0
+
         # 对局中每秒都会刷新, 路径没变就不重新读盘
         if iconPath != self.iconPath:
             self.iconPath = iconPath
-            self.pixmap = QPixmap(iconPath) if iconPath else QPixmap()
+            self.pixmap = iconPath or QPixmap()
 
         self.update()
 
-    def paintEvent(self, e):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    @staticmethod
+    def badgeFor(diameter: int, level, side: str) -> Badge:
+        """右下角的等级角标配置（压在头像圆边上，往外让 1px）"""
+        size = CardAvatar.BADGE_SIZE
 
-        rect = QRectF(0, 0, self.diameter, self.diameter)
+        return Badge(
+            text=str(level),
+            size=size,
+            x=diameter - size - 1,
+            y=diameter - size - 1,
+            fill='bg1',
+            ring=sideColor(side),
+            ringWidth=1,
+            textColor='text',
+            font=fontObject(9, 'bold'),
+            textOffset=(0, 0))
 
-        path = QPainterPath()
-        path.addEllipse(rect)
-        painter.setClipPath(path)
+    def paintOverlay(self, painter: QPainter):
+        """描边和角标之间的一层：匿名时盖一个锁"""
+        if not self.mask:
+            return
 
-        # 底色: 没选英雄 / 图标缺失时不至于是一片透明
-        painter.fillPath(path, QColor(color('bg3')))
-
-        if not self.pixmap.isNull():
-            # 连英雄都没有: 先缩到 6px 再放大, 得到"马赛克"效果, 比高斯模糊省事且更彻底
-            if self.mask:
-                small = self.pixmap.scaled(
-                    6, 6, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                image = small.scaled(self.size(), Qt.IgnoreAspectRatio,
-                                     Qt.SmoothTransformation)
-            else:
-                image = self.pixmap.scaled(
-                    self.size() * self.devicePixelRatioF(),
-                    Qt.KeepAspectRatioByExpanding,
-                    Qt.SmoothTransformation)
-
-            painter.drawPixmap(self.rect(), image)
-
-        painter.setClipping(False)
-
-        # 阵营描边
-        pen = QPen(QColor(sideColor(self.side)), 2)
-        painter.setPen(pen)
-        painter.drawEllipse(rect.adjusted(1, 1, -1, -1))
-
-        if self.mask:
-            self.__paintLock(painter)
-
-        if self.level:
-            self.__paintLevelBadge(painter)
-
-    def __paintLock(self, painter: QPainter):
-        """居中画一个锁, 避免依赖 emoji 字体"""
+        diameter = self.diameter
         painter.save()
+
+        # 锁底：纯黑压 59% 的半透明圆。它是"临时遮罩"不是界面层级，
+        # 所以留字面量 —— 换成令牌反而会被浅色主题冲淡。
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(0, 0, 0, 150))
-        painter.drawEllipse(QRectF(self.diameter / 2 - 11, self.diameter / 2 - 11,
+        painter.drawEllipse(QRectF(diameter / 2 - 11, diameter / 2 - 11,
                                   22, 22))
 
-        pen = QPen(QColor(232, 236, 244), 1.6)
+        # 锁图形：压在深色遮罩上的白色墨，两种主题都必须是白
+        glyph = ink('textOnAccent')
+        pen = QPen(glyph, 1.6)
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
 
         # 锁梁
-        painter.drawArc(QRectF(self.diameter / 2 - 4.5, self.diameter / 2 - 6.5,
+        painter.drawArc(QRectF(diameter / 2 - 4.5, diameter / 2 - 6.5,
                                9, 9), 0, 180 * 16)
         # 锁身
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(232, 236, 244))
+        painter.setBrush(glyph)
         painter.drawRoundedRect(
-            QRectF(self.diameter / 2 - 5.5, self.diameter / 2 - 1.5, 11, 8), 1.5,
-            1.5)
-        painter.restore()
-
-    def __paintLevelBadge(self, painter: QPainter):
-        size = 15
-        x = self.diameter - size - 1
-        y = self.diameter - size - 1
-
-        painter.save()
-        painter.setPen(QPen(QColor(sideColor(self.side)), 1))
-        painter.setBrush(QColor(color('bg1')))
-        painter.drawEllipse(QRectF(x, y, size, size))
-
-        painter.setPen(QColor(color('text')))
-        painter.setFont(fontObject(9, 'bold'))
-        painter.drawText(QRectF(x, y, size, size), Qt.AlignCenter,
-                         str(self.level))
+            QRectF(diameter / 2 - 5.5, diameter / 2 - 1.5, 11, 8), 1.5, 1.5)
         painter.restore()
 
 
@@ -249,11 +199,7 @@ class WinRateBar(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
 
         rect = QRectF(0, 0, self.width(), self.height())
-        radius = self.height() / 2
-
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(color('track')))
-        painter.drawRoundedRect(rect, radius, radius)
+        radius = barTrack(painter, rect, color('track'))
 
         if self.value is None:
             return
@@ -360,10 +306,7 @@ class CounterIcons(QWidget):
             x = i * (self.ICON + self.GAP)
             rect = QRectF(x, 0, self.ICON, self.ICON)
 
-            path = QPainterPath()
-            path.addRoundedRect(rect, 5, 5)
-
-            painter.setClipPath(path)
+            path = roundPixmap(painter, rect, 5)
             painter.fillPath(path, QColor(color('bg3')))
 
             pixmap = QPixmap(item.get('icon') or '')
@@ -494,10 +437,7 @@ class RecentGames(QWidget):
             iconX = cellX + (self.CELL - self.ICON) / 2
             rect = QRectF(iconX, 0, self.ICON, self.ICON)
 
-            path = QPainterPath()
-            path.addRoundedRect(rect, 4, 4)
-
-            painter.setClipPath(path)
+            path = roundPixmap(painter, rect, 4)
             painter.fillPath(path, QColor(color('bg3')))
 
             pixmap = QPixmap(game.get('championIcon') or '')
@@ -665,10 +605,16 @@ class PlayerCard(QFrame):
         self.setObjectName("PlayerCard")
         self.setCursor(Qt.PointingHandCursor)
 
-        # 死亡时整张卡降到 70% 不透明度, 比换背景色干净
-        self.opacityEffect = QGraphicsOpacityEffect(self)
-        self.opacityEffect.setOpacity(1.0)
-        self.setGraphicsEffect(self.opacityEffect)
+        # 死亡时整张卡降到 70% 不透明度, 比换背景色干净。
+        #
+        # 这里**不能**再常驻一个 QGraphicsOpacityEffect：`QGraphicsEffect` 每个
+        # 控件只有一个槽，而且 `setGraphicsEffect()` 会销毁被替换掉的旧 effect。
+        # 原来的写法把这个槽永久占住，`motion._prepare()` 见到"控件已有 effect"
+        # 就整场跳过 —— 阵亡卡永远播不了进场动效。
+        #
+        # `motion.attach()` 挂的常驻 `_FadeSlide` 一个 effect 干两件事：
+        # 实际 alpha = baseOpacity（应用态，阵亡 0.7）× opacity（动画进度）。
+        motion.attach(self, baseOpacity=1.0)
         self.setFixedHeight(CARD_HEIGHT['normal'])
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -889,7 +835,7 @@ class PlayerCard(QFrame):
         live = data.get('live') or {}
 
         self.dead = bool(live.get('isDead'))
-        self.opacityEffect.setOpacity(0.7 if self.dead else 1.0)
+        motion.setBaseOpacity(self, 0.7 if self.dead else 1.0)
 
         # 头像
         level = live.get('level', 0) if phase != 'select' else 0
@@ -1180,11 +1126,28 @@ class PlayerCard(QFrame):
         bottom = (f"border-bottom: 2px solid {groupColor};"
                   if groupColor else f"border-bottom: {border} {line};")
 
+        # 设计图（`04-gameinfo.html`）的卡面**没有满描边**：它靠 bg2 卡面
+        # 压在 bg0 页面上的色阶分层，只有左侧 3px 阵营条和「同组」底边是
+        # 有颜色的线。满描边把每张卡框成一个独立方块，十张叠起来像表格。
+        #
+        # ⚠ 这里**不删边框，而是把边框染成卡面色**。直接删会让 contentsRect
+        # 变大：内容整体上移/左移 1px，实测 6880 个像素因此重排（只有 1173 px
+        # 是描边本身）。染成同色 = 线看不见、内容框不动、卡片可见范围不变。
+        if CARD_ALIGNED:
+            frame = (f"  border-top: 1px solid {bg};"
+                     f"  border-right: 1px solid {bg};")
+
+            if not groupColor:
+                # 单排时底边也染成卡面色 —— 色阶已经分得开，再加一条线是双线
+                bottom = f"border-bottom: 1px solid {bg};"
+        else:
+            frame = (f"  border-top: {border} {line};"
+                     f"  border-right: {border} {line};")
+
         self.setStyleSheet(
             f"QFrame#PlayerCard {{"
             f"  background-color: {bg};"
-            f"  border-top: {border} {line};"
-            f"  border-right: {border} {line};"
+            f"  {frame}"
             f"  {bottom}"
             f"  border-left: 3px solid {sideColor(self.side)};"
             f"  border-radius: 10px;"
@@ -1213,8 +1176,19 @@ class PlayerCard(QFrame):
             f"}}"
         )
 
-        for caption in (self.recentCaption, self.counterCaption):
-            caption.setStyleSheet(
+        self.recentCaption.setStyleSheet(
+            f"QLabel {{ {font(9)} color: {color('textMuted')}; }}")
+
+        # 「克制」是选人阶段最关键的参考，却和「近5场」一样是 9px muted ——
+        # 在 1440 宽的卡上几乎读不出来。设计图把这个标签和图标放在一起、
+        # 用正文色；这里只提颜色和字重，**不动字号、不动图标尺寸、不加行**，
+        # 所以不占高度（卡高 120 是硬约束）。
+        if CARD_ALIGNED:
+            self.counterCaption.setStyleSheet(
+                f"QLabel {{ {font(9)} font-weight: {CAPTION_WEIGHT};"
+                f"  color: {color('textSecondary')}; }}")
+        else:
+            self.counterCaption.setStyleSheet(
                 f"QLabel {{ {font(9)} color: {color('textMuted')}; }}")
 
         self.gamesSummaryLabel.setStyleSheet(

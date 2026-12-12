@@ -24,6 +24,7 @@ from app.common.logger import logger
 from app.common.signals import signalBus
 from app.components.champion_icon_widget import RoundIcon
 from app.components.states import EmptyState
+from app.components.streak_badge import streakBadge
 from app.lol.connector import connector
 from app.lol.queue_filter import QUEUE_SOLO, queueIdOf
 
@@ -133,22 +134,6 @@ def summarize(rawGames, rankInfo=None) -> dict:
     }
 
 
-def _streakText(summary) -> tuple:
-    """(文字, 语气)：连胜绿 / 连败红 / 没有则空"""
-    streak = (summary or {}).get('streak') or 0
-
-    if streak >= 2:
-        return f'{streak} 连胜', 'win'
-    if streak <= -2:
-        return f'{-streak} 连败', 'red'
-    if streak == 1:
-        return '1 胜', 'textSub'
-    if streak == -1:
-        return '1 负', 'textMuted'
-
-    return '', 'textMuted'
-
-
 class _ElideLabel(QLabel):
     """宽度不够时把尾部省略成 `…` 的单行标签
 
@@ -249,7 +234,8 @@ class _FavoriteCard(QFrame):
         top.addWidget(tag)
         top.addSpacing(2)
 
-        streakText, streakTone = _streakText(summary)
+        # 连胜连败徽标：唯一实现 + 开关在 `streak_badge`；关注卡放得下，±1 也显示
+        streakText, streakTone = streakBadge(summary, singles=True)
         streak = QLabel(streakText, self)
         top.addWidget(streak)
 
@@ -304,9 +290,13 @@ class _FavoriteCard(QFrame):
         layout.addLayout(top)
         layout.addLayout(bottom)
 
+        # 底部那行是**次要**信息（这 20 场的 KDA 与单双战绩），不是弱化信息：
+        # 设计稿 `.fc-kda` 给的是 `--text-secondary`。原来和上面那个 `#编号`
+        # 同色同字号（都是弱化档 10px），一行卡里出现两个"第三级"，读上去分不清
+        # 哪个是名字的一部分、哪个是数据。
         self.__labels = [(name, 'text', 12, True),
                          (tag, 'textMuted', 10, False),
-                         (meta, 'textMuted', 10, False)]
+                         (meta, 'textSub', 10, False)]
         self.__streakLabel = (streak, streakTone)
         self.__applyStyle()
 
@@ -316,9 +306,20 @@ class _FavoriteCard(QFrame):
         self.__applyStyle()
 
     def __applyStyle(self, *_):
+        # 底色用 `bgCard` 而不是 `bg1`(`bgSidebar`)：
+        # 卡片是**浮在窗口底上**的，两套主题里都得比窗口亮一档。原来取
+        # bgSidebar 在深色下刚好比窗口亮（#16181B > #0F1012）、在浅色下却比
+        # 窗口**暗**（#E9EBEE < #F1F2F4）—— 同一个控件在两套主题里一浮一沉，
+        # 浅色下那 20 张卡看着像被禁用。设计稿 `.fav-card` 写的是 `--bg-card`。
+        #
+        # 描边改成**用卡片底色描**而不是删掉那条 `border`：删一行 CSS 会让
+        # contentsRect 变大 1px，里面所有文字整体位移（B4a 在玩家卡上量过：
+        # 8053px 差异里 6880px 是重排，只有 1173px 是真描边）。设计稿 `.fav-card`
+        # 本来就没有描边，把颜色换成底色既得到"无描边"，又不动盒模型。
         self.setStyleSheet(
-            f"QFrame#favoriteCard {{ background: {color('bg1')};"
-            f"  border: 1px solid {color('line')}; }}"
+            f"QFrame#favoriteCard {{ background: {color('bgCard')};"
+            f"  border: 1px solid {color('bgCard')};"
+            f"  border-radius: 12px; }}"
             f"QFrame#favoriteCard:hover {{ border-color: {color('brand')}; }}")
 
         for label, tone, size, bold in self.__labels:

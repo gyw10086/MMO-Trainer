@@ -114,19 +114,27 @@ def damageText(value) -> str:
 
 
 def scoreTone(score: float) -> str:
+    """评分 -> 颜色（**墨色档**）
+
+    评分是 12px 小字，和总览那边的 9px 节奏条不是一回事：浅色下
+    `win` #1E8E4E 在卡片底上 3.72、`accent` #007AFF 3.59，都低于 4.5。
+    图形（行首 2px 色条）继续用原色 —— 亮一档才看得出"这是胜/负"。
+    """
     if score >= 7:
-        return color('win')
+        return color('winInk')
     if score >= 5:
-        return color('accent')
+        return color('accentInk')
     return color('red')
 
 
 def deltaTone(delta) -> str:
     """胜点差 → 颜色
 
-    正数绿（`win`）、负数红（`red`）、0 用 `textSub`（`+0` 要读得出
+    正数绿（`winInk`）、负数红（`red`）、0 用 `textSub`（`+0` 要读得出
     「有数据、确实没变」，不能和查不到的 `—` 混成一片灰）、
     没有数据用 `textMuted`。
+
+    胜点数字比绿条更小：生涯页是 11px、总览 [04] 只有 9px，所以走墨色档。
     """
     value = toInt(delta)
 
@@ -134,7 +142,7 @@ def deltaTone(delta) -> str:
         return color('textMuted')
 
     if value > 0:
-        return color('win')
+        return color('winInk')
 
     if value < 0:
         return color('red')

@@ -13,24 +13,16 @@ LCU 的 `parseDetailRankInfo()` 每行 9 个字段：
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import (color, font, mono, tierColor, tierInk,
+                                      withAlpha)
 
-# LoL 官方段位色系，按 AA 4.5:1 提亮过；未定级走中性灰
-TIER_COLOR = {
-    '黑铁': '#8A8F98',
-    '黄铜': '#C08A5E',
-    '青铜': '#C08A5E',
-    '白银': '#B8C2CE',
-    '黄金': '#E8B93C',
-    '铂金': '#4FE0BE',
-    '翡翠': '#3ECF8E',
-    '钻石': '#6FA8F5',
-    '大师': '#B565E8',
-    '宗师': '#FF6B6B',
-    '王者': '#F0C674',
-}
-
-_UNRANKED = '#4A5058'
+# 段位色的真相源已迁到 design_tokens（B1）：
+# 段位色不在调色板里，`refreshStaleColors()` 换不到它们，留在本地定义会导致
+# 「深色是新色、浅色是旧色」。这里的 `TIER_COLOR` 只是给老代码看的薄别名，
+# 取的是**当前主题**的段位色快照，新代码一律用 `tierColor()`。
+TIER_COLOR = {name: tierColor(name) for name in
+              ('黑铁', '黄铜', '青铜', '白银', '黄金', '铂金', '翡翠',
+               '钻石', '大师', '宗师', '王者')}
 
 # 段位全名 -> 简称（"璀璨钻石" -> "钻石"）
 _SHORT = {
@@ -105,8 +97,6 @@ def rankCode(tier: str, division: str) -> str:
     return f'{code}{_DIVISION_DIGIT.get(division, "")}'
 
 
-def tierColor(tier: str) -> str:
-    return TIER_COLOR.get(tier, _UNRANKED)
 
 
 class RankCard(QFrame):
@@ -121,7 +111,7 @@ class RankCard(QFrame):
         self.setProperty('rankCard', True)
 
         self.__tier = '未定级'
-        self.__color = _UNRANKED
+        self.__color = tierColor('未定级')
 
         self.__emblem = QLabel(self)
         self.__emblem.setObjectName('rankEmblem')
@@ -142,7 +132,14 @@ class RankCard(QFrame):
         self.__lp = QLabel('--', self)
         self.__lp.setObjectName('rankLp')
         self.__lp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.__lp.setStyleSheet(mono(11))
+        # 设计稿 `.rc-lp b`：`600 var(--fs-numeric-strong)`(14px 等宽)，
+        # 颜色不指定 = 正文色。原来这里是 mono(10) + textSecondary，结果是
+        # **弱化档的「单双排」11px 比次要档的「78 LP」10px 还大** ——
+        # 浅色下弱化/次要只差 4/255，层级本来就靠字号撑着，字号一反就真的反了。
+        # 按设计稿把 LP 提成"卡里最重的那个数"，不动「单双排」（它本来就该是
+        # 弱化档 12px，见 `.rc-queue`）。
+        self.__lp.setStyleSheet(
+            f'color: {color("text")}; {mono(14, bold=True)}')
         self.__lp.setVisible(not compact)
 
         nameBox = QVBoxLayout()
@@ -242,15 +239,28 @@ class RankCard(QFrame):
         self.__color = colorHex
 
         self.__emblem.setText(rankCode(tier, division))
+        # 徽章里的 `D2` 也是**文字**（12px mono），所以字色走墨色档：
+        # 浅色下填充色 #6FA8F5 只有 2.44:1。描边和 8% 底色是**图形**，
+        # 继续用填充色 —— 见 design_tokens「语义色 / 墨色」的规则表。
+        #
+        # 8% 底色必须走 `withAlpha()`：Qt 的 8 位颜色是 `#AARRGGBB`（alpha 在前），
+        # 直接拼 `#6FA8F5` + `14` 会被读成 alpha=0x6F、颜色=#A8F514 ——
+        # 一个 44% 的黄绿。徽章底色一直是**淡黄绿**而不是段位色的淡色，就是这个。
         self.__emblem.setStyleSheet(
-            f'border: 1px solid {colorHex}; color: {colorHex}; '
-            f'background: {colorHex}14; {mono(12, bold=True)}')
+            f'border: 1px solid {colorHex}; color: {tierInk(tier)}; '
+            f'background: {withAlpha(colorHex, 0x14)}; {mono(12, bold=True)}')
 
+        # 段位名用**墨色**（`tierInk`）而不是填充色：设计稿 `.rank-text`
+        # 写的是 `--rank-ink`。填充色是给图形用的（徽章底、进度条），浅色主题下
+        # 它是亮色 —— 原来拿它当 15px 正文色，浅色里「钻石」只有 **2.44:1**，
+        # 而 `rankDiamondInk` 是 5.9:1。未定级那边更狠：深色填充色 #4A5058
+        # 在卡片底上只有约 2:1，等于看不见，`rankUnrankedInk` 是 5.31:1。
         self.__name.setText(f'{tier} {division}'.strip() if division else tier)
-        self.__name.setStyleSheet(f'color: {colorHex}; {font(15, bold=True)}')
+        self.__name.setStyleSheet(
+            f'color: {tierInk(tier)}; {font(15, bold=True)}')
 
         self.__lp.setText(lpText)
-        self.__lp.setStyleSheet(f'color: {color("textSub")}; {mono(10)}')
+        self.__lp.setStyleSheet(f'color: {color("text")}; {mono(14, bold=True)}')
 
         self.__bar.setStyleSheet(
             f'background: {color("bg3")}; border: none;')
@@ -293,11 +303,14 @@ class RankLine(QWidget):
         self.__emblem.setAlignment(Qt.AlignCenter)
         self.__emblem.setFixedSize(22, 22)
         self.__emblem.setStyleSheet(
-            f'border: 1px solid {_UNRANKED}; color: {_UNRANKED}; '
-            f'background: {_UNRANKED}14; {mono(9, bold=True)}')
+            f'border: 1px solid {tierColor("未定级")}; '
+            f'color: {tierInk("未定级")}; '
+            f'background: {withAlpha(tierColor("未定级"), 0x14)}; '
+            f'{mono(9, bold=True)}')
 
         self.__name = QLabel('未定级', self)
-        self.__name.setStyleSheet(f'color: {_UNRANKED}; {font(13, bold=True)}')
+        self.__name.setStyleSheet(
+            f'color: {tierInk("未定级")}; {font(13, bold=True)}')
         # 段位名固定宽度：单双排 / 灵活组排两行的「队列 · LP」才会左对齐，
         # 否则「大师」这种没有小段位的名字会把第二行挤歪
         self.__name.setFixedWidth(66)
@@ -318,7 +331,7 @@ class RankLine(QWidget):
 
     def update(self, row: list = None):
         if not row or len(row) < 7:
-            self.__apply('未定级', '', '', _UNRANKED)
+            self.__apply('未定级', '', '', tierColor('未定级'))
             return
 
         queue, total, winRate, wins, losses, rankText, lp = row[:7]
@@ -334,12 +347,15 @@ class RankLine(QWidget):
         self.__tier = tier
 
         self.__emblem.setText(rankCode(tier, division))
+        # 同上：字走墨色，边框与底色走填充色（8% 底色必须用 withAlpha）
         self.__emblem.setStyleSheet(
-            f'border: 1px solid {colorHex}; color: {colorHex}; '
-            f'background: {colorHex}14; {mono(9, bold=True)}')
+            f'border: 1px solid {colorHex}; color: {tierInk(tier)}; '
+            f'background: {withAlpha(colorHex, 0x14)}; {mono(9, bold=True)}')
 
         self.__name.setText(f'{tier} {division}'.strip() if division else tier)
-        self.__name.setStyleSheet(f'color: {colorHex}; {font(13, bold=True)}')
+        # 同 RankCard：文字走墨色，`colorHex`（填充色）只留给徽章底与进度条
+        self.__name.setStyleSheet(
+            f'color: {tierInk(tier)}; {font(13, bold=True)}')
 
         self.__sub.setText(sub)
 

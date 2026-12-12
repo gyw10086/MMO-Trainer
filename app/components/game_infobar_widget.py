@@ -1,53 +1,79 @@
-from PyQt5.QtCore import Qt, QRect
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel, QFrame, QSpacerItem, QSizePolicy)
-from PyQt5.QtGui import QPixmap, QPen, QPainter, QColor
+from PyQt5.QtGui import QPixmap, QColor
 
 from app.common.qfluentwidgets import isDarkTheme, qconfig
 from app.common.signals import signalBus
 from app.common.config import cfg
-from app.components.champion_icon_widget import RoundIcon, RoundedLabel
+from app.components.base.avatar import (GAME_GOLD, RING_EDGE, SCALE_FIT, Avatar,
+                                        Badge, iconFont)
+from app.components.champion_icon_widget import RoundedLabel
 from app.components.color_label import ColorLabel, DeathsLabel
 from app.components.animation_frame import CardWidget, ColorAnimationFrame
 from app.lol.positions import positionLabel
 
-
-class RoundLevel(QFrame):
-    def __init__(self, level, diameter, parent=None):
-        super().__init__(parent)
-        self.level = str(level)
-        self.setFixedSize(diameter, diameter)
-        self.setStyleSheet("RoundLevel{border: 1px solid black}")
-        self.setStyleSheet("RoundLevel {font: bold 11px 'Segoe UI'}")
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHints(
-            QPainter.TextAntialiasing | QPainter.Antialiasing)
-        if isDarkTheme():
-            painter.setPen(QPen(QColor(120, 90, 40), 1, Qt.SolidLine))
-            painter.setBrush(QColor(1, 10, 19))
-            painter.drawEllipse(0, 0, self.width(), self.height())
-
-            painter.setPen(QColor(153, 148, 135))
-            painter.drawText(QRect(0, -1, 22, 22), Qt.AlignCenter, self.level)
-        else:
-            painter.setPen(QPen(QColor(120, 90, 40), 1, Qt.SolidLine))
-            painter.setBrush(QColor(249, 249, 249))
-            painter.drawEllipse(0, 0, self.width(), self.height())
-
-            painter.setPen(QColor(1, 10, 19))
-            painter.drawText(QRect(0, -1, 22, 22), Qt.AlignCenter, self.level)
+#: 等级角标的字体。原来是 `RoundLevel` 上的一条 QSS
+#: `font: bold 11px 'Segoe UI'` —— QSS 的 `11px` 是像素，所以用 setPixelSize。
+LEVEL_FONT = iconFont('Segoe UI', 11)
 
 
-class RoundIconWithLevel(QWidget):
+class RoundIconWithLevel(Avatar):
+    """58px 英雄头像 + 22px 等级角标
+
+    改造前是两个 widget 拼出来的：`RoundIcon(58)` + 一个 22px 的 `RoundLevel`
+    子控件 `move(42, 36)`。角标不是压在头像圆的边角上，而是**比头像宽出 6px**、
+    顶到容器右下角 —— 所以控件尺寸是 64x58 而不是正方形。
+    那个 64 宽被 `game_infobar_widget` 的布局依赖着（一行里要跟 KDA 对齐），
+    不能改成正圆尺寸。
+
+    B3b 起角标走 `Avatar` 的 `badge` 配置：`RoundLevel` 那份 paintEvent
+    （一套深浅分支 + 一行 QSS 字体）并到了 `base/avatar.py` 的 `paintBadge`。
+    """
+
+    ICON = 58
+    BADGE_SIZE = 22
+    #: 角标比头像宽出来的量
+    OVERHANG = 6
+
     def __init__(self, icon, level, parent=None):
-        super().__init__(parent)
-        self.icon = RoundIcon(icon, 58, 6, 4, parent=self)
-        self.level = RoundLevel(level, 22, self)
-        self.level.move(42, 36)
+        super().__init__(self.ICON, icon,
+                         overscaled=6,
+                         scaling=SCALE_FIT,
+                         fill=None,
+                         ring=GAME_GOLD,
+                         ringWidth=4,
+                         ringAt=RING_EDGE,
+                         ringClip=True,
+                         badge=self.badgeFor(level),
+                         parent=parent)
 
-        self.setFixedSize(64, 58)
+        self.level = level
+        self.setFixedSize(self.ICON + self.OVERHANG, self.ICON)
+
+    @staticmethod
+    def badgeFor(level) -> Badge:
+        """右下角等级角标
+
+        配色是**英雄联盟客户端**那套（深色下墨蓝底 + 米灰字、浅色下近白底 +
+        近黑字），不对应任何界面令牌，所以留字面量。用无参可调用是为了每次
+        绘制时取一次当前主题 —— 原来的 `RoundLevel` 就是在 paintEvent 里
+        问 `isDarkTheme()`，切主题不用重建控件。
+        """
+        size = RoundIconWithLevel.BADGE_SIZE
+
+        return Badge(
+            text=str(level),
+            size=size,
+            x=RoundIconWithLevel.ICON + RoundIconWithLevel.OVERHANG - size,
+            y=RoundIconWithLevel.ICON - size,
+            fill=lambda: QColor(1, 10, 19) if isDarkTheme() else QColor(249, 249, 249),
+            ring=GAME_GOLD,
+            ringWidth=1,
+            textColor=lambda: QColor(153, 148, 135) if isDarkTheme() else QColor(1, 10, 19),
+            font=LEVEL_FONT,
+            # 原实现文字框是 QRect(0, -1, 22, 22)，比角标圆上移 1px
+            textOffset=(0, -1))
 
 
 class ResultModeSpell(QFrame):

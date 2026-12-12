@@ -17,13 +17,15 @@ from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QStackedWidget,
                              QVBoxLayout, QWidget)
 
-from app.common.design_tokens import SIDE_COLOR, color, font, mono
+from app.common.design_tokens import (color, font, mono, sideColor,
+                                      tierInk, withAlpha)
 from app.common.icons import Icon
 from app.common.qfluentwidgets import (IndeterminateProgressRing, InfoBar,
                                        InfoBarPosition, SmoothScrollArea,
                                        ToolButton, ToolTipFilter, ToolTipPosition)
 from app.common.signals import signalBus
-from app.components.rank_card import _SHORT, isApex, tierColor
+from app.components.base.card_head import CardHead
+from app.components.rank_card import _SHORT, isApex
 from app.components.states import ErrorState
 from app.components.summoner_name_button import SummonerName
 
@@ -87,17 +89,21 @@ class SquareIcon(QLabel):
         self.style().polish(self)
 
 
-class MatchHead(QFrame):
-    """标题条：结果方块 + 模式 + 时长/时间/对局 ID；右侧 `actionLayout` 留给宿主放按钮"""
+class MatchHead(CardHead):
+    """标题条：结果方块 + 模式 + 时长/时间/对局 ID；右侧 `actionLayout` 留给宿主放按钮
+
+    骨架（引导位 + 标题 + 副信息行 + 右侧操作位）在 `base/card_head.py` 的
+    `CardHead` 里，本类只描述"这一段内容和别的卡头不一样在哪"：
+    最前面是一块 46×46 的胜负方块，副信息行是「时长 / 时间 / 对局 ID / 复制」。
+    `actionLayout` 是基类给的，宿主继续往里面加按钮。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('matchHead')
         self.__gameId = None
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(14)
+        self.titleLabel.setObjectName('matchTitle')
 
         self.__result = QLabel('—', self)
         self.__result.setObjectName('matchResult')
@@ -105,41 +111,21 @@ class MatchHead(QFrame):
         self.__result.setAlignment(Qt.AlignCenter)
         self.__result.setStyleSheet(mono(15, bold=True))
 
-        main = QVBoxLayout()
-        main.setContentsMargins(0, 0, 0, 0)
-        main.setSpacing(4)
+        self.addLeading(self.__result)
 
-        self.__title = QLabel('', self)
-        self.__title.setObjectName('matchTitle')
-
-        sub = QHBoxLayout()
-        sub.setContentsMargins(0, 0, 0, 0)
-        sub.setSpacing(8)
         self.__duration = QLabel('', self)
         self.__time = QLabel('', self)
         self.__gameIdLabel = QLabel('', self)
         for label in (self.__duration, self.__time, self.__gameIdLabel):
             label.setObjectName('matchSub')
-            sub.addWidget(label)
+            self.subtitleLayout.addWidget(label)
 
         copy = ToolButton(Icon.COPY, self)
         copy.setFixedSize(20, 20)
         copy.setToolTip('复制对局 ID')
         copy.installEventFilter(ToolTipFilter(copy, 500, ToolTipPosition.TOP))
         copy.clicked.connect(self.__copyGameId)
-        sub.addWidget(copy)
-
-        main.addWidget(self.__title)
-        main.addLayout(sub)
-
-        self.actionLayout = QHBoxLayout()
-        self.actionLayout.setContentsMargins(0, 0, 0, 0)
-        self.actionLayout.setSpacing(8)
-
-        layout.addWidget(self.__result)
-        layout.addLayout(main)
-        layout.addStretch(1)
-        layout.addLayout(self.actionLayout)
+        self.subtitleLayout.addWidget(copy)
 
     def __copyGameId(self):
         if self.__gameId is not None:
@@ -164,15 +150,25 @@ class MatchHead(QFrame):
             text, kind = '负', 'lose'
 
         base = {'win': color('win'), 'lose': color('red')}.get(kind, color('textSub'))
-        bg = 'transparent' if kind == 'neutral' else base + '1A'
+        # ⚠ 这里原来是 `base + '1A'` / `base + '66'`：Qt 的 8 位颜色是
+        # `#AARRGGBB`（alpha 在前），`#34C759` 拼上 `1A` 会被读成 alpha=0x34、
+        # 颜色=#C7591A —— 一个 20% 的橙，所以「胜」的方块底色一直是橙的。
+        # 必须走 `withAlpha()`（design_tokens 里就是为这一族写的）。
+        bg = ('transparent' if kind == 'neutral'
+              else withAlpha(base, 0x1A))
         self.__result.setText(text)
         self.__result.setToolTip(f'第 {placement} 名' if placement else '')
+        edge = withAlpha(base, 0x66) if kind != 'neutral' else 'transparent'
+        # 字压在 `base` 的 10% tint 上，**不能再用 base 当字色**：浅色下
+        # `胜` #1E8E4E 在 #E8F3ED 上只有 3.67（B5-4b ink 表第 5 行）。
+        # 底/边继续用 base（那是"图形"），只有字换 OnTint 墨色。
+        ink = {'win': color('winOnTint'), 'lose': color('lossOnTint')}.get(kind, base)
         self.__result.setStyleSheet(
-            f"QLabel {{ color: {base}; background: {bg};"
-            f"  border: 1px solid {base}{'66' if kind != 'neutral' else ''}; {mono(15, bold=True)} }}")
+            f"QLabel {{ color: {ink}; background: {bg};"
+            f"  border: 1px solid {edge}; {mono(15, bold=True)} }}")
 
         self.__gameId = game.get('gameId')
-        self.__title.setText(f"{game.get('mapName', '')} · {game.get('modeName', '')}")
+        self.titleLabel.setText(f"{game.get('mapName', '')} · {game.get('modeName', '')}")
         self.__duration.setText(game.get('gameDuration', '--:--'))
         self.__time.setText(game.get('gameCreation', ''))
         self.__gameIdLabel.setText(f"对局 ID {self.__gameId}")
@@ -260,7 +256,10 @@ class TeamBar(QWidget):
 
     def updateTeam(self, team: dict, side: str, resultText: str, resultKind: str):
         self.__side.setText({'blue': '蓝方', 'red': '红方'}.get(side, '队伍'))
-        self.__side.setStyleSheet(f"color: {SIDE_COLOR[side]}; {font(12, bold=True)}")
+        # 阵营色按主题取（浅色是加深版）：直接读 `SIDE_COLOR` 会在浅色下
+        # 和 qss 画的 teammate 侧条分成两种绿，见 design_tokens.sideColor
+        self.__side.setStyleSheet(
+            f"color: {sideColor(side)}; {font(12, bold=True)}")
 
         self.__result.setText(resultText)
         if resultKind == 'none':
@@ -268,9 +267,14 @@ class TeamBar(QWidget):
         else:
             self.__result.show()
             base = color('win') if resultKind == 'win' else color('red')
+            # 同标题条：10px 小字压在 8% 的 base tint 上，用 base 当字色
+            # 深色 LOSE 只有 4.23、浅色 WIN 只有 3.78 —— 字换 OnTint 墨色
+            ink = color('winOnTint') if resultKind == 'win' else color('lossOnTint')
+            # 同一个坑：`{base}14` 会被读成 alpha=0x34 的橙，不是 8% 的胜色
             self.__result.setStyleSheet(
-                f"QLabel {{ color: {base}; background: {base}14;"
-                f"  border: 1px solid {base}73; {mono(10)} }}")
+                f"QLabel {{ color: {ink};"
+                f"  background: {withAlpha(base, 0x14)};"
+                f"  border: 1px solid {withAlpha(base, 0x73)}; {mono(10)} }}")
 
         for key in ('towerKills', 'inhibitorKills', 'baronKills', 'dragonKills'):
             self.__resources[key][1].setText(str(team.get(key, 0)))
@@ -352,12 +356,17 @@ class SummonerRow(QFrame):
         rank = rankText(summoner)
         if rank:
             self.__rank.setText(rank)
+            # 10px 的段位小字走**墨色**：填充色是给图形用的，浅色主题下
+            # `钻石` 的填充色只有 2.44:1（同 RankCard，见 design_tokens 的规则表）
             self.__rank.setStyleSheet(
-                mono(10) + f"color: {tierColor(_SHORT.get(summoner.get('tier', ''), summoner.get('tier', '')))};")
+                mono(10) + f"color: {tierInk(_SHORT.get(summoner.get('tier', ''), summoner.get('tier', '')))};")
         else:
-            # 设置里关了段位查询时这里会空一行, 拿英雄名补上: 19px 图标认英雄不现实
+            # 设置里关了段位查询时这里会空一行, 拿英雄名补上: 19px 图标认英雄不现实。
+            # 这一档压在「我这一行」的高亮底上（实测 #373224），textTertiary
+            # 只有 4.02 —— 走提亮版（B5-4b）
             self.__rank.setText(summoner.get('championName') or '')
-            self.__rank.setStyleSheet(mono(10))
+            self.__rank.setStyleSheet(
+                mono(10) + f"color: {color('textTertiaryOnTint')};")
         nameBox.addWidget(self.__name)
         nameBox.addWidget(self.__rank)
         self.__nameCol = QWidget(self)
@@ -706,6 +715,7 @@ class MatchDetailView(QFrame):
 
     def __applyCompact(self):
         w = self.__scroll.viewport().width()
+
         if w < 100:
             return
         level = 0 if w >= COMPACT_WIDTHS[0] else 1 if w >= COMPACT_WIDTHS[1] else 2

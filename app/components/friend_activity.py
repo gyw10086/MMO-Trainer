@@ -30,6 +30,7 @@ from app.components.career_row import queueShort
 from app.components.champion_icon_widget import RoundIcon
 from app.components.glyph_button import ChevronButton
 from app.components.rank_card import isApex
+from app.components.streak_badge import streakBadge
 from app.lol.connector import connector
 from app.lol.queue_filter import QUEUE_SOLO, queueIdOf
 from app.lol.tools import translateTier
@@ -423,19 +424,6 @@ async def loadFriendActivities(force: bool = False) -> list:
     return rows
 
 
-def _streakBadge(summary: dict) -> tuple:
-    """(文字, 语气)；不带连胜/连败时返回空"""
-    streak = summary.get('streak') or 0
-
-    if streak >= 2:
-        return f'{streak} 连胜', 'win'
-
-    if streak <= -2:
-        return f'{-streak} 连败', 'red'
-
-    return '', 'textMuted'
-
-
 class _MiniGame(QFrame):
     """最近一局的小格：英雄头像 + 游戏模式 + 战损，边框按胜负着色
 
@@ -502,13 +490,22 @@ class _MiniGame(QFrame):
         remake = bool(self.game.get('remake'))
         accent = color('textMuted') if remake else (
             color('win') if win else color('red'))
+        # 边框（图形）用原色，边框里那行 8px 战损是**文字** → 墨色档
+        ink = color('textMuted') if remake else (
+            color('winInk') if win else color('red'))
 
+        # 圆角 6（设计稿 `.champ` 的 `--r-sm`）：只切四个角，不动宽高；
+        # 底色继续用 `bg1`(`bgSidebar`) —— 这是**压在卡片上的凹槽**，两套主题里
+        # 都比卡片暗一档，方向一致，不是 `_FavoriteCard` 那种"卡片该比窗口亮"
+        # 的场景（那边取 bg1 是错的，已改）。描边按胜负着色，色值见上报的
+        # `red`/`loss` 语义债（本轮不动）。
         self.setStyleSheet(
             f"QFrame#miniGame {{ background: {color('bg1')};"
-            f"  border: 1px solid {accent}; }}")
+            f"  border: 1px solid {accent};"
+            f"  border-radius: 6px; }}")
         self.__mode.setStyleSheet(
             f"color: {color('textSub')}; " + font(9))
-        self.__kda.setStyleSheet(f"color: {accent}; " + mono(8, bold=True))
+        self.__kda.setStyleSheet(f"color: {ink}; " + mono(8, bold=True))
 
     def mouseReleaseEvent(self, event):
         # 必须 accept 且不往上传：QWidget 默认会把未处理的鼠标事件冒泡给
@@ -622,7 +619,9 @@ class FriendActivityRow(QFrame):
         self.__streak = QLabel('', self)
         self.__mate = QLabel('', self)
 
-        streakText, streakTone = _streakBadge(self.summary)
+        # 连胜 / 连败徽标：唯一实现在 `streak_badge`（关注卡也用它）。
+        # 这一行 `singles=False` —— ±1 不值得占位
+        streakText, streakTone = streakBadge(self.summary)
 
         if streakText:
             self.__streak.setText(streakText)
@@ -699,7 +698,9 @@ class FriendActivityRow(QFrame):
             (self.__tag, 'textMuted', 9, False),
             (self.__rank, 'textSub', 10, True),
             (self.__meta, 'textMuted', 10, False),
-            (self.__mate, 'brand', 10, False),
+            # 10px 的小字 → 墨色档。`brand`(accent) 在浅色卡片底上只有 4.02，
+            # 见 design_tokens「语义色 / 墨色」那一节的规则表
+            (self.__mate, 'accentInk', 10, False),
         ]
         self.__streakLabel = (self.__streak, streakTone)
 

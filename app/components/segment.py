@@ -9,7 +9,7 @@
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from app.common.design_tokens import color, font
+from app.common.design_tokens import color, font, withAlpha
 
 
 class SegmentControl(QWidget):
@@ -47,6 +47,12 @@ class SegmentControl(QWidget):
 
         self.__index = index
 
+        # 选中块底色必须走 `withAlpha`：Qt 的颜色串是 `#AARRGGBB`（alpha 在前），
+        # 老代码写的是 `color('brand') + '1F'` = `#0A84FF1F`，Qt 会读成
+        # 「alpha=0x0A、颜色 rgb(132,255,31)」—— 4% 的荧光绿，根本不是想要的
+        # 12% 品牌色（品牌色还是金色时更离谱：`#E3B23C1F` = 89% 的棕色）。
+        selectedBg = withAlpha(color('brand'), 0x1F)
+
         for i, btn in enumerate(self.__buttons):
             active = i == index
             last = i == len(self.__buttons) - 1
@@ -54,7 +60,7 @@ class SegmentControl(QWidget):
             btn.setStyleSheet(
                 f"QPushButton {{"
                 f"  color: {color('text') if active else color('textMuted')};"
-                f"  background: {color('brand') + '1F' if active else 'transparent'};"
+                f"  background: {selectedBg if active else 'transparent'};"
                 f"  border: 1px solid {color('brand') if active else color('line')};"
                 f"  {'border-right: none;' if not last else ''}"
                 f"  padding: 0 8px; {font(10)}"

@@ -1,15 +1,18 @@
 # coding:utf-8
-"""页面头部：面包屑 + 标题 + SEC 编号
+"""页面头部：面包屑 + 标题
 
 设计稿的 `.page-head` 是一条 32px 高的横排，面包屑和标题**同一行**，
 不额外占高度：
 
-    [总览 ›] [设置 ›]  常规   SEC-01
+    [总览 ›] [设置 ›]  常规
 
-- 面包屑前级 11px 弱灰、可点，悬停变黄并出现下划线
+- 面包屑前级 11px 弱灰、可点，悬停变蓝并出现下划线
 - 分隔符是 5×5 旋转 45° 的 L 形，不是「›」字符
 - 标题 18px / 600
-- SEC 编号 11px 等宽，跟在标题后面 10px
+
+**B2 起 `SEC-0x` 编号不再画**：那是设计稿的分区编号，属排版参考，
+不是给用户看的信息。`sec=` 参数与 `setSec()` 都保留（11 个调用点不动），
+值转成 `section` 属性 + `accessibleName`。
 
 只在设置页 / 其他功能页用（这两页的标题原本是 `move(36, 30)` 的独立
 QLabel）；生涯页顶部是身份条、查询页没有标题，等结构统一后再接。
@@ -19,7 +22,7 @@ from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from app.common import theme
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import color, font, withAlpha
 
 HEAD_H = 32
 
@@ -80,13 +83,19 @@ class CrumbLabel(QLabel):
 
 
 class PageHead(QWidget):
-    """面包屑 + 标题 + SEC 编号"""
+    """面包屑 + 标题"""
 
     crumbClicked = pyqtSignal(str)
 
     def __init__(self, title: str = '', crumbs=('总览',), sec: str = '',
                  parent=None):
         super().__init__(parent)
+
+        self.__title0 = title
+        self.__sec = sec or ''
+        # 编号的两个去处：`section` 属性（可被测试/自检读到）+ accessibleName
+        self.setProperty('section', self.__sec)
+        self.__syncAccessibleName()
 
         self.__layout = QHBoxLayout(self)
         self.__layout.setContentsMargins(0, 0, 0, 0)
@@ -120,26 +129,21 @@ class PageHead(QWidget):
 
         # 标题后缀：生涯页的「本人」那种金色小标签，没有就整块不占位。
         # 间距用控件自己的 margins，不用 layout spacing —— spacing 是固定占位，
-        # badge 隐藏后标题和 SEC 之间会多出一截空白
+        # badge 隐藏后标题右边会多出一截空白。
+        #
+        # 颜色是 **gold 不是 accent**：这枚标记讲的是「这是你的数据」，
+        # 属于身份/荣誉，不是「你能点这里」。B1 把 `brand` 并进 `accent`（黄→蓝）
+        # 之后它一度变成蓝色，和 X5 判据相反，B2 改回金色。
         self.__badge = QLabel('', self)
         theme.styled(self.__badge, lambda: (
-            f'color: {color("brand")}; {font(10)}'
-            f' background: {color("brandSoft")};'
-            f' border: 1px solid {color("brandMuted")}; padding: 0 5px;'))
+            f'color: {color("gold")}; {font(10)}'
+            f' background: {color("goldSoft")};'
+            f' border: 1px solid {withAlpha(color("gold"), 0x66)}; padding: 0 5px;'))
         self.__badge.setAlignment(Qt.AlignCenter)
         self.__badge.setFixedHeight(17)
         self.__badge.setContentsMargins(8, 0, 0, 0)
         self.__badge.setVisible(False)
         self.__layout.addWidget(self.__badge, 0, Qt.AlignVCenter)
-
-        self.__sec = QLabel(sec, self)
-        theme.styled(self.__sec, lambda: (
-            f'color: {color("textMuted")}; {mono(11)}'
-            f' background: transparent; border: none;'))
-        # 标题 → SEC 的 10px 留白做成 SEC 自己的左 margin，
-        # badge 显示时它自然接在 badge 后面
-        self.__sec.setContentsMargins(10, 0, 0, 0)
-        self.__layout.addWidget(self.__sec, 0, Qt.AlignVCenter)
 
         self.__layout.addStretch(1)
         self.setFixedHeight(HEAD_H)
@@ -150,7 +154,9 @@ class PageHead(QWidget):
 
     # ------------------------------------------------------------------ 接口
     def setTitle(self, text: str):
+        self.__title0 = text
         self.__title.setText(text)
+        self.__syncAccessibleName()
 
     def setBadge(self, text: str):
         """标题后面的小标签（生涯页的「本人」）；传空串就整块隐藏"""
@@ -158,7 +164,10 @@ class PageHead(QWidget):
         self.__badge.setVisible(bool(text))
 
     def setSec(self, text: str):
-        self.__sec.setText(text)
+        """只改编号的去处（`section` 属性 + accessibleName），不产生可见控件"""
+        self.__sec = text or ''
+        self.setProperty('section', self.__sec)
+        self.__syncAccessibleName()
 
     def addAction(self, widget: QWidget) -> QWidget:
         """右侧插槽（状态芯片、分段控件…）"""
@@ -169,3 +178,9 @@ class PageHead(QWidget):
         """面包屑前级改名时用（暂未用到，留在接口上）"""
         for label, name in zip(self.__crumbs, names):
             label.setText(name)
+
+    # ------------------------------------------------------------------ 内部
+    def __syncAccessibleName(self):
+        """标题 + 分区编号 → 读屏念的名字（编号不再占视觉位置）"""
+        name = f'{self.__title0} {self.__sec}'.strip() if self.__sec else self.__title0
+        self.setAccessibleName(name)
