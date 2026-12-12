@@ -125,6 +125,14 @@ class RankCard(QFrame):
         self.__tier = '未定级'
         self.__color = tierColor('未定级')
 
+        # 设计稿 `.rank-card` 左侧有一条 3px 的段位色竖条（`border-left:3px solid
+        # var(--rk)`），是整张卡身份最强的信号。Qt 的 QSS 里 border-left 不能跟着
+        # 圆角走，所以用一个贴着左缘的子帧代替，上下各留 9px 躲开圆角。
+        self.__accent = QFrame(self)
+        self.__accent.setObjectName('rankAccent')
+        self.__accent.setStyleSheet(
+            f'background: {self.__color}; border: none; border-radius: 1px;')
+
         self.__emblem = QLabel(self)
         self.__emblem.setObjectName('rankEmblem')
         self.__emblem.setAlignment(Qt.AlignCenter)
@@ -274,6 +282,9 @@ class RankCard(QFrame):
                 colorHex: str):
         self.__tier = tier
         self.__color = colorHex
+        self.__accent.setStyleSheet(
+            f'background: {colorHex}; border: none; border-radius: 1px;')
+        self.__layoutAccent()
 
         # 段位徽章优先用拳头官方的 ranked-emblem（跟客户端里是同一套素材），
         # 没有对应素材时才退回「色块 + D2 代号」的老画法。
@@ -317,8 +328,15 @@ class RankCard(QFrame):
                                    self.__bar.height())
         self.__barTick.setGeometry(self.__bar.width() // 2, 0, 1, self.__bar.height())
 
+    def __layoutAccent(self):
+        """左侧段位色条：3px 宽，上下各留 9px 躲开卡片圆角"""
+        inset = 9
+        self.__accent.setGeometry(
+            0, inset, 3, max(4, self.height() - inset * 2))
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self.__layoutAccent()
         # 进度条宽度随卡片变化，这里按当前百分比重算
         lp = 0
         if self.__tier != '未定级':

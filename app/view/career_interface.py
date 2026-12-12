@@ -493,7 +493,7 @@ class CareerInterface(SeraphineInterface):
 
         layout.addStretch(1)
 
-        self.__stripLabel = QLabel('最近 -- 场')
+        self.__stripLabel = QLabel('近 -- 场')
         theme.styled(self.__stripLabel,
                      lambda: f"color: {color('textMuted')}; " + font(10))
         layout.addWidget(self.__stripLabel, 0, Qt.AlignVCenter)
@@ -1041,9 +1041,9 @@ class CareerInterface(SeraphineInterface):
         self.strip.setResults(results)
 
         if results:
-            self.__stripLabel.setText(f'最近 {len(results)} 场')
+            self.__stripLabel.setText(f'近 {len(results)} 场')
         else:
-            self.__stripLabel.setText('最近 -- 场')
+            self.__stripLabel.setText('近 -- 场')
 
     def __onModeChanged(self, index: int):
         """切模式 = 换一批对局，不是「在 20 场里做减法」

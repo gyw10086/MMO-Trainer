@@ -97,12 +97,12 @@ def testCareerStripLabel():
     page._CareerInterface__renderRecent()
 
     text = page._CareerInterface__stripLabel.text()
-    check('胜负序列标签按实际格数写', text == '最近 20 场', text)
+    check('胜负序列标签按实际格数写', text == '近 20 场', text)
 
     page.currentGames = [makeGame(i, i < 2) for i in range(6)]
     page._CareerInterface__renderRecent()
     text = page._CareerInterface__stripLabel.text()
-    check('场次不足时也写实际数', text == '最近 6 场', text)
+    check('场次不足时也写实际数', text == '近 6 场', text)
 
     page.close()
 
