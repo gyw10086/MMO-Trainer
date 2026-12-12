@@ -16,6 +16,7 @@ from PyQt5.QtCore import QRectF
 
 from app.common.config import cfg, VERSION, GITHUB_USER, GITHUB_REPO
 from app.common.logger import logger
+from app.common.logger import logger
 
 
 TAG = "Util"
@@ -87,8 +88,17 @@ class Github:
 
         release = self.getReleasesInfo()
 
-        if isinstance(release, dict) and release.get("tag_name"):
+        # 「完整安装包」那个 Release 的 tag 是 v2.4.0-full，GitHub 的
+        # /releases/latest 按发布时间取，它会盖过 v2.4.0 成为 latest。
+        # 版本号解析会把它当成 2.4.0（`0-full` 取到 0），资产却是 88MB 的
+        # bundled / 45MB 的 standard —— 自动更新拿到它会下错包。
+        # 所以只接受纯版本号 tag，带后缀的视为「这不是更新源」。
+        tag = (release.get('tag_name') if isinstance(release, dict) else '') or ''
+
+        if re.fullmatch(r'[vV]?\d+(?:\.\d+)*', tag):
             candidates.append(release)
+        elif tag:
+            logger.info(f'跳过 Release {tag}：tag 不是纯版本号，不当更新源')
 
         manifest = self.__fetchUpdateManifest()
 

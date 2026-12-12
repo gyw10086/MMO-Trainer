@@ -380,6 +380,43 @@ def testEntryPoints():
 
 
 # ---------------------------------------------------------------- main
+def testSkipSuffixedRelease():
+    """v2.4.0-full 这种带后缀的 Release 不许当更新源
+
+    GitHub 的 /releases/latest 按发布时间取，完整包那个 Release 会盖过
+    v2.4.0 成为 latest；它的资产是 88MB 的 bundled，自动更新拿到会下错包。
+    """
+    import os
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+    from PyQt5.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+
+    import app.common.util as U
+
+    client = U.Github()
+    saved = U.VERSION
+    U.VERSION = '2.3.0'
+
+    try:
+        client.getReleasesInfo = lambda: {
+            'tag_name': 'v2.4.0-full',
+            'assets': [asset('MMO-Trainer-2.4.0-bundled.zip', 92762377)],
+        }
+        client._Github__fetchUpdateManifest = lambda: {}
+        check(client.checkUpdate() is None,
+              '带后缀的 Release 不应被当成更新')
+
+        client.getReleasesInfo = lambda: {
+            'tag_name': 'v2.4.0',
+            'assets': [asset('MMO-Trainer-2.4.0.zip', 9589878)],
+        }
+        info = client.checkUpdate()
+        check((info or {}).get('tag_name') == 'v2.4.0',
+              '纯版本号的 Release 仍然认')
+    finally:
+        U.VERSION = saved
+
 def main():
     testMirror()
     testCandidates()
@@ -389,6 +426,7 @@ def main():
     testPublishScript()
     testReleaseCommitName()
     testEntryPoints()
+    testSkipSuffixedRelease()
 
     print()
 
