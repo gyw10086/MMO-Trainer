@@ -184,6 +184,9 @@ class OpggWindow(OpggWindowBase):
         self.__initWindow()
         self.__initLayout()
 
+        # 错误页上的「重试」：按进入错误页之前的界面重新拉一次
+        self.errorInterface.retryRequested.connect(self.__onRetryRequested)
+
         # self.debugButton.click()
         self.debugButton.setVisible(False)
         self.setHomeInterfaceEnabled(True)
@@ -558,6 +561,14 @@ class OpggWindow(OpggWindowBase):
         current = self.stackedWidget.currentWidget()
         await self.updateAndSwitchTo(current, self.buildInterface)
 
+    @asyncSlot()
+    async def __onRetryRequested(self):
+        """错误页的「重试」：回到出错前那个界面，重新拉一次"""
+        if self.stackedWidget.currentWidget() is not self.errorInterface:
+            return
+
+        await self.updateAndSwitchTo(self.errorInterface, self.errorInterface)
+
     async def updateAndSwitchTo(self, current, to):
         """
         这个函数做三件事情：
@@ -810,12 +821,16 @@ class WaitingInterface(QFrame):
 
 
 class ErrorInterface(QFrame):
+    #: 用户点了「重试」（由 OpggWindow 接过去重新拉一次）
+    retryRequested = pyqtSignal()
+
     def __init__(self, parent: QWidget = None):
         super().__init__(parent)
 
         self.vBoxLayout = QVBoxLayout(self)
         self.title = QLabel(self.tr("获取数据失败 😭"))
-        self.content = QLabel(self.tr("请稍后再试"))
+        self.content = QLabel(self.tr("网络波动或被限流时偶尔会这样，点下面重试"))
+        self.retryButton = PushButton(self.tr("重试"), self)
 
         self.fromInterface: QWidget = None
 
@@ -833,11 +848,15 @@ class ErrorInterface(QFrame):
     def __initWidget(self):
         self.title.setObjectName("titleLabel")
         self.content.setObjectName("contentLabel")
+        self.retryButton.setFixedWidth(120)
+        self.retryButton.clicked.connect(self.retryRequested.emit)
 
     def __initLayout(self):
         self.vBoxLayout.setAlignment(Qt.AlignCenter)
+        self.vBoxLayout.setSpacing(12)
         self.vBoxLayout.addWidget(self.title, alignment=Qt.AlignCenter)
         self.vBoxLayout.addWidget(self.content, alignment=Qt.AlignCenter)
+        self.vBoxLayout.addWidget(self.retryButton, alignment=Qt.AlignCenter)
 
 
 class HomeInterface(QFrame):

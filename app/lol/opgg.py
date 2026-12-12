@@ -1,10 +1,28 @@
+import asyncio
+
 import aiohttp
 from async_lru import alru_cache
 
 from app.lol.connector import connector
 from app.common.config import cfg
+from app.common.logger import logger
 
 TAG = "opgg"
+
+#: 一次请求最多试几次（含首次）。op.gg 在连续切换数据源 / 段位 / 英雄时
+#: 会丢 429，网络抖动也会偶发超时，重试两次基本都能过去。
+REQUEST_ATTEMPTS = 3
+
+#: 第 2、3 次尝试前的等待（秒）
+REQUEST_BACKOFF = (0.4, 1.0)
+
+
+class HttpRetryable(Exception):
+    """限流 / 服务端错误：等一会儿再试有意义"""
+
+
+class HttpError(Exception):
+    """其它非 200：参数或路径不对，重试没有用，直接抛给上层"""
 
 
 async def safeIcon(getter, *args):
@@ -50,7 +68,11 @@ class Opgg:
         # 重复调用是安全的：窗口自己也要能拉起 session，不能只指望主窗口
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                "https://lol-api-champion.op.gg")
+                "https://lol-api-champion.op.gg",
+                # 不给超时的话，一次卡死的连接能让「转圈」页一直转下去
+                timeout=aiohttp.ClientTimeout(total=12, connect=6),
+                # 打开窗口时梯队列表会并发拉一整批，别一次铺太多连接
+                connector=aiohttp.TCPConnector(limit=8))
 
     async def close(self):
         if self.session:
@@ -62,8 +84,42 @@ class Opgg:
             self.session = None
 
     async def __get(self, url, params=None):
-        res = await self.session.get(url, params=params, ssl=False, proxy=self.proxy)
-        return await res.json()
+        """GET 一个 JSON；超时 / 连接错误 / 429 / 5xx 自动重试
+
+        op.gg 对短时间内的连续请求会丢 429（切数据源、切段位、点英雄连着点
+        几下很容易踩到），网络抖一下就超时也很常见。以前一次失败就整页
+        「获取数据失败」，用户只能自己再点一次；这里退避重试两次，
+        仍然失败才抛给上层去显示错误页。
+        """
+        lastError = None
+
+        for attempt in range(1, REQUEST_ATTEMPTS + 1):
+            try:
+                async with self.session.get(url, params=params, ssl=False,
+                                            proxy=self.proxy) as res:
+                    # 429 限流和 5xx 是「稍后就好」，值得重试；其它 4xx
+                    # 是参数/路径问题，重试三次也只是白等
+                    if res.status == 429 or res.status >= 500:
+                        raise HttpRetryable(f'HTTP {res.status}')
+
+                    if res.status != 200:
+                        raise HttpError(f'HTTP {res.status}')
+
+                    return await res.json(content_type=None)
+            except (asyncio.TimeoutError, aiohttp.ClientError,
+                    HttpRetryable) as e:
+                lastError = e
+
+                if attempt < REQUEST_ATTEMPTS:
+                    delay = REQUEST_BACKOFF[attempt - 1]
+                    logger.info(
+                        f'op.gg 请求失败（{e}），{delay}s 后第 {attempt + 1} 次重试: {url}',
+                        TAG)
+                    await asyncio.sleep(delay)
+
+        logger.warning(f'op.gg 请求重试 {REQUEST_ATTEMPTS} 次仍失败: {url} {lastError}', TAG)
+
+        raise lastError
 
     @alru_cache(maxsize=512)
     async def __fetchTierList(self, region, mode, tier):

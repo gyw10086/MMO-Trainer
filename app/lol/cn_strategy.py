@@ -24,12 +24,18 @@ BP 阶段敌方卡上的「克制」头像原来只有 OP.GG 的韩服 / 全局�
 由调用方决定要不要退回 OP.GG —— BP 期间宁可显示外服数据，也不能空着。
 """
 
+import asyncio
 import json
 
 import aiohttp
 from async_lru import alru_cache
 
 TAG = "cn"
+
+#: 101 的接口偶发超时 / 5xx，重试一次就够：BP 浮窗一次要连着拉好几个英雄，
+#: 每个都试三次会把整批拖到十几秒
+GET_ATTEMPTS = 2
+GET_BACKOFF = 0.35
 
 BASE_URL = 'https://mlol.qt.qq.com'
 CONFRONT_PATH = '/go/battle_info/odp_proxy/lol_101strategy_confront'
@@ -204,10 +210,25 @@ class CnStrategy:
         if self.session is None:
             await self.start()
 
-        async with self.session.get(path, params=params,
-                                    ssl=False,
-                                    timeout=aiohttp.ClientTimeout(total=8)) as res:
-            return await res.json(content_type=None)
+        lastError = None
+
+        for attempt in range(1, GET_ATTEMPTS + 1):
+            try:
+                async with self.session.get(path, params=params,
+                                            ssl=False,
+                                            timeout=aiohttp.ClientTimeout(total=8)) as res:
+                    if res.status != 200:
+                        raise RuntimeError(f'HTTP {res.status}')
+
+                    return await res.json(content_type=None)
+            except (asyncio.TimeoutError, aiohttp.ClientError,
+                    RuntimeError) as e:
+                lastError = e
+
+                if attempt < GET_ATTEMPTS:
+                    await asyncio.sleep(GET_BACKOFF)
+
+        raise lastError
 
     async def request(self, path, params):
         """给同站点的其它模块（`cn_data` 的榜单 / 出装）复用同一个 session"""
