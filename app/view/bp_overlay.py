@@ -124,6 +124,23 @@ def laneName(lane):
     return LANE_NAMES.get(lane101(lane) or '', '')
 
 
+def emptyStateText(source, reason):
+    """卡片没数据时那一句提示
+
+    这里以前是写死的「国服暂无这个对位」：切成韩服 / 全部地区以后提示还留在
+    国服，看起来就像「切了数据源但没生效」；而且「接口没统计」「请求失败」
+    「分路都没定」全塌成同一句，用户没法判断该不该重试。现在按数据源和原因
+    分开说。
+    """
+    if reason == 'no-lane':
+        return '分路未定'
+
+    if reason == 'error':
+        return '拉取失败 · 右键重试'
+
+    return f'{source or "当前数据源"} 暂无该对位统计'
+
+
 def font(size, bold=False):
     f = QFont('Microsoft YaHei UI')
     f.setPixelSize(max(8, int(round(size))))
@@ -298,6 +315,16 @@ class BpOverlay(QWidget):
         self.tier = tier or 'emerald_plus'
         self.update()
 
+    def setSource(self, source):
+        """换数据源时立刻改标题
+
+        空态文案和右键菜单标题都读它。切源时先改这里，卡片还在转圈就已经
+        写着新的数据源了 —— 不然「切了韩服、提示还是国服」这类误会还要再
+        等一批数据回来才消失。
+        """
+        self.source = source or self.source
+        self.update()
+
     def setWaiting(self):
         self.state = 'waiting'
         self.enemies = []
@@ -342,6 +369,7 @@ class BpOverlay(QWidget):
                 'state': old.get('state') or 'loading',
                 'weak': old.get('weak') or [],
                 'strong': old.get('strong') or [],
+                'reason': old.get('reason') or '',
             })
 
         self.enemies = slots
@@ -390,6 +418,10 @@ class BpOverlay(QWidget):
             enemy['strong'] = list(row.get('strong') or [])
             enemy['state'] = ('ready'
                               if (enemy['weak'] or enemy['strong']) else 'empty')
+            # 空着的时候要能说清是「接口没统计」还是「请求失败」——
+            # 前者只能等，后者值得让用户点一下重试。
+            enemy['reason'] = (row.get('reason')
+                               or ('ok' if enemy['state'] == 'ready' else 'no-data'))
 
         self.__clampPages()
 
@@ -443,7 +475,7 @@ class BpOverlay(QWidget):
         """这张卡该不该画分页器（同时也决定那块热区认不认）
 
         只有「锁了人 + 数据到位 + 真有多页」三样齐了才画：loading 态
-        下面板还在转圈，empty 态只有一句「国服暂无这个对位」，
+        下面板还在转圈，empty 态只有一句「暂无该对位统计」，
         两种情况下摆个页码都像在说假话。
         """
         slot = self.enemies[idx] if idx < len(self.enemies) else None
@@ -807,8 +839,11 @@ class BpOverlay(QWidget):
         if state == 'empty':
             p.setPen(TEXT3)
             p.setFont(font(11))
+            # 换行是给长数据源名留的（「OP.GG 外服 暂无该对位统计」在 1280
+            # 档缩到 0.78 时一行放不下），短文案仍然一行居中。
             p.drawText(QRect(x + 8, top, CARD_W - 16, bodyH),
-                       Qt.AlignCenter, '国服暂无这个对位')
+                       Qt.AlignCenter | Qt.TextWordWrap,
+                       emptyStateText(self.source, slot.get('reason') or ''))
             return
 
         page = self.page[idx] if idx < len(self.page) else 0

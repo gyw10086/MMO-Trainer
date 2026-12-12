@@ -8,6 +8,7 @@
 新一局的面板上，看起来就是「下一把还显示上一把」。
 """
 import asyncio
+import time
 
 from PyQt5.QtCore import QObject
 
@@ -196,6 +197,13 @@ class BpOverlayController(QObject):
         # 否则每一帧选人事件都要打 5 个请求
         self.loadedIds = ()
         self.loadedLane = ''
+        # 每个人的分路快照。以前只记「我的分路」，对面某个人换了位置
+        # （换位期间 selectedPosition 会变）根本不触发重拉，卡片就一直
+        # 显示旧分路的统计。
+        self.loadedLanes = ()
+        # 一批里只要有请求失败，就在这个时刻之前不许再拉（下一帧会话事件
+        # 会自然重试），不然选人阶段每帧都会重打 5 个请求。
+        self.retryAfter = 0.0
         # 这一局有没有 BP。没有（大乱斗之类）就整局不显示浮窗：
         # 光靠 __onSession 第一帧判断不够 —— __onPhase 收到 ChampSelect
         # 也会主动 show，所以把结论记下来，两处都读它。
@@ -221,6 +229,9 @@ class BpOverlayController(QObject):
 
         # 在 OP.GG 弹窗里切了地区，克制数据源跟着变；当前这局的浮窗立刻重拉
         cfg.opggRegion.valueChanged.connect(self.__onRegionChanged)
+
+        # 段位同理：缓存 key 里有段位，改了必须重拉，否则一直吃旧段位的数据
+        cfg.opggTier.valueChanged.connect(self.__onTierChanged)
 
     @staticmethod
     def __spawn(coro):
@@ -272,10 +283,15 @@ class BpOverlayController(QObject):
             self.lane = ''
             self.loadedIds = ()
             self.loadedLane = ''
+            self.loadedLanes = ()
+            self.retryAfter = 0.0
             self.dismissedKey = ''
             self.bpKnown = known
             self.bpAllowed = allowed
             self.overlay.clearAll()
+            # 标题先按当前数据源写好，别等第一批数据回来才改
+            self.overlay.setSource(
+                bpCounters.sourceName(cfg.get(cfg.opggRegion)))
 
             if allowed:
                 self.overlay.showOverlay()
@@ -334,11 +350,17 @@ class BpOverlayController(QObject):
             self.targetId = focusId
 
         # 4) 阵容变了（又锁了一个 / 有人换分路）就整批重拉；
-        #    没变就用缓存，别每帧都打 5 个请求
+        #    没变就用缓存，别每帧都打 5 个请求。
+        #    分路快照是逐人的：对面两个人互换位置时 ids 和「我的分路」都不变，
+        #    只有这里能看出来该重拉。
         ids = tuple(s['id'] for s in roster)
+        lanes = tuple((s['id'], s.get('lane') or '') for s in roster)
 
-        if ids != self.loadedIds or lane != self.loadedLane:
-            await self.__loadTeam(roster)
+        if ids != self.loadedIds or lane != self.loadedLane \
+                or lanes != self.loadedLanes:
+            # 上一批有失败的话，隔 3 秒再试，别把失败当常态一直打
+            if time.time() >= self.retryAfter:
+                await self.__loadTeam(roster)
 
     # ---------------------------------------------------------------- 数据
     async def __loadTeam(self, roster, force=False):
@@ -356,6 +378,7 @@ class BpOverlayController(QObject):
         token = self.token
         self.loadedIds = tuple(s['id'] for s in roster)
         self.loadedLane = self.lane
+        self.loadedLanes = tuple((s['id'], s.get('lane') or '') for s in roster)
 
         ids = [s['id'] for s in roster]
         self.overlay.markEnemiesLoading(ids)
@@ -365,6 +388,7 @@ class BpOverlayController(QObject):
                 bpCounters.invalidate(championId)
 
         tier = cfg.get(cfg.opggTier)
+        self.overlay.setTier(tier)
         # limit=0 = 不限量。浮窗每列只有 5 行，第 6 名以后靠翻页看，
         # 这里截断就没得翻了。
         results = await asyncio.gather(
@@ -380,23 +404,36 @@ class BpOverlayController(QObject):
         version = ''
         source = ''
         at = 0
+        failed = 0
 
         for slot, result in zip(roster, results):
             if isinstance(result, Exception):
                 logger.warning(f'load counters {slot["id"]} failed: {result}', TAG)
-                result = bpCounters.empty()
+                result = bpCounters.empty('error', '')
             elif not isinstance(result, dict):
-                result = bpCounters.empty()
+                result = bpCounters.empty('error', '')
+
+            if result.get('reason') == 'error':
+                failed += 1
 
             rows.append({'id': slot['id'],
                          'weak': result.get('weak') or [],
-                         'strong': result.get('strong') or []})
+                         'strong': result.get('strong') or [],
+                         'reason': result.get('reason') or ''})
             version = version or result.get('version') or ''
             source = source or result.get('source') or ''
             at = at or result.get('at') or 0
 
         self.overlay.setEnemies(rows, version, source)
         self.overlay.setCachedAt(at)
+
+        # 有请求失败就把这一批记成「没拉过」：下一帧会话事件会再试一次。
+        # 不重试的话，一次网络抖动就要等对面换人或者手动 ⟳ 才能恢复。
+        if failed:
+            self.loadedIds = ()
+            self.loadedLanes = ()
+            self.retryAfter = time.time() + 3
+            logger.info(f'{failed} 个对位拉取失败，3 秒后自动重试', TAG)
 
     def __onRegionChanged(self, value):
         """切了数据源（国服 101 / 韩服 / 全部地区），当前这局的对位立刻换源重拉
@@ -408,8 +445,24 @@ class BpOverlayController(QObject):
         logger.info(f'数据源切到 {value}，浮窗对位重拉', TAG)
         bpCounters.invalidate()
 
+        # 先改标题：卡片还在转圈的时候就已经写着新的数据源了
+        self.overlay.setSource(bpCounters.sourceName(value))
+        self.retryAfter = 0.0
+        self.loadedLanes = ()
+
         if self.overlay.roster:
             self.__spawn(self.__loadTeam(self.overlay.roster, force=True))
+
+    def __onTierChanged(self, value):
+        """段位换了，缓存 key 跟着变，但这局的数据还停在旧段位上 —— 主动重拉"""
+        if not self.overlay.roster:
+            return
+
+        logger.info(f'段位切到 {value}，浮窗对位重拉', TAG)
+        self.overlay.setTier(value)
+        self.retryAfter = 0.0
+        self.loadedLanes = ()
+        self.__spawn(self.__loadTeam(self.overlay.roster, force=True))
 
     @staticmethod
     def __championName(championId):
@@ -457,7 +510,7 @@ class BpOverlayController(QObject):
                 cfg.get(cfg.opggTier), 0)
         except Exception as e:
             logger.warning(f'refresh counters {championId} failed: {e}', TAG)
-            payload = bpCounters.empty()
+            payload = bpCounters.empty('error', '')
 
         # 这中间换局了（或者整批又拉了一次），单刷的结果就作废
         if token != self.token:
@@ -466,7 +519,8 @@ class BpOverlayController(QObject):
         self.overlay.setEnemies(
             [{'id': championId,
               'weak': payload.get('weak') or [],
-              'strong': payload.get('strong') or []}],
+              'strong': payload.get('strong') or [],
+              'reason': payload.get('reason') or ''}],
             payload.get('version') or '', payload.get('source') or '')
         self.overlay.setCachedAt(payload.get('at') or 0)
 

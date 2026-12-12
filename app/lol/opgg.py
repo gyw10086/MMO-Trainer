@@ -7,6 +7,37 @@ from app.common.config import cfg
 TAG = "opgg"
 
 
+async def safeIcon(getter, *args):
+    """取图标失败就返回空串，不往外抛
+
+    出装页的每一个格子都能容下空图标（`QPixmap('')` 画不出东西而已）；但整份
+    payload 不能因为一个图标失败就作废 —— BP 浮窗为了拿一条对位数据，要顺带
+    解析上百个图标（英雄 / 召唤师技能 / 装备 / 符文），其中任何一个取不到
+    （客户端断开、新英雄还没缓存、semaphore 排队超时）都会让对位列表一起
+    变成「暂无」，用户看到的就是「有些数据拿不到」。
+    """
+    try:
+        return await getter(*args)
+    except Exception:
+        return ''
+
+
+def safeName(championId):
+    """英雄名取不到就给 id 的字符串，别让一次查表失败把整页拖垮"""
+    try:
+        return connector.manager.getChampionNameById(championId)
+    except Exception:
+        return str(championId)
+
+
+def safeAugmentName(augId):
+    """海克斯强化名，同上"""
+    try:
+        return connector.manager.getAugmentsName(augId)
+    except Exception:
+        return str(augId)
+
+
 class Opgg:
     def __init__(self):
         self.session = None
@@ -55,13 +86,20 @@ class Opgg:
     @alru_cache(maxsize=512)
     async def getChampionBuild(self, region, mode, championId, position, tier):
         positions = await self.getChampionPositions(region, championId, tier)
-        if position not in positions and mode == 'ranked':
-            position = positions[0]
 
-        raw = await self.__fetchChampionBuild(region, mode, championId, position, tier)
+        # 这个英雄在 op.gg 里没有这个分路时，退回它的第一个分路 —— 但
+        # `positions` 本身可能是空的（英雄不在榜上 / tier list 里没有它），
+        # 原来直接 positions[0] 会 IndexError，被上层吞成「暂无数据」。
+        resolved = position
+
+        if mode == 'ranked' and positions and position not in positions:
+            resolved = positions[0]
+
+        raw = await self.__fetchChampionBuild(
+            region, mode, championId, resolved, tier)
 
         if mode != 'arena':
-            res = await OpggDataParser.parseOtherChampionBuild(raw, position)
+            res = await OpggDataParser.parseOtherChampionBuild(raw, resolved)
         else:
             res = await OpggDataParser.parseArenaChampionBuild(raw)
 
@@ -69,6 +107,10 @@ class Opgg:
             'data': res,
             'version': raw['meta']['version'],
             'mode': mode,
+            # 实际用的是哪个分路。浮窗/出装页都是按用户选的分路取数的，
+            # 静默换掉时至少要让调用方看得见。
+            'position': resolved,
+            'requestedPosition': position,
         }
 
     @alru_cache(maxsize=512)
@@ -154,8 +196,8 @@ class OpggDataParser:
 
         for item in data:
             championId = item['id']
-            name = connector.manager.getChampionNameById(championId)
-            icon = await connector.getChampionIcon(championId)
+            name = safeName(championId)
+            icon = await safeIcon(connector.getChampionIcon, championId)
 
             for p in item['positions']:
                 position = p['name']
@@ -165,7 +207,8 @@ class OpggDataParser:
 
                 counters = [{
                     'championId': c['champion_id'],
-                    'icon': await connector.getChampionIcon(c['champion_id'])
+                    'icon': await safeIcon(connector.getChampionIcon,
+                                           c['champion_id'])
                 } for c in p['counters']]
 
                 res[position].append({
@@ -207,8 +250,8 @@ class OpggDataParser:
                 continue
 
             championId = item['id']
-            name = connector.manager.getChampionNameById(championId)
-            icon = await connector.getChampionIcon(championId)
+            name = safeName(championId)
+            icon = await safeIcon(connector.getChampionIcon, championId)
 
             res.append({
                 'championId': championId,
@@ -232,13 +275,17 @@ class OpggDataParser:
 
         summary = data['summary']
         championId = summary['id']
-        icon = await connector.getChampionIcon(championId)
-        name = connector.manager.getChampionNameById(championId)
+        icon = await safeIcon(connector.getChampionIcon, championId)
+        name = safeName(championId)
+
+        # 先用平均数据兜底：position 在这个英雄的 positions 里找不到时，
+        # 下面的 for 一轮都不进，`stats` 会是 UnboundLocalError。
+        stats: dict = summary['average_stats']
 
         if position != 'none':
             for p in summary['positions']:
                 if p['name'] == position:
-                    stats: dict = p['stats']
+                    stats = p['stats']
                     break
 
             winRate = stats.get('win_rate')
@@ -260,8 +307,8 @@ class OpggDataParser:
             rank = stats.get("rank")
 
         summonerSpells = []
-        for s in data['summoner_spells']:
-            icons = [await connector.getSummonerSpellIcon(id)
+        for s in data.get('summoner_spells') or []:
+            icons = [await safeIcon(connector.getSummonerSpellIcon, id)
                      for id in s['ids']]
 
             summonerSpells.append({
@@ -272,17 +319,22 @@ class OpggDataParser:
                 'pickRate': s['pick_rate']
             })
 
+        # 这些字段 op.gg 在「新英雄 / 刚上线 / 某分路零样本」时可能整段缺失。
+        # 缺一段出装不该让整份 payload 作废 —— 尤其是 BP 浮窗只要 counters。
+        skillRows = data.get('skills') or [{}]
+        masteryRows = data.get('skill_masteries') or [{}]
+
         skills = {
-            "masteries": data['skill_masteries'][0]['ids'],
-            "order": data['skills'][0]['order'],
-            'play': data['skills'][0]['play'],
-            'win': data['skills'][0]['win'],
-            'pickRate': data['skills'][0]['pick_rate']
+            "masteries": masteryRows[0].get('ids') or [],
+            "order": skillRows[0].get('order') or [],
+            'play': skillRows[0].get('play') or 0,
+            'win': skillRows[0].get('win') or 0,
+            'pickRate': skillRows[0].get('pick_rate') or 0
         }
 
         boots = []
-        for i in data['boots'][:3]:
-            icons = [await connector.getItemIcon(id) for id in i['ids']]
+        for i in (data.get('boots') or [])[:3]:
+            icons = [await safeIcon(connector.getItemIcon, id) for id in i['ids']]
             boots.append({
                 "icons": icons,
                 "play": i['play'],
@@ -291,8 +343,8 @@ class OpggDataParser:
             })
 
         startItems = []
-        for i in data['starter_items'][:3]:
-            icons = [await connector.getItemIcon(id) for id in i['ids']]
+        for i in (data.get('starter_items') or [])[:3]:
+            icons = [await safeIcon(connector.getItemIcon, id) for id in i['ids']]
             startItems.append({
                 "icons": icons,
                 "play": i['play'],
@@ -301,8 +353,8 @@ class OpggDataParser:
             })
 
         coreItems = []
-        for i in data['core_items'][:5]:
-            icons = [await connector.getItemIcon(id) for id in i['ids']]
+        for i in (data.get('core_items') or [])[:5]:
+            icons = [await safeIcon(connector.getItemIcon, id) for id in i['ids']]
             coreItems.append({
                 "icons": icons,
                 "play": i['play'],
@@ -311,20 +363,20 @@ class OpggDataParser:
             })
 
         lastItems = []
-        for i in data['last_items'][:16]:
-            lastItems.append(await connector.getItemIcon(i['ids'][0]))
+        for i in (data.get('last_items') or [])[:16]:
+            lastItems.append(await safeIcon(connector.getItemIcon, i['ids'][0]))
 
         strongAgainst = []
         weakAgainst = []
 
-        for c in data['counters']:
+        for c in data.get('counters') or []:
             winRate = c['win'] / c['play']
             arr = strongAgainst if winRate >= 0.5 else weakAgainst
 
             arr.append({
                 'championId': (id := c['champion_id']),
-                'name': connector.manager.getChampionNameById(id),
-                'icon': await connector.getChampionIcon(id),
+                'name': safeName(id),
+                'icon': await safeIcon(connector.getChampionIcon, id),
                 'play': c['play'],
                 'win': c['win'],
                 'winRate': winRate
@@ -335,15 +387,15 @@ class OpggDataParser:
 
         perks = [{
             'primaryId': (mainId := perk['primary_page_id']),
-            "primaryIcon": await connector.getRuneIcon(mainId),
+            "primaryIcon": await safeIcon(connector.getRuneIcon, mainId),
             'secondaryId': (subId := perk['secondary_page_id']),
-            "secondaryIcon": await connector.getRuneIcon(subId),
+            "secondaryIcon": await safeIcon(connector.getRuneIcon, subId),
             'perks': (perkIds := perk['primary_rune_ids']+perk['secondary_rune_ids']+perk['stat_mod_ids']),
-            "icons": [await connector.getRuneIcon(id) for id in perkIds],
+            "icons": [await safeIcon(connector.getRuneIcon, id) for id in perkIds],
             'play': perk['play'],
             'win': perk['win'],
             'pickRate': perk['pick_rate'],
-        } for perk in data['runes']
+        } for perk in data.get('runes') or []
         ]
 
         return {
@@ -380,8 +432,8 @@ class OpggDataParser:
 
         summary = data['summary']
         championId = summary['id']
-        name = connector.manager.getChampionNameById(championId)
-        icon = await connector.getChampionIcon(championId)
+        name = safeName(championId)
+        icon = await safeIcon(connector.getChampionIcon, championId)
 
         stats = summary['average_stats']
         play = stats['play']
@@ -402,7 +454,7 @@ class OpggDataParser:
 
         boots = []
         for i in data['boots'][:3]:
-            icons = [await connector.getItemIcon(id) for id in i['ids']]
+            icons = [await safeIcon(connector.getItemIcon, id) for id in i['ids']]
             boots.append({
                 "icons": icons,
                 "play": i['play'],
@@ -414,7 +466,7 @@ class OpggDataParser:
 
         startItems = []
         for i in data['starter_items'][:3]:
-            icons = [await connector.getItemIcon(id) for id in i['ids']]
+            icons = [await safeIcon(connector.getItemIcon, id) for id in i['ids']]
             startItems.append({
                 "icons": icons,
                 "play": i['play'],
@@ -426,7 +478,7 @@ class OpggDataParser:
 
         coreItems = []
         for i in data['core_items'][:5]:
-            icons = [await connector.getItemIcon(id) for id in i['ids']]
+            icons = [await safeIcon(connector.getItemIcon, id) for id in i['ids']]
             coreItems.append({
                 "icons": icons,
                 "play": i['play'],
@@ -438,14 +490,14 @@ class OpggDataParser:
 
         lastItems = []
         for i in data['last_items'][:16]:
-            lastItems.append(await connector.getItemIcon(i['ids'][0]))
+            lastItems.append(await safeIcon(connector.getItemIcon, i['ids'][0]))
 
         augments = []
         for item in data['augment_group']:
             arr = [{
                 "id": (augId := aug['id']),
-                "icon": await connector.getAugmentIcon(augId),
-                "name": connector.manager.getAugmentsName(augId),
+                "icon": await safeIcon(connector.getAugmentIcon, augId),
+                "name": safeAugmentName(augId),
                 "win": aug['win'],
                 'play': aug['play'],
                 "totalPlace": aug['total_place'],
@@ -457,8 +509,8 @@ class OpggDataParser:
 
         synergies = [{
             "championId": (chId := syn['champion_id']),
-            'icon': await connector.getChampionIcon(chId),
-            "name": connector.manager.getChampionNameById(chId),
+            'icon': await safeIcon(connector.getChampionIcon, chId),
+            "name": safeName(chId),
             "win": syn['win'],
             'play': syn['play'],
             "totalPlace": syn['total_place'],

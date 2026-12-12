@@ -165,6 +165,11 @@ class FakeCounters:
     def invalidate(self, *args, **kwargs):
         pass
 
+    def sourceName(self, region):
+        # 与真实 bpCounters.sourceName 一致；浮窗标题与空态文案都靠它
+        return {'cn': '国服 101', 'kr': 'OP.GG 外服',
+                'global': 'OP.GG 外服'}.get(region, '')
+
     def empty(self):
         return dict(self.EMPTY)
 
