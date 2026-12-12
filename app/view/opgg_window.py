@@ -32,6 +32,7 @@ from app.components.transparent_button import TransparentToggleButton
 from app.components.multi_champion_select import ChampionSelectFlyout
 from app.components.champion_icon_widget import RoundIcon
 from app.common.design_tokens import color, font
+from app.common.rank_emblem import emblemPath
 from app.view.opgg_tier_interface import TierInterface
 from app.view.opgg_build_interface import BuildInterface
 
@@ -215,24 +216,24 @@ class OpggWindow(OpggWindowBase):
         self.regionComboBox.addItem(
             self.tr("韩服"), icon="app/resource/images/kr.svg", userData="kr")
 
-        self.tierComboBox.addItem(
-            self.tr("全部"), icon="app/resource/images/UNRANKED.svg", userData="all")
-        self.tierComboBox.addItem(
-            self.tr("黄金以下"), icon="app/resource/images/GOLD.svg", userData="ibsg")
-        self.tierComboBox.addItem(
-            self.tr("黄金以上"), icon="app/resource/images/GOLD.svg", userData="gold_plus")
-        self.tierComboBox.addItem(
-            self.tr("铂金以上"), icon="app/resource/images/PLATINUM.svg", userData="platinum_plus")
-        self.tierComboBox.addItem(
-            self.tr("翡翠以上"), icon="app/resource/images/EMERALD.svg", userData="emerald_plus")
-        self.tierComboBox.addItem(
-            self.tr("钻石以上"), icon="app/resource/images/DIAMOND.svg", userData="diamond_plus")
-        self.tierComboBox.addItem(
-            self.tr("大师"), icon="app/resource/images/MASTER.svg", userData="master")
-        self.tierComboBox.addItem(self.tr("大师以上"), icon="app/resource/images/MASTER.svg", userData="master_plus")
-        self.tierComboBox.addItem(
-            self.tr("宗师"), icon="app/resource/images/GRANDMASTER.svg", userData="grandmaster")
-        self.tierComboBox.addItem(self.tr("王者"), icon="app/resource/images/CHALLENGER.svg", userData="challenger")
+        # 段位图标直接用拳头官方的 ranked-emblem（`app/resource/game/ranked emblems`），
+        # 不再用 images 下那套自己画的 GOLD.svg / DIAMOND.svg。只有「全部」
+        # （＝不设段位门槛）没有对应的官方图，继续用 UNRANKED.svg。
+        tierItems = (
+            ('全部', None, 'all'),
+            ('黄金以下', '黄金', 'ibsg'),
+            ('黄金以上', '黄金', 'gold_plus'),
+            ('铂金以上', '铂金', 'platinum_plus'),
+            ('翡翠以上', '翡翠', 'emerald_plus'),
+            ('钻石以上', '钻石', 'diamond_plus'),
+            ('大师', '大师', 'master'),
+            ('大师以上', '大师', 'master_plus'),
+            ('宗师', '宗师', 'grandmaster'),
+            ('王者', '王者', 'challenger'),
+        )
+        for text, tier, data in tierItems:
+            icon = emblemPath(tier) or "app/resource/images/UNRANKED.svg"
+            self.tierComboBox.addItem(self.tr(text), icon=icon, userData=data)
 
         self.positionComboBox.addItem(
             self.tr("上单"), "app/resource/images/icon-position-top.svg", "TOP")

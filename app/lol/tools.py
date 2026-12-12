@@ -11,6 +11,7 @@ from .positions import fromItems, fromSGP, lookup, resolve, resolveOne
 from .queue_filter import gameQueueId, resolveQueueIds
 from ..common.config import cfg, Language
 from ..common.logger import logger
+from ..common.rank_emblem import emblemPath
 from ..lol.connector import connector
 from ..common.signals import signalBus
 
@@ -537,7 +538,8 @@ async def parseGameDetailData(puuid, game):
                             if tier == '':
                                 rankIcon = 'app/resource/images/unranked.png'
                             else:
-                                rankIcon = f'app/resource/images/{tier.lower()}.png'
+                                # 官方徽章（ranked-emblem），没有对应素材时退回旧图
+                                rankIcon = emblemPath(tier) or 'app/resource/images/unranked.png'
                                 tier = translateTier(tier, True)
 
                             if division == 'NA':
@@ -745,7 +747,7 @@ def parseRankInfo(info):
             soloIcon = "app/resource/images/UNRANKED.svg"
             soloTier = tt.unranked
         else:
-            soloIcon = f"app/resource/images/{soloTier}.svg"
+            soloIcon = emblemPath(soloTier) or "app/resource/images/UNRANKED.svg"
             soloTier = translateTier(soloTier, True)
         if soloDivision == "NA":
             soloDivision = ""
@@ -757,7 +759,7 @@ def parseRankInfo(info):
             flexIcon = "app/resource/images/UNRANKED.svg"
             flexTier = tt.unranked
         else:
-            flexIcon = f"app/resource/images/{flexTier}.svg"
+            flexIcon = emblemPath(flexTier) or "app/resource/images/UNRANKED.svg"
             flexTier = translateTier(flexTier, True)
         if flexDivision == "NA":
             flexDivision = ""
@@ -803,7 +805,7 @@ def parseRankInfoFromSGP(info):
             soloIcon = "app/resource/images/UNRANKED.svg"
             soloTier = tt.unranked
         else:
-            soloIcon = f"app/resource/images/{soloTier}.svg"
+            soloIcon = emblemPath(soloTier) or "app/resource/images/UNRANKED.svg"
             soloTier = translateTier(soloTier, True)
         if soloDivision == "NA":
             soloDivision = ""
@@ -815,7 +817,7 @@ def parseRankInfoFromSGP(info):
             flexIcon = "app/resource/images/UNRANKED.svg"
             flexTier = tt.unranked
         else:
-            flexIcon = f"app/resource/images/{flexTier}.svg"
+            flexIcon = emblemPath(flexTier) or "app/resource/images/UNRANKED.svg"
             flexTier = translateTier(flexTier, True)
         if flexDivision == "NA":
             flexDivision = ""

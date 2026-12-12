@@ -11,10 +11,12 @@ LCU 的 `parseDetailRankInfo()` 每行 9 个字段：
 未定级不整块消失，而是灰卡 + `--` 占位 —— 位置固定，用户不会以为「没加载出来」。
 """
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.common.design_tokens import (color, font, mono, tierColor, tierInk,
                                       withAlpha)
+from app.common.rank_emblem import emblemPixmap
 
 # 段位色的真相源已迁到 design_tokens（B1）：
 # 段位色不在调色板里，`refreshStaleColors()` 换不到它们，留在本地定义会导致
@@ -116,7 +118,10 @@ class RankCard(QFrame):
         self.__emblem = QLabel(self)
         self.__emblem.setObjectName('rankEmblem')
         self.__emblem.setAlignment(Qt.AlignCenter)
-        self.__emblem.setFixedSize(28 if compact else 32, 28 if compact else 32)
+        # 官方徽章是「宽 > 高」的盾形，32 的方框里只剩 32x24，跟 15px 的
+        # 段位名比太轻；放到 36（紧凑 30）刚好撑满一行文字的高度
+        self.__emblem.setFixedSize(30 if compact else 36,
+                                   30 if compact else 36)
 
         self.__name = QLabel('未定级', self)
         self.__name.setObjectName('rankName')
@@ -238,17 +243,26 @@ class RankCard(QFrame):
         self.__tier = tier
         self.__color = colorHex
 
-        self.__emblem.setText(rankCode(tier, division))
-        # 徽章里的 `D2` 也是**文字**（12px mono），所以字色走墨色档：
-        # 浅色下填充色 #6FA8F5 只有 2.44:1。描边和 8% 底色是**图形**，
-        # 继续用填充色 —— 见 design_tokens「语义色 / 墨色」的规则表。
-        #
-        # 8% 底色必须走 `withAlpha()`：Qt 的 8 位颜色是 `#AARRGGBB`（alpha 在前），
-        # 直接拼 `#6FA8F5` + `14` 会被读成 alpha=0x6F、颜色=#A8F514 ——
-        # 一个 44% 的黄绿。徽章底色一直是**淡黄绿**而不是段位色的淡色，就是这个。
-        self.__emblem.setStyleSheet(
-            f'border: 1px solid {colorHex}; color: {tierInk(tier)}; '
-            f'background: {withAlpha(colorHex, 0x14)}; {mono(12, bold=True)}')
+        # 段位徽章优先用拳头官方的 ranked-emblem（跟客户端里是同一套素材），
+        # 没有对应素材时才退回「色块 + D2 代号」的老画法。
+        emblem = emblemPixmap(tier, self.__emblem.width())
+        if emblem.isNull():
+            self.__emblem.setPixmap(QPixmap())
+            self.__emblem.setText(rankCode(tier, division))
+            # 徽章里的 `D2` 也是**文字**（12px mono），所以字色走墨色档：
+            # 浅色下填充色 #6FA8F5 只有 2.44:1。描边和 8% 底色是**图形**，
+            # 继续用填充色 —— 见 design_tokens「语义色 / 墨色」的规则表。
+            #
+            # 8% 底色必须走 `withAlpha()`：Qt 的 8 位颜色是 `#AARRGGBB`（alpha 在前），
+            # 直接拼 `#6FA8F5` + `14` 会被读成 alpha=0x6F、颜色=#A8F514 ——
+            # 一个 44% 的黄绿。徽章底色一直是**淡黄绿**而不是段位色的淡色，就是这个。
+            self.__emblem.setStyleSheet(
+                f'border: 1px solid {colorHex}; color: {tierInk(tier)}; '
+                f'background: {withAlpha(colorHex, 0x14)}; {mono(12, bold=True)}')
+        else:
+            self.__emblem.setText('')
+            self.__emblem.setStyleSheet('border: none; background: transparent;')
+            self.__emblem.setPixmap(emblem)
 
         # 段位名用**墨色**（`tierInk`）而不是填充色：设计稿 `.rank-text`
         # 写的是 `--rank-ink`。填充色是给图形用的（徽章底、进度条），浅色主题下
@@ -301,7 +315,8 @@ class RankLine(QWidget):
 
         self.__emblem = QLabel('—', self)
         self.__emblem.setAlignment(Qt.AlignCenter)
-        self.__emblem.setFixedSize(22, 22)
+        # 跟 RankCard 同理：22 的方框里徽章只有 22x16，太轻，给到 24
+        self.__emblem.setFixedSize(24, 24)
         self.__emblem.setStyleSheet(
             f'border: 1px solid {tierColor("未定级")}; '
             f'color: {tierInk("未定级")}; '
@@ -346,11 +361,19 @@ class RankLine(QWidget):
     def __apply(self, tier: str, division: str, sub: str, colorHex: str):
         self.__tier = tier
 
-        self.__emblem.setText(rankCode(tier, division))
-        # 同上：字走墨色，边框与底色走填充色（8% 底色必须用 withAlpha）
-        self.__emblem.setStyleSheet(
-            f'border: 1px solid {colorHex}; color: {tierInk(tier)}; '
-            f'background: {withAlpha(colorHex, 0x14)}; {mono(9, bold=True)}')
+        # 与 RankCard 一致：有官方徽章就贴图，未定级退回「色块 + 代号」
+        emblem = emblemPixmap(tier, self.__emblem.width())
+        if emblem.isNull():
+            self.__emblem.setPixmap(QPixmap())
+            self.__emblem.setText(rankCode(tier, division))
+            # 同上：字走墨色，边框与底色走填充色（8% 底色必须用 withAlpha）
+            self.__emblem.setStyleSheet(
+                f'border: 1px solid {colorHex}; color: {tierInk(tier)}; '
+                f'background: {withAlpha(colorHex, 0x14)}; {mono(9, bold=True)}')
+        else:
+            self.__emblem.setText('')
+            self.__emblem.setStyleSheet('border: none; background: transparent;')
+            self.__emblem.setPixmap(emblem)
 
         self.__name.setText(f'{tier} {division}'.strip() if division else tier)
         # 同 RankCard：文字走墨色，`colorHex`（填充色）只留给徽章底与进度条

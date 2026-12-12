@@ -222,7 +222,17 @@ soloTexts = [label.text() for label in
              view._OverviewInterface__rankSolo.findChildren(OV.QLabel)]
 flexTexts = [label.text() for label in
              view._OverviewInterface__rankFlex.findChildren(OV.QLabel)]
-check('单双排行显示 D2', 'D2' in soloTexts, soloTexts)
+# 段位徽章现在是拳头官方 emblem 贴图，`D2` 代号退成兜底（没有素材时才写字）。
+# 这里按「有图看图为图、没图看代号」判，别再死盯文字。
+def emblemShown(row, code):
+    labels = row.findChildren(OV.QLabel)
+    pixmap = any(not label.pixmap().isNull() for label in labels
+                 if label.pixmap() is not None)
+    return pixmap or any(code in label.text() for label in labels)
+
+
+check('单双排行显示 D2 或官方徽章',
+      emblemShown(view._OverviewInterface__rankSolo, 'D2'), soloTexts)
 check('单双排行带队列与 LP',
       any('单双排' in t and '78 LP' in t for t in soloTexts), soloTexts)
 check('灵活行显示翡翠', any('翡翠' in t for t in flexTexts), flexTexts)
