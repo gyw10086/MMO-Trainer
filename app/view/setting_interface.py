@@ -12,12 +12,13 @@ from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (QWidget, QLabel, QFileDialog, QHBoxLayout,
                              QPushButton, QStackedWidget, QVBoxLayout)
 
-from app.common.design_tokens import color
+from app.common.design_tokens import RADIUS, color
 from app.common.icons import Icon
 
 # 设置卡片自己的 qss 不在 app 的枚举里, 换主题要手动重新 apply
 from qfluentwidgets.common.style_sheet import FluentStyleSheet
 from qfluentwidgets.components.settings.setting_card import SettingCard
+from app.common import setting_skin
 from app.common import autostart
 from app.common.config import (cfg, YEAR, AUTHOR, VERSION, FEEDBACK_URL, GITHUB_URL, isWin11,
                                BETA)
@@ -33,6 +34,13 @@ from app.components.setting_cards import (LineEditSettingCard, GameTabColorSetti
 from app.components.message_box import MultiPathSettingMsgBox
 
 TAG = "Setting"
+
+#: 左侧二级导航：160 宽（按钮 128 = 160 - 左右各 16），规范 :S4
+NAV_WIDTH = 160
+NAV_PAD = 16
+
+#: 「检查中」的转圈尺寸（规范值 12）
+RING_SIZE = 12
 
 
 class SettingInterface(SeraphineInterface):
@@ -429,10 +437,11 @@ class SettingInterface(SeraphineInterface):
 
         self.stack = QStackedWidget(self.scrollWidget)
         self.navBox = QWidget(self.scrollWidget)
-        self.navBox.setFixedWidth(148)
+        # 规范 :S4 的 .set-nav 是 160 宽：按钮 128 + 左右各 16 的呼吸
+        self.navBox.setFixedWidth(NAV_WIDTH)
 
         navLayout = QVBoxLayout(self.navBox)
-        navLayout.setContentsMargins(36, 0, 0, 0)
+        navLayout.setContentsMargins(NAV_PAD, 0, NAV_PAD, 0)
         navLayout.setSpacing(0)
 
         self.navButtons = []
@@ -488,25 +497,28 @@ class SettingInterface(SeraphineInterface):
         return page, self.updateGroup
 
     def __navButtonStyle(self) -> str:
-        """分组按钮样式
+        """分组按钮样式：**胶囊**，和主侧栏同一套语言
 
-        颜色全部走令牌。原来写死 #9BA3AD / #262C33 / #EAECEF —— 浅色主题下
-        选中项就是一整块深灰底配白字，在白色页面里像贴了张黑纸。
+        原来这里是「`bg3` 方块底 + 左侧 2px 竖条」—— B2 已经把主侧栏的选中态
+        改成胶囊了，设置页还留着竖条就是两套语言。现在统一成胶囊。
+
+        **文字色不是 `accent`**，是 `text`：`accent` 压在 `bgSelected` 上实测
+        浅色只有 3.10（`#007AFF` on `#D4E4F5`）、深色 4.41（`#0A84FF` on
+        `#0F2238`），都不过 4.5；换成 `accentInk` 也只有 4.30 / 5.03，浅色仍然不够。
+        "选中"这件事交给**品牌色底**表达，字用正文墨色（深 13.5:1 / 浅 12.6:1）。
         """
         return (
             "QPushButton {"
             f"  color: {color('textSub')}; background: transparent;"
             "  text-align: left; border: none;"
-            "  border-left: 2px solid transparent; padding-left: 10px;"
+            f"  border-radius: {RADIUS['md']}px; padding-left: 12px;"
             "  font-size: 12px;"
             "}"
             "QPushButton:hover {"
             f"  color: {color('text')}; background: {color('hover')};"
             "}"
             "QPushButton:checked {"
-            f"  color: {color('text')};"
-            f"  border-left: 2px solid {color('brand')};"
-            f"  background: {color('bg3')};"
+            f"  color: {color('text')}; background: {color('bgSelected')};"
             "}")
 
     def __refreshNavStyles(self, *_):
@@ -531,18 +543,34 @@ class SettingInterface(SeraphineInterface):
             FluentStyleSheet.SETTING_CARD.apply(card)
 
             # 库的 SETTING_CARD 在浅色主题下给标题的是 #8C93A3,
-            # 白底上对比度只有 2.9:1, 读起来发飘。标题用正文色, 副标题保持次要色
+            # 白底上对比度只有 2.9:1, 读起来发飘。标题用正文色, 副标题保持次要色。
+            #
+            # ⚠ 这里原来是 `title.setStyleSheet(f"color: …")` —— 整段重铺会把
+            # `setting_skin` 铺的 `font-size: 13px` 一起抹掉，设置页标题回落成
+            # 库默认 14px，和其他功能页的 13px 对不上（「写下来那天就没生效」
+            # 第二例）。现在只从 `setting_skin.cardTitleStyle` 取样式，路一条。
             title = getattr(card, 'titleLabel', None)
 
             if title is not None:
-                title.setStyleSheet(f"color: {color('text')};")
+                theme.styled(title, setting_skin.cardTitleStyle)
+
+        # 「打开 GitHub」是个链接字（14px 小字），库给的 #009FAA 是写死的青色，
+        # 白底上只有 3.21:1 —— 而且它根本不是品牌色。这里走 `accentInk`
+        # （浅 #0066CC / 深 #2391FF），不动 `accent`。
+        link = getattr(getattr(self, 'aboutCard', None), 'linkButton', None)
+
+        if link is not None:
+            theme.styled(link, lambda: (
+                f'color: {color("accentInk")}; background: transparent;'))
 
     def __navButton(self, code: str, title: str, index: int) -> QPushButton:
-        # 设计稿 S4 的 .set-nav：32 高单行、选中 2px 黄条 + 灰底
+        # 设计稿 S4 的 .set-nav：32 高单行、选中 = 品牌色胶囊
         btn = QPushButton(title, self.navBox)
         btn.setCheckable(True)
         btn.setFixedHeight(32)
         btn.setCursor(Qt.PointingHandCursor)
+        # 编号不画出来，只进 accessibleName：「01 功能」读屏能念，肉眼只看到「功能」
+        btn.setAccessibleName(f'{code} {title}')
         btn.setStyleSheet(self.__navButtonStyle())
         btn.clicked.connect(lambda _=False, i=index: self.__switchGroup(i))
         return btn
@@ -591,8 +619,9 @@ class SettingInterface(SeraphineInterface):
         layout.setSpacing(0)
 
         ring = IndeterminateProgressRing(host, start=False)
-        ring.setFixedSize(16, 16)
-        ring.setStrokeWidth(3)
+        # 12px（规范值）：16 在 32 高的按钮旁边抢视线，和「检查中…」三个字打架
+        ring.setFixedSize(RING_SIZE, RING_SIZE)
+        ring.setStrokeWidth(2)
         layout.addWidget(ring)
 
         host.hide()

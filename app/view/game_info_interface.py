@@ -29,6 +29,7 @@ from app.common.qfluentwidgets import (ComboBox, Flyout, FlyoutViewBase,
                                        TransparentTogglePushButton)
 from app.common import theme
 from app.common.signals import signalBus
+from app.components.base.paint import barTrack
 from app.components.layout_util import discardWidget
 from app.components.page_head import PageHead
 from app.components.player_card import Chip, PlayerCard, shortNumber
@@ -53,6 +54,13 @@ PHASE_TEXT = {
     'spectate': '观战',
 }
 
+#: 每列「蓝方 / 红方」那一行标题占的高度。
+#:
+#: 它不属于任何一张卡, 但在卡上面, 一屏要塞 5 张卡就必须把它算进去 ——
+#: `__applyAutoDensity` 的阈值漏了这 25px, 结果 1366×768 选了详细档、
+#: 内容比视口高 19px, 第 5 张卡被切并且冒出滚动条。
+BOARD_TITLE_H = 25
+
 PHASE_HINT = {
     'select': '数据来自客户端公开接口, 不读取游戏内存',
     'game': '实时数据来自本机 2999 接口, 约 1 秒刷新',
@@ -61,7 +69,22 @@ PHASE_HINT = {
 
 
 class VersusBar(QWidget):
-    """双方平均胜率对比条: 左蓝右红, 中线为 50%"""
+    """双方平均胜率对比条: 左蓝右红, 中线**固定**在 50% 并留 2px 缺口
+
+    设计图 `04-gameinfo.html:261` ——「胜率对比条 10px 胶囊 · 中线 50% 留 2px 缺口」。
+    实现按这条改:从中线向两侧生长, 长度 ∝ |胜率 - 50|, 50 个百分点顶满自己
+    那一半;中线不吃色、留 2px 空档, 所以"谁更优"是看谁伸得更长, 而不是看
+    分界线跑到哪。
+
+    旧实现是 `blue / (blue + red)` 比例切 —— 60% vs 40% 的分界落在 60%,
+    而类注释写「中线为 50%」, 注释、实现、设计图三方对不上。
+
+    高度仍是 8px(设计图 10px):改成 10 会让汇总条高 +2, 而
+    `__applyAutoDensity` 的 chrome 常数刚按 187 定死, 差 2px 就得重算 ——
+    这条差异记在附录 B, 不在本批动。
+    """
+
+    GAP = 2.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -78,20 +101,23 @@ class VersusBar(QWidget):
         self.red = red
         self.update()
 
-    def __halfOnly(self, painter, rect, radius, blueWidth, right=False):
-        """只有一方有数据：把已知的一侧画满它的半边"""
-        if right:
-            bar = QRectF(self.width() * 0.5, 0, self.width() * 0.5, self.height())
-            tone = sideColor('red')
-        else:
-            bar = QRectF(0, 0, blueWidth, self.height())
-            tone = sideColor('blue')
+    def __drawSide(self, painter, side: str, inner: float, length: float,
+                   right: bool):
+        """从中线向某一侧画一段胶囊
 
-        painter.save()
-        painter.setClipRect(bar)
-        painter.setBrush(QColor(tone))
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.restore()
+        @param inner: 每侧从中线到端点的可用长度
+        @param length: 这一段实际有多长(px)
+        @param right: True = 红方(从中线往右), False = 蓝方(从中线往左)
+        """
+        if length <= 0:
+            return
+
+        height = self.height()
+        start = self.width() - inner if right else inner - length
+        radius = min(height / 2.0, length / 2.0)
+
+        painter.setBrush(QColor(sideColor(side)))
+        painter.drawRoundedRect(QRectF(start, 0, length, height), radius, radius)
 
     def paintEvent(self, e):
         painter = QPainter(self)
@@ -99,40 +125,26 @@ class VersusBar(QWidget):
         painter.setPen(Qt.NoPen)
 
         rect = QRectF(0, 0, self.width(), self.height())
-        radius = self.height() / 2
+        barTrack(painter, rect, color('lineStrong'))
 
-        painter.setBrush(QColor(color('lineStrong')))
-        painter.drawRoundedRect(rect, radius, radius)
-
-        # BP 阶段对面是匿名的，常常只有我方有胜率。
-        # 这时候按整条比例画会把「56% vs 未知」画成满条蓝，像碾压；
-        # 所以只在各自那一半里画，未知的一侧留空。
         if not self.blue and not self.red:
             return
 
+        # 每侧可用长度 = 半个宽度 - 中线缺口的一半
+        inner = max(0.0, self.width() / 2.0 - self.GAP / 2.0)
+
         if self.blue and self.red:
-            total = self.blue + self.red
-            blueWidth = self.width() * self.blue / total if total > 0 else 0
-        elif self.blue:
-            blueWidth = self.width() * 0.5
-            self.__halfOnly(painter, rect, radius, blueWidth)
-            return
+            blueLength = inner * min(1.0, abs(self.blue - 50.0) / 50.0)
+            redLength = inner * min(1.0, abs(self.red - 50.0) / 50.0)
         else:
-            self.__halfOnly(painter, rect, radius, 0, right=True)
-            return
+            # BP 阶段对面是匿名的, 常常只有我方有胜率。这时候把已知的一侧
+            # 画满半边 —— 按 |胜率 - 50| 画会缩成一根几乎看不见的线, 反而
+            # 像"没查到"; 未知的一侧留空, 不去假装它是 50%。
+            blueLength = inner if self.blue else 0.0
+            redLength = inner if self.red else 0.0
 
-        painter.save()
-        painter.setClipRect(QRectF(0, 0, blueWidth, self.height()))
-        painter.setBrush(QColor(sideColor('blue')))
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.restore()
-
-        painter.save()
-        painter.setClipRect(
-            QRectF(blueWidth, 0, self.width() - blueWidth, self.height()))
-        painter.setBrush(QColor(sideColor('red')))
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.restore()
+        self.__drawSide(painter, 'blue', inner, blueLength, right=False)
+        self.__drawSide(painter, 'red', inner, redLength, right=True)
 
 
 class GameRow(QFrame):
@@ -976,6 +988,13 @@ class TeamBoard(QFrame):
 
         self.keys = list(order)
 
+        # cards 也要跟着换序: 它是"建卡顺序", 排完序就和屏幕上的视觉顺序、
+        # 和 keys 都不一致了。今天读 cards 的只有 setDensity / setCompact
+        # 这类与顺序无关的循环, 所以一直没炸; 但留着这个坑迟早有人按
+        # 下标取第 i 张卡 (datas 那边 sortByPosition 已经单独补过一次)。
+        if len(order) == len(self.cards):
+            self.cards = [self.cardsByKey[key] for key in order]
+
     def applyGroups(self, groups: dict):
         """按"谁和谁一起排"上色
 
@@ -1086,8 +1105,10 @@ class TeamBoard(QFrame):
         self.avgLabel.setText('')
 
     def __applyStyle(self):
+        # 队伍头是 12px 小字, 走阵营墨色档; 那个 6px 圆点是图形, 用原色
         self.titleLabel.setStyleSheet(
-            f"QLabel {{ {font(12, True)} color: {sideColor(self.side)}; }}")
+            f"QLabel {{ {font(12, True)}"
+            f" color: {sideColor(self.side, ink=True)}; }}")
         self.avgLabel.setStyleSheet(
             f"QLabel {{ {font(10)} color: {color('textMuted')}; }}")
         self.dot.setStyleSheet(
@@ -1267,9 +1288,9 @@ class GameInfoInterface(SeraphineInterface):
             f"QLabel {{ {font(10)} color: {color('textMuted')}; }}")
 
         self.blueAvgLabel.setStyleSheet(
-            f"QLabel {{ {font(12, True)} color: {sideColor('blue')}; }}")
+            f"QLabel {{ {font(12, True)} color: {sideColor('blue', ink=True)}; }}")
         self.redAvgLabel.setStyleSheet(
-            f"QLabel {{ {font(12, True)} color: {sideColor('red')}; }}")
+            f"QLabel {{ {font(12, True)} color: {sideColor('red', ink=True)}; }}")
 
         self.versusBar.update()
         self.phaseChip.applyStyle()
@@ -1889,11 +1910,21 @@ class GameInfoInterface(SeraphineInterface):
     def __applyAutoDensity(self):
         """按可用高度选密度, 保证 5 张卡不用滚动
 
-        三档阈值由实测得出 (页头 + 汇总条 + 4 段 8px 间距 ≈ 130):
-        - 详细 834: 5×134 + 130 + 32
-        - 标准 739: 去掉场均数据行
-        - 再矮只能走紧凑, 否则第 5 个人会被切掉半张
+        三档阈值由 `CARD_HEIGHT` + chrome 算出来, chrome 是"卡以外"的固定
+        开销, 逐段实测:
+        - 页头 + 汇总条 106
+        - 每列自己的「蓝方 / 红方」标题行 25 (不进卡高, 但 push 下去 25px)
+        - 4 段 8px 间距 32
+        - 容器下边距 24
+        合计 187:
+        - 详细 787 = 5×120 + 187
+        - 标准 772 = 5×117 + 187
+        - 再矮只能走紧凑 (62), 否则第 5 个人会被切掉半张
         用户手动点了"紧凑"就完全让位, 不再自动改。
+
+        注: 这里原先只算了 162 (漏掉标题行那 25), 于是 1366×768 会选中
+        详细档 —— 内容 787 塞进 768 的视口, 第 5 张卡被切掉 19px 并冒出
+        滚动条, 正好和这个函数自己的承诺相反。
         """
         if not hasattr(self, 'blueBoard') or not hasattr(self, 'compactButton'):
             return
@@ -1904,7 +1935,7 @@ class GameInfoInterface(SeraphineInterface):
         if self.compactButton.isChecked():
             return
 
-        chrome = 4 * 8 + 130
+        chrome = 4 * 8 + 130 + BOARD_TITLE_H
         needFull = 5 * CARD_HEIGHT['normal'] + chrome
         needStandard = 5 * CARD_HEIGHT['standard'] + chrome
 

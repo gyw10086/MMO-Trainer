@@ -84,7 +84,19 @@ def has(puuid: str) -> bool:
 
 
 def toggle(entry: dict) -> bool:
-    """关注 / 取消关注，返回操作之后「是否在名单里」"""
+    """关注 / 取消关注，返回操作之后「是否在名单里」
+
+    **满员时静默挤掉最旧的那条，这是兜底语义，不是产品设计。**
+
+    正常路径不会走到这里：`search_interface` 的关注按钮在 `len(load()) >=
+    MAX_COUNT` 时直接弹「关注位已满，最多 20 人」并且**根本不调本函数**
+    （`test_search_follow.py` 有 5 条断言守着：不调 toggle / 没人被挤掉 /
+    最早那位还在 / 弹的是满位警告 / 文案提到 20）。
+
+    留着这个裁剪是为了「绕过 UI 直接写档」时不会撑爆配置（比如手改 JSON、
+    或以后新增别的入口忘了判满）。所以**别把「挤掉最旧」当成满员的行为预期**，
+    它只是最后一道闸。
+    """
     entry = _normalize({**entry, 'addedAt': int(time.time())})
 
     if entry is None:

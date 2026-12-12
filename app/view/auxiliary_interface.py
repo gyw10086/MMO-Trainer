@@ -2,6 +2,7 @@ import asyncio
 import os
 import stat
 import threading
+import weakref
 
 from PyQt5.QtCore import Qt, pyqtSignal, QEvent, QSize, QObject
 from PyQt5.QtWidgets import (QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -47,7 +48,7 @@ class AuxiliaryInterface(SeraphineInterface):
             self.tr('其他功能'), crumbs=(self.tr('总览'),),
             sec='SEC-05', parent=self)
         self.pageHead.crumbClicked.connect(self.__onCrumb)
-        self.pageHead.move(36, 28)
+        self.pageHead.move(32, 28)
 
         self.profileGroup = SettingCardGroup(self.tr("资料"),
                                              self.scrollWidget)
@@ -180,19 +181,9 @@ class AuxiliaryInterface(SeraphineInterface):
 
         StyleSheet.AUXILIARY_INTERFACE.apply(self)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-
-        if not getattr(self, '_AuxiliaryInterface__switchesLocalized', False):
-            self.__localizeSwitches()
-            self.__switchesLocalized = True
-
-    def __localizeSwitches(self):
-        """开关上的 On / Off 是库里的硬编码英文，统一换成中文"""
-        for switch in self.findChildren(SwitchButton):
-            switch.setOnText('开')
-            switch.setOffText('关')
-            switch.setText('开' if switch.isChecked() else '关')
+    # 开关上的「开/关」文字在 B5-5 已按规范 :713 全部去掉（只留颜色 + 位置），
+    # 原来那个 `__localizeSwitches()`（把库里的 On/Off 换成中文）随之下线 ——
+    # 留着它等于把刚删掉的字又写回去。
 
     def __onCrumb(self, name: str):
         window = self.window()
@@ -200,6 +191,38 @@ class AuxiliaryInterface(SeraphineInterface):
 
         if target is not None and hasattr(window, 'switchTo'):
             window.switchTo(target)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.__syncSummonerLevel()
+
+    def __syncSummonerLevel(self):
+        """读一次召唤师等级，决定「移除荣耀徽章」能不能点（规范 :732）"""
+        card = getattr(self, 'removePrestigeCrestCard', None)
+
+        if card is None:
+            return
+
+        async def load():
+            try:
+                summoner = await connector.getCurrentSummoner()
+            except Exception as error:                   # noqa: BLE001
+                logger.debug(f'读取召唤师等级失败: {error}', TAG)
+                card.setSummonerLevel(0)
+                return
+
+            card.setSummonerLevel(summoner.get('summonerLevel') or 0)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # 没有事件循环（测试/退出途中）：按钮保持禁用，不会误点。
+            # 先拿 loop 再造协程 —— 反过来写的话 `load()` 已经建出来了，
+            # create_task 再抛 RuntimeError，这个协程就永远没人 await，
+            # 退出时会冒一条 `coroutine ... was never awaited` 的警告。
+            return
+
+        loop.create_task(load())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -242,8 +265,9 @@ class AuxiliaryInterface(SeraphineInterface):
         self.clientGroup.setSerial('03')
         self.profileGroup.setSerial('04')
 
-        self.expandLayout.setSpacing(16)
-        self.expandLayout.setContentsMargins(36, 0, 36, 0)
+        # 规范 :716：页面左右内边距 32、组间 24、组内 0（同一张卡）
+        self.expandLayout.setSpacing(24)
+        self.expandLayout.setContentsMargins(32, 0, 32, 0)
         self.expandLayout.addWidget(self.bpGroup)
         self.expandLayout.addWidget(self.gameGroup)
         self.expandLayout.addWidget(self.clientGroup)
@@ -259,6 +283,79 @@ class AuxiliaryInterface(SeraphineInterface):
             await self.autoSetSpellCard.initSummonerSpells()
 
         await asyncio.gather(initChampions(), initSummonerSpell())
+
+
+#: 荣耀徽章要求的最低召唤师等级（规范 :732）
+PRESTIGE_CREST_LEVEL = 525
+
+
+#: 同一父窗口上「还活着」的反馈，用来做同标题去重
+#: parent -> {title: InfoBar}，父窗口没了会自动消失（WeakKeyDictionary）
+_LIVE_TOASTS = weakref.WeakKeyDictionary()
+
+
+def _forgetToast(parent, title: str, bar) -> None:
+    """这条 toast 关掉之后，把登记撤掉（不是它本人就别乱删）"""
+    live = _LIVE_TOASTS.get(parent)
+
+    if live is not None and live.get(title) is bar:
+        del live[title]
+
+        if not live:
+            _LIVE_TOASTS.pop(parent, None)
+
+
+def notify(card, kind: str, title: str, content: str):
+    """设置卡统一的反馈出口（B5-5 拍板①）
+
+    全页**只从这里**弹 toast：位置（右下）、时长（5s）、可关闭、竖排文案
+    全都只有一份，用户学一次「这个应用怎么报结果」就够。
+
+    文案口径：`title` 说做了什么，`content` 带上**用户改的那一项的值**
+    （状态文本 / 点赞类型 / 英雄名 / 数量…）。「操作成功」这种零信息量的
+    文案等于没反馈，只是把「没有提示」装饰成一个提示。
+
+    去重：同一父窗口里同标题的 toast 只留最新一条 —— 否则连点两次会在
+    右下角堆两条一模一样的东西。
+
+    Returns
+    -------
+    InfoBar | None
+        真实弹出的 widget；测试桩返回 None 时原样返回 None。
+    """
+    # 运行时再取 InfoBar，不能在模块级预绑 classmethod ——
+    # 测试会把 `AU.InfoBar` 换成记录器，预绑会绕过那个替换
+    factory = {'success': InfoBar.success, 'warning': InfoBar.warning,
+               'error': InfoBar.error}[kind]
+    parent = card.window()
+
+    live = _LIVE_TOASTS.setdefault(parent, {})
+
+    previous = live.pop(title, None)
+
+    if previous is not None:
+        try:
+            previous.close()
+        except RuntimeError:          # 已经被 deleteLater 回收掉了
+            pass
+
+    bar = factory(title=title, content=content, orient=Qt.Vertical,
+                  isClosable=True, position=InfoBarPosition.BOTTOM_RIGHT,
+                  duration=5000, parent=parent)
+
+    # 测试桩（记录器）不返回 widget，没什么可登记的
+    if bar is None:
+        if not live:
+            _LIVE_TOASTS.pop(parent, None)
+
+        return None
+
+    live[title] = bar
+
+    if hasattr(bar, 'closedSignal'):
+        bar.closedSignal.connect(lambda b=bar, t=title: _forgetToast(parent, t, b))
+
+    return bar
 
 
 class OnlineStatusCard(ExpandGroupSettingCard):
@@ -307,7 +404,22 @@ class OnlineStatusCard(ExpandGroupSettingCard):
     @asyncSlot()
     async def __onPushButtonClicked(self):
         msg = self.lineEdit.text()
-        await connector.setOnlineStatus(msg)
+
+        if not msg.strip():
+            notify(self, 'warning', self.tr("没有应用在线状态"),
+                   self.tr("状态文本是空的，先填一个再点应用"))
+            return
+
+        try:
+            await connector.setOnlineStatus(msg)
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'设置在线状态失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能应用在线状态"),
+                   self.tr(f"客户端可能没响应，稍后再试（{msg}）"))
+            return
+
+        notify(self, 'success', self.tr("已应用在线状态"),
+               self.tr(f"当前：{msg}"))
 
     def clear(self):
         self.lineEdit.clear()
@@ -335,6 +447,9 @@ class ProfileBackgroundCard(ExpandGroupSettingCard):
 
         self.chosenSkinId = None
         self.skins = None
+        # 反馈要带上「改成了什么」：英雄名 + 皮肤名各自留一份
+        self.chosenChampionName = ''
+        self.chosenSkinName = ''
 
         self.__initLayout()
         self.__initWidget()
@@ -393,6 +508,7 @@ class ProfileBackgroundCard(ExpandGroupSettingCard):
 
     def __onSkinSelectedChanged(self, skinId, name):
         self.chosenSkinId = skinId
+        self.chosenSkinName = name
         self.skinLabel.setText(self.tr("皮肤名称：") + name)
 
     async def initChampionList(self, champions: dict = None):
@@ -415,6 +531,8 @@ class ProfileBackgroundCard(ExpandGroupSettingCard):
         self.chosenSkinId = None
 
         name = self.champions[championId][0]
+        self.chosenChampionName = name
+        self.chosenSkinName = ''
         self.skins = connector.manager.getSkinListByChampionName(name)
 
         self.skinButton.clicked.emit()
@@ -422,12 +540,21 @@ class ProfileBackgroundCard(ExpandGroupSettingCard):
         self.skinButton.setEnabled(True)
         self.pushButton.setEnabled(True)
 
+    def __appliedBackground(self) -> str:
+        """反馈文案里的「改成了什么」：英雄 · 皮肤"""
+        champion = self.chosenChampionName or self.tr("未选英雄")
+        skin = self.chosenSkinName or self.tr("默认皮肤")
+
+        return f"{champion} · {skin}"
+
     @asyncSlot()
     async def __onApplyButtonClicked(self):
         contentId = connector.manager.getSkinAugments(self.chosenSkinId)
 
         if contentId == None:
             await connector.setProfileBackground(self.chosenSkinId)
+            notify(self, 'success', self.tr("已应用个人背景"),
+                   self.__appliedBackground())
             return
 
         self.skinId = self.chosenSkinId
@@ -444,12 +571,10 @@ class ProfileBackgroundCard(ExpandGroupSettingCard):
         msg.yesButton.setText(self.tr("签名版"))
         msg.cancelButton.setText(self.tr("普通版"))
 
+        # 反馈放在两个分支里，不放在 exec_() 之后 ——
+        # 原来那句「应用 / 操作成功」在用户关掉弹窗后**无条件**弹，
+        # 既不知道自己选的是哪个版本，也不知道到底改了什么。
         msg.exec_()
-
-        InfoBar.success(title=self.tr("应用"), content=self.tr("操作成功"),
-                        orient=Qt.Vertical, isClosable=True,
-                        position=InfoBarPosition.TOP_RIGHT, duration=5000,
-                        parent=self.window().auxiliaryFuncInterface)
 
     @asyncSlot()
     async def __onMsgBoxYesButtonClicked(self):
@@ -457,9 +582,15 @@ class ProfileBackgroundCard(ExpandGroupSettingCard):
         await connector.setProfileBackgroundAugments(self.contentId)
         await connector.restartClient()
 
+        notify(self, 'success', self.tr("已应用签名版背景"),
+               self.tr(f"{self.__appliedBackground()}，客户端正在重启"))
+
     @asyncSlot()
     async def __onMsgBoxNoButtonClicked(self):
         await connector.setProfileBackground(self.skinId)
+
+        notify(self, 'success', self.tr("已应用个人背景"),
+               self.__appliedBackground())
 
 
 class ProfileTierCard(ExpandGroupSettingCard):
@@ -656,7 +787,19 @@ class ProfileTierCard(ExpandGroupSettingCard):
         currentDivision = self.divisionBox.currentText()
         division = currentDivision if currentDivision != '--' else "NA"
 
-        await connector.setTierShowed(queue, tier, division)
+        try:
+            await connector.setTierShowed(queue, tier, division)
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'设置段位展示失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能应用段位展示"),
+                   self.tr(f"客户端可能没响应，稍后再试"
+                           f"（{self.rankModeBox.currentText()}）"))
+            return
+
+        shown = currentDivision if currentDivision != '--' else ''
+        notify(self, 'success', self.tr("已应用段位展示"),
+               self.tr(f"{self.rankModeBox.currentText()} · "
+                       f"{self.tierBox.currentText()} {shown}").strip())
 
 
 class OnlineAvailabilityCard(ExpandGroupSettingCard):
@@ -718,13 +861,23 @@ class OnlineAvailabilityCard(ExpandGroupSettingCard):
 
     @asyncSlot()
     async def __onPushButttonClicked(self):
+        label = self.comboBox.currentText()
         availability = {
             self.tr("在线"): "chat",
             self.tr("离开"): "away",
             self.tr("离线"): "offline"
-        }[self.comboBox.currentText()]
+        }[label]
 
-        await connector.setOnlineAvailability(availability)
+        try:
+            await connector.setOnlineAvailability(availability)
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'设置在线可用状态失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能应用在线可用状态"),
+                   self.tr(f"客户端可能没响应，稍后再试（{label}）"))
+            return
+
+        notify(self, 'success', self.tr("已应用在线可用状态"),
+               self.tr(f"当前：{label}"))
 
     def __onComboBoxTextChanged(self):
         if self.comboBox.currentIndex == -1:
@@ -747,7 +900,18 @@ class RemoveTokensCard(SettingCard):
 
     @asyncSlot()
     async def __onButtonClicked(self):
-        await connector.removeTokens()
+        try:
+            # 先数再删：删完就没有「几个」这个信息了
+            count = await connector.getChallengeTokenCount()
+            await connector.removeTokens()
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'移除成就代币失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能移除成就代币"),
+                   self.tr("客户端可能没响应，稍后再试"))
+            return
+
+        notify(self, 'success', self.tr("已移除成就代币"),
+               self.tr(f"共清掉 {count} 个成就代币"))
 
 
 class RemovePrestigeCrestCard(SettingCard):
@@ -761,10 +925,35 @@ class RemovePrestigeCrestCard(SettingCard):
         self.hBoxLayout.addSpacing(16)
 
         self.pushButton.clicked.connect(self.__onButtonClicked)
+        # 等级未知时先禁用：按钮能点就代表能成（规范 :732）
+        self.pushButton.setEnabled(False)
+        self.pushButton.setToolTip(self.tr("正在读取召唤师等级…"))
 
     @asyncSlot()
     async def __onButtonClicked(self):
-        await connector.removePrestigeCrest()
+        try:
+            await connector.removePrestigeCrest()
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'移除荣耀徽章失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能移除荣耀徽章"),
+                   self.tr("客户端可能没响应，稍后再试"))
+            return
+
+        notify(self, 'success', self.tr("已移除荣耀徽章"),
+               self.tr("头像上的荣耀徽章已清掉"))
+
+    def setSummonerLevel(self, level: int) -> None:
+        """按召唤师等级开 / 关这个按钮（规范 :732：等级 ≥ 525）
+
+        「按钮能点就代表能成」—— 不满足条件时按钮直接禁用 + 说明原因，
+        而不是让用户点了再吃一个失败提示。
+        """
+        allowed = int(level or 0) >= PRESTIGE_CREST_LEVEL
+        self.pushButton.setEnabled(allowed)
+        self.pushButton.setToolTip(
+            '' if allowed else
+            self.tr(f"需要召唤师等级 ≥ {PRESTIGE_CREST_LEVEL}"
+                    f"（当前 {int(level or 0)} 级）"))
 
 
 class FixClientDpiCard(SettingCard):
@@ -782,15 +971,8 @@ class FixClientDpiCard(SettingCard):
     @asyncSlot()
     async def __onButtonClicked(self):
         if await fixLCUWindow():
-            InfoBar.success(
-                title=self.tr("已修复客户端窗口"),
-                content=self.tr("客户端窗口尺寸已按当前缩放重设"),
-                orient=Qt.Vertical,
-                isClosable=True,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                duration=5000,
-                parent=self.window(),
-            )
+            notify(self, 'success', self.tr("已修复客户端窗口"),
+                   self.tr("窗口尺寸已按当前缩放重设"))
             return
 
         self.__onFixFailed()
@@ -807,16 +989,9 @@ class FixClientDpiCard(SettingCard):
             self.__askRestartAsAdmin()
             return
 
-        InfoBar.warning(
-            title=self.tr("无法调整客户端窗口"),
-            content=self.tr("请确认客户端没有最小化；若客户端以管理员身份运行，"
-                            "本程序也需要以管理员身份启动"),
-            orient=Qt.Vertical,
-            isClosable=True,
-            position=InfoBarPosition.BOTTOM_RIGHT,
-            duration=5000,
-            parent=self.window(),
-        )
+        notify(self, 'warning', self.tr("无法调整客户端窗口"),
+               self.tr("请确认客户端没有最小化；若客户端以管理员身份运行，"
+                       "本程序也需要以管理员身份启动"))
 
     def __askRestartAsAdmin(self):
         """问一次是否提权重启，用户点了「是」才重启（UAC 取消则原地不动）"""
@@ -836,15 +1011,8 @@ class FixClientDpiCard(SettingCard):
             QApplication.instance().quit()
             return
 
-        InfoBar.warning(
-            title=self.tr("已取消"),
-            content=self.tr("未获得管理员权限，客户端窗口未调整"),
-            orient=Qt.Vertical,
-            isClosable=True,
-            position=InfoBarPosition.BOTTOM_RIGHT,
-            duration=5000,
-            parent=self.window(),
-        )
+        notify(self, 'warning', self.tr("已取消"),
+               self.tr("未获得管理员权限，客户端窗口未调整"))
 
 
 class RestartClientCard(SettingCard):
@@ -861,7 +1029,16 @@ class RestartClientCard(SettingCard):
 
     @asyncSlot()
     async def __onButtonClicked(self):
-        await connector.restartClient()
+        try:
+            await connector.restartClient()
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'重启客户端失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能重启客户端"),
+                   self.tr("客户端可能没响应，稍后再试"))
+            return
+
+        notify(self, 'success', self.tr("已重启客户端"),
+               self.tr("没有中断排队，稍等它自己连回来"))
 
 
 class CreatePracticeLobbyCard(ExpandGroupSettingCard):
@@ -1035,12 +1212,7 @@ class SpectateCard(ExpandGroupSettingCard):
 
     @asyncSlot()
     async def __onButtonClicked(self):
-        def info(type, title, content):
-            f = InfoBar.error if type == 'error' else InfoBar.success
-
-            f(title=title, content=content, orient=Qt.Vertical, isClosable=True,
-              position=InfoBarPosition.TOP_RIGHT, duration=5000,
-              parent=self.window().auxiliaryFuncInterface)
+        text = ''
 
         try:
             text = self.spectateNameComboBox.text()
@@ -1052,13 +1224,14 @@ class SpectateCard(ExpandGroupSettingCard):
                 await connector.spectateDirectly(text)
 
         except SummonerNotFound:
-            info('error', self.tr("找不到该召唤师"),
-                 self.tr("请检查召唤师名称后重试"))
+            notify(self, 'warning', self.tr("找不到该召唤师"),
+                   self.tr(f"检查一下名字再试：{text}"))
         except SummonerNotInGame:
-            info('error', self.tr("该召唤师不在对局中"), "")
+            notify(self, 'warning', self.tr("该召唤师不在对局中"),
+                   self.tr(f"{text} 现在没有进行中的对局"))
         else:
-            info('success', self.tr("已开始观战"),
-                 self.tr("请稍候"), )
+            notify(self, 'success', self.tr("已开始观战"),
+                   self.tr(f"正在进入 {text} 的对局"))
 
 
 class AutoAcceptMatchingCard(ExpandGroupSettingCard):
@@ -1398,6 +1571,8 @@ class LockConfigCard(SettingCard):
         self.hBoxLayout.addWidget(self.switchButton)
         self.hBoxLayout.addSpacing(16)
 
+        # 最近一次改权限的失败原因（成功时为空），反馈文案直接用
+        self.__lastFailReason = ''
         self.switchButton.checkedChanged.connect(self.__onCheckedChanged)
 
     def __getSettingsPath(self):
@@ -1439,30 +1614,50 @@ class LockConfigCard(SettingCard):
             pass
 
     def __onCheckedChanged(self, isChecked: bool):
-        if not self.setConfigFileReadOnlyEnabled(isChecked):
-            InfoBar.error(
-                title=self.tr("错误"),
-                content=self.tr("设置文件权限失败"),
-                orient=Qt.Vertical,
-                isClosable=True,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                duration=5000,
-                parent=self.window(),
-            )
+        done = self.setConfigFileReadOnlyEnabled(isChecked)
 
-            self.switchButton.checkedChanged.disconnect()
-            self.switchButton.setChecked(not isChecked)
-            self.switchButton.checkedChanged.connect(self.__onCheckedChanged)
+        if done:
+            notify(self, 'success',
+                   self.tr("已锁定配置文件") if isChecked
+                   else self.tr("已解锁配置文件"),
+                   self.tr("PersistedSettings.json 已设为只读，"
+                           "改游戏设置前先在这里解锁") if isChecked
+                   else self.tr("PersistedSettings.json 已恢复可写"))
+            return
+
+        notify(self, 'warning',
+               self.tr("没能锁定配置文件") if isChecked
+               else self.tr("没能解锁配置文件"),
+               self.__lastFailReason or self.tr("设置文件权限失败"))
+
+        self.switchButton.checkedChanged.disconnect()
+        self.switchButton.setChecked(not isChecked)
+        self.switchButton.checkedChanged.connect(self.__onCheckedChanged)
 
     def setConfigFileReadOnlyEnabled(self, enable):
+        """把 PersistedSettings.json 设成只读 / 可写
+
+        Returns
+        -------
+        bool
+            只有真的改成目标权限才返回 True。失败原因写进
+            `self.__lastFailReason`，供反馈文案用 ——
+            返回值只能是 bool（既有测试和调用方都按 `is False` 判）。
+        """
+        self.__lastFailReason = ''
+
         path = self.__getSettingsPath()
 
         if not path:
             logger.warning(
                 'lolFolder is not configured, skip locking config file', TAG)
+            self.__lastFailReason = self.tr("还没选客户端目录，"
+                                            "先在设置里指定 LoL 安装位置")
             return False
 
         if not os.path.exists(path):
+            self.__lastFailReason = self.tr("没找到 PersistedSettings.json，"
+                                            "确认客户端目录选对了")
             return False
 
         mode = 0o444 if enable else 0o666
@@ -1471,9 +1666,14 @@ class LockConfigCard(SettingCard):
             currentMode = stat.S_IMODE(os.lstat(path).st_mode)
 
             if currentMode != mode:
+                self.__lastFailReason = self.tr(
+                    f"权限没改成 {oct(mode)[-3:]}，文件可能被其他程序占用")
                 return False
-        except:
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'修改配置文件权限失败: {error}', TAG)
             self.switchButton.setEnabled(False)
+            self.__lastFailReason = self.tr("没有权限改这个文件，"
+                                            "用管理员身份重开本程序再试")
             return False
 
         return True
@@ -1534,20 +1734,17 @@ class FriendRequestCard(ExpandGroupSettingCard):
 
     @asyncSlot()
     async def __onButtonClicked(self):
-        def info(type, title, content=None):
-            f = InfoBar.error if type == 'error' else InfoBar.success
-
-            f(title=title, content=content, orient=Qt.Vertical, isClosable=True,
-              position=InfoBarPosition.TOP_RIGHT, duration=5000,
-              parent=self.window().auxiliaryFuncInterface)
+        name = self.lineEdit.text().strip()
 
         try:
-            await connector.sendFriendRequest(self.lineEdit.text())
-        except:
-            info('error', self.tr("找不到该召唤师"),
-                 self.tr("请检查召唤师名称后重试"))
+            await connector.sendFriendRequest(name)
+        except Exception as error:                       # noqa: BLE001
+            logger.warning(f'发送好友请求失败: {error}', TAG)
+            notify(self, 'warning', self.tr("没能发送好友请求"),
+                   self.tr(f"找不到召唤师 {name}，检查一下名字再试"))
         else:
-            info('success', self.tr("好友请求已发送"))
+            notify(self, 'success', self.tr("好友请求已发送"),
+                   self.tr(f"收件人：{name}"))
 
 
 class AutoSelectChampionCard(ExpandGroupSettingCard):

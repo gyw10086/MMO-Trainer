@@ -14,11 +14,12 @@ from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import (QPushButton, QDialog, QFrame, QHBoxLayout, QLabel,
                              QVBoxLayout, QWidget)
 
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.logger import logger
 from app.common import theme
 from app.common.qfluentwidgets import IndeterminateProgressRing, isDarkTheme
 from app.common.style_sheet import StyleSheet
+from app.components.base.card_head import DragTitleBar, IconCloseButton
 from app.components.match_detail_view import MatchDetailView
 from app.lol.connector import connector
 from app.lol.tools import parseGameDetailData
@@ -35,10 +36,14 @@ SCRIM = QColor(0, 0, 0, 150)
 
 
 def panelBg() -> str:
-    """面板底色
+    """面板底色 = 面板**里面那些卡片**的底衬，不是卡片自己的色
 
-    深色下 bg1(#101215) 和遮罩后的背景几乎分不开，要用 bg2(#171A1E) 才浮得起来；
-    浅色的 bg1 就是纯白，正好和页面 #F4F5F7 拉开一档。
+    深色取 `bg2`(`bgCard` #1B1D21)：比窗口底(#0F1012)亮一档，压在 59% 黑遮罩上
+    仍然看得出这是一块浮起来的板；浅色取 `bg1`(`bgSidebar` #E9EBEE)：比窗口底
+    暗一档，里面那些 #FFFFFF 的队伍块才浮得出来（全白的话白卡压白板只剩描边）。
+
+    ⚠ 旧注释里的 `#101215 / #171A1E / #F4F5F7` 是 B1 改色之前的旧值，早已对不上，
+    照着它调色会调错。现行值见 design_tokens。
     """
     return color('bg2') if isDarkTheme() else color('bg1')
 
@@ -49,58 +54,20 @@ buttonStyle = (
     f"QPushButton:disabled {{ color: {color('textMuted')}; }}")
 
 
-class _TitleBar(QWidget):
-    """自绘标题行，兼做拖动把手"""
+class _TitleBar(DragTitleBar):
+    """自绘标题行，兼做拖动把手 —— 实现并到 `app.components.base.card_head`
+
+    只有一点不同：`MatchDetailDialog` 的标题栏要画一条 qss 分隔线，
+    QWidget 子类默认不画 qss 的 background / border，所以打开
+    `WA_StyledBackground`。`_DragBar`（弹窗壳那条）不需要它。
+    """
 
     def __init__(self, dialog: QDialog, parent=None):
-        super().__init__(parent)
-        self.__dialog = dialog
-        self.__dragFrom = None
-        # QWidget 子类默认不画 qss 的 background / border，不加这个
-        # 标题栏那条分隔线永远不显示
-        self.setAttribute(Qt.WA_StyledBackground, True)
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.__dragFrom = e.globalPos() - self.__dialog.frameGeometry().topLeft()
-        super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        if self.__dragFrom is not None and e.buttons() & Qt.LeftButton:
-            self.__dialog.move(e.globalPos() - self.__dragFrom)
-        super().mouseMoveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        self.__dragFrom = None
-        super().mouseReleaseEvent(e)
+        super().__init__(dialog, parent, styledBackground=True)
 
 
-class _CloseButton(QLabel):
-    def __init__(self, parent=None):
-        super().__init__('✕', parent)
-        self.setFixedSize(22, 22)
-        self.setAlignment(Qt.AlignCenter)
-        self.setCursor(Qt.PointingHandCursor)
-        self.__idle = (
-            f"color: {color('textSub')}; {font(11)}"
-            f"border: 1px solid transparent;")
-        self.setStyleSheet(self.__idle)
-        self.setToolTip('关闭 (Esc)')
-
-    def enterEvent(self, e):
-        self.setStyleSheet(
-            f"color: {color('red')}; {font(11)}"
-            f"border: 1px solid {color('red')}66; background: {color('red')}14;")
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self.setStyleSheet(self.__idle)
-        super().leaveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton and self.parent():
-            self.parent().window().close()
-        super().mouseReleaseEvent(e)
+class _CloseButton(IconCloseButton):
+    """兼容名 —— ✕ 收成一份，见 `app.components.base.card_head`"""
 
 
 class MatchDetailDialog(QDialog):
@@ -218,7 +185,7 @@ class MatchDetailDialog(QDialog):
         theme.styled(self.__shell, lambda: (
             f"QFrame#matchDetailShell {{"
             f" background: {panelBg()};"
-            f" border: 1px solid {color('textMuted')}55; }}"
+            f" border: 1px solid {withAlpha(color('textMuted'), 0x55)}; }}"
             f"QFrame#matchDetailShell QWidget {{"
             f" background: {panelBg()}; }}"
             f"QFrame#matchDetailShell QScrollArea {{"

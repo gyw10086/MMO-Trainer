@@ -330,6 +330,11 @@ async def cardFromLive(player: dict, side: str, phase='game',
         'mains': [],
         'games': [],
         'pickState': '',
+        # ⚠ 阵亡态在 `live['isDead']` 里，**不在** card 顶层。
+        # `player_card.__render` 读的是 `live.get('isDead')`，不是 `data['dead']`。
+        # 这里曾经害人：写一个顶层 `'dead': True` 的测试数据，卡片依然是全不透明，
+        # 排查半天才发现字段在子字典里。往这个 dict 加"看起来该在顶层"的字段时，
+        # 请顺手在这里写一句在哪儿。
         'live': {
             'level': player.get('level') or 0,
             'kills': scores.get('kills', 0),

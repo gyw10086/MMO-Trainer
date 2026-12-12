@@ -388,7 +388,7 @@ class OverviewInterface(SeraphineInterface):
         self.__autoLabel = QLabel('对局结束自动刷新')
         self.__autoLabel.setStyleSheet(f"color: {color('textMuted')}; " + mono(10))
 
-        self.__autoBadge = MicroBadge('自动跟随 已开启', 'win')
+        self.__autoBadge = MicroBadge('自动跟随 已开启', 'winInk')
         self.__autoBadge.setToolTip('在「设置 → 功能」里可以关掉')
         self.__autoBadge.clicked.connect(self.openSetting)
 
@@ -438,7 +438,7 @@ class OverviewInterface(SeraphineInterface):
             enabled = True
 
         self.__autoBadge.setText(f"自动跟随 {'已开启' if enabled else '已关闭'}")
-        self.__autoBadge.applyTone('win' if enabled else 'textMuted')
+        self.__autoBadge.applyTone('winInk' if enabled else 'textMuted')
         self.__autoDot.setTone('win' if enabled else 'textMuted')
 
     def __statusItem(self, key: str, *widgets) -> QWidget:
@@ -546,10 +546,10 @@ class OverviewInterface(SeraphineInterface):
         # 5 行 × 44 + 表头 30 + 上下补白；固定高度，否则左列余量全灌进这里
         panel.setFixedHeight(254)
 
-        self.__patchVersion = MicroBadge('— 版本', 'brand')
+        self.__patchVersion = MicroBadge('— 版本', 'accentInk')
         self.__patchVersion.setToolTip('当前显示的官方版本')
 
-        self.__patchSource = MicroBadge('官方公告', 'accent')
+        self.__patchSource = MicroBadge('官方公告', 'accentInk')
         self.__patchSource.setCursor(Qt.ArrowCursor)
         self.__patchSource.setToolTip('数据来源：英雄联盟官方版本更新公告')
 
@@ -606,7 +606,7 @@ class OverviewInterface(SeraphineInterface):
         self.__sortHint = QLabel('手动排序')
         # 走 theme.styled：色值拼在 qss 字符串里，切主题要重拼一次
         theme.styled(self.__sortHint,
-                     lambda: f"color: {color('brand')}; " + mono(9))
+                     lambda: f"color: {color('accentInk')}; " + mono(9))
         self.__sortHint.setToolTip('当前按你点 ↑↓ 定下的顺序显示')
         self.__sortHint.setVisible(self.__activitySortMode == SORT_MANUAL)
         panel.addAction(self.__sortHint)
@@ -724,7 +724,7 @@ class OverviewInterface(SeraphineInterface):
         self.__champBox.setSpacing(0)
         panel.body.addLayout(self.__champBox, 1)
 
-        self.__champPager = Pager(4, '个')
+        self.__champPager = Pager(3, '个')
         self.__champPager.pageChanged.connect(lambda _: self.__renderChampions())
         panel.body.addWidget(self.__champPager)
         return panel
@@ -825,7 +825,8 @@ class OverviewInterface(SeraphineInterface):
             'Matchmaking': ('匹配中', 'brand'),
             'ChampSelect': ('选人中', 'brand'),
             'GameStart': ('对局加载', 'accent'),
-            'InProgress': ('对局中', 'accent'),
+            # 12px 小字 → 墨色档（`accent` 在浅色卡片底上 3.59）
+            'InProgress': ('对局中', 'accentInk'),
             'WaitingForStats': ('结算中', 'textSub'),
             'PreEndOfGame': ('结算中', 'textSub'),
             'EndOfGame': ('结算中', 'textSub'),
@@ -853,7 +854,8 @@ class OverviewInterface(SeraphineInterface):
         if online:
             self.__clientDot.setTone('win')
             self.__clientText.setText('已连接')
-            self.__clientText.setStyleSheet(f"color: {color('win')}; " + font(12))
+            self.__clientText.setStyleSheet(
+                f"color: {color('winInk')}; " + font(12))
         else:
             self.__clientDot.setTone('red')
             self.__clientText.setText('未连接')
@@ -1037,12 +1039,17 @@ class OverviewInterface(SeraphineInterface):
         self.__renderActivity()
 
         try:
-            asyncio.create_task(self.__loadActivity(token, force))
+            loop = asyncio.get_running_loop()
         except RuntimeError:
             # 没有事件循环（测试 / 退出途中）：不能一直挂着转圈，
-            # 按已有数据画一遍就收工
+            # 按已有数据画一遍就收工。
+            # 先拿 loop 再造协程 —— 反过来写 `__loadActivity(...)` 已经建出来了，
+            # create_task 再抛 RuntimeError，这个协程就永远没人 await。
             self.__activityLoading = False
             self.__renderActivity()
+            return
+
+        loop.create_task(self.__loadActivity(token, force))
 
     async def __loadActivity(self, token: int, force: bool):
         error = ''
@@ -1276,11 +1283,14 @@ class OverviewInterface(SeraphineInterface):
             self.__updateChampions()
 
         try:
-            asyncio.create_task(self.__loadModeGames(
-                self.__mode, queueIds, self.__modeToken))
+            loop = asyncio.get_running_loop()
         except RuntimeError:
+            # 没有事件循环：先拿 loop 再造协程，否则协程建了没人 await
             self.__modeLoading = False
             self.__modeError = '当前没有可用的网络环境，稍后再试一次'
+        else:
+            loop.create_task(self.__loadModeGames(
+                self.__mode, queueIds, self.__modeToken))
 
         self.__renderRecords()
 
@@ -1598,10 +1608,11 @@ class OverviewInterface(SeraphineInterface):
         rateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         rateLabel.setFixedWidth(38)
         # 设计稿三档：≥60% 绿、50~59% 青、<50% 红
+        # 11px 小字 → 墨色档（`win` / `accent` 在浅色卡片底上 3.72 / 3.59）
         if rate >= 60:
-            tone = color('win')
+            tone = color('winInk')
         elif rate >= 50:
-            tone = color('accent')
+            tone = color('accentInk')
         else:
             tone = color('red')
         rateLabel.setStyleSheet(f"color: {tone}; " + mono(11, bold=True))
@@ -1687,7 +1698,7 @@ class OverviewInterface(SeraphineInterface):
             self.__patchVersion.setText(f'{version} 版本' if version else '官方版本')
 
         # 过期的数据不能还挂着「当前版本」的牌子，角标转警示色
-        self.__patchVersion.applyTone('red' if reason else 'brand')
+        self.__patchVersion.applyTone('red' if reason else 'accentInk')
         self.__patchVersion.setToolTip(
             '远端数据已多日未更新，官网结构可能变了；这里是最后一次成功拿到的版本'
             if reason == 'outdated'

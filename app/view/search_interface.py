@@ -1,14 +1,15 @@
 import re
 import time
-from asyncio import LifoQueue
 from collections import OrderedDict
 
 from qasync import asyncSlot
 import asyncio
-from PyQt5.QtWidgets import (QVBoxLayout, QHBoxLayout, QFrame, QPushButton,
+from PyQt5.QtWidgets import (QGridLayout, QVBoxLayout, QHBoxLayout,
+                             QFrame, QPushButton,
                              QSpacerItem, QSizePolicy, QLabel, QStackedWidget,
                              QWidget)
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QRectF, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter
 
 from ..common.logger import logger
 from ..common.qfluentwidgets import (PushButton, ToolButton, InfoBar, InfoBarPosition,
@@ -23,7 +24,9 @@ from app.common.signals import signalBus
 from app.components.match_detail_view import MatchDetailView
 from app.components.favorite_panel import FavoritePanel
 from app.components.champion_icon_widget import RoundIcon
+from app.components.patch_news import ElidedLabel
 from app.components.search_line_edit import SearchLineEdit
+from app.components.states import _StateBase
 from app.components.animation_frame import ColorAnimationFrame
 from app.components.color_label import DeathsLabel
 from app.lol.connector import connector
@@ -51,17 +54,26 @@ def asyncLockDecorator(lockName):
 
 
 class GamesTab(QFrame):
+    #: 列表列宽（设计图：1440 档 300 / 1280 档 149；实现只做 160 → 149 的收窄，
+    #: 因为设计图的 300 会把详情压到 634 反而掉档，而 160 已经是现状基线）
+    LIST_W = 300
+    LIST_W_NARROW = 149
+
     tabClicked = pyqtSignal(str)
     gameDetailReady = pyqtSignal(dict)
     loadFinish = pyqtSignal()
 
     def __init__(self, parnet=None):
         super().__init__(parnet)
-        self.setFixedWidth(160)
+        self.setFixedWidth(self.LIST_W)
         self.vBoxLayout = QVBoxLayout(self)
 
         self.stackWidget = QStackedWidget()
         self.buttonsLayout = QHBoxLayout()
+        # 设计图里「列表列」本身没有内边距，10px 是每一行自己的 padding。
+        # 容器再留边距的话，行就比列窄一圈、左边色条也对不齐列边。
+        self.vBoxLayout.setContentsMargins(0, 0, 0, 0)
+        self.vBoxLayout.setSpacing(0)
 
         self.prevButton = ToolButton(Icon.CHEVRONLEFT)
         self.pageLabel = QLabel(" ")
@@ -72,6 +84,8 @@ class GamesTab(QFrame):
 
         # 当前选中的 queueId，-1 对应所有对局
         self.queueId = -1
+        #: True = 窄档（列表 149）；行用设计图的两行排布。由页面统一下发
+        self.narrow = True
 
         # 当前所在的页码
         self.currentPageNum = 0
@@ -82,8 +96,15 @@ class GamesTab(QFrame):
         # 目前选中的 tab
         self.currentTabSelected = None
 
-        # 所有的对局记录
-        self.games = LifoQueue()  # LifoQueue 保证线程安全 -- By Hpero4
+        # 所有的对局记录（**必须是 list**）
+        #
+        # 原来是 `asyncio.LifoQueue`，但下面 `updateQueueIdMap()` 用的是
+        # `len()` + `.append()` + 下标取值 —— asyncio 的队列三样都没有
+        # （只有 qsize/put_nowait），第一次搜索直接
+        # TypeError: object of type 'LifoQueue' has no len()。
+        # 之所以"偶尔能用"：`clear()` 里会把它换回 `[]`（切一次模式筛选就
+        # 走了那条路），所以症状是"第一次查不出战绩，动一下筛选就好了"。
+        self.games = []
 
         # queueId 到对应 self.games 下标数组的映射
         # OrderedDict 保证线程安全 -- By Hpero4
@@ -191,6 +212,8 @@ class GamesTab(QFrame):
         widget = QWidget()
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 0, 0, 0)
+        # 设计图是 `gap:2px` 的紧凑列表，不是松散的卡片堆
+        layout.setSpacing(2)
 
         begin = self.maxPageNum * 10
 
@@ -199,6 +222,7 @@ class GamesTab(QFrame):
 
         for i in range(begin, end):
             tab = GameTab(self.games[indices[i]])
+            tab.setNarrow(self.narrow)
             waiting = self.waitingForSelect
 
             if waiting and tab.gameId == int(self.waitingForSelect):
@@ -244,6 +268,18 @@ class GamesTab(QFrame):
 
         self.clearTabs()
 
+    def setNarrow(self, narrow: bool):
+        """档位由**页面**统一下发（判据只有一个：页面宽 < 1245）
+
+        行宽是列表列的函数，行自己再挂一个断点就会出现半态 —— 所以这里
+        不让行自己判，页面说了算。
+        """
+        self.narrow = bool(narrow)
+
+        for page in range(self.stackWidget.count()):
+            for tab in self.stackWidget.widget(page).findChildren(GameTab):
+                tab.setNarrow(narrow)
+
     def clickFirstTab(self):
         widget = self.stackWidget.widget(1)
         tab = widget.layout().itemAt(0).widget()
@@ -275,8 +311,11 @@ class GamesView(QFrame):
         self.__initLayout()
 
     def __initLayout(self):
+        # 设计图是三列 grid + gap 12：列表｜详情｜侧栏之间有**两个** 12px。
+        # 原来只靠外层 bottom 的那一个，账上少算了 12 —— 1280 档把列表收到
+        # 149 之后，正好用这 12px 换回 625 的详情底线。
         self.infoLayout.setContentsMargins(0, 0, 0, 0)
-        self.infoLayout.setSpacing(0)
+        self.infoLayout.setSpacing(12)
 
         self.infoLayout.addWidget(self.gamesTab)
         self.infoLayout.addWidget(self.gameDetailView)
@@ -300,6 +339,25 @@ class GamesView(QFrame):
         self.emptyPage.refreshHistory()
 
 
+#: 分路 → 两字中文（副行用）。和生涯页同一个映射，两处写死会漂
+_POSITION_CN = {
+    'TOP': '上单', 'JUNGLE': '打野', 'MIDDLE': '中路', 'BOTTOM': '下路',
+    'UTILITY': '辅助',
+}
+
+
+def subText(game: dict) -> str:
+    """设计图 `.g-sub` 的内容：「分路 · 模式」
+
+    分路可能取不到（匹配/乱斗没有分路，SGP 也可能没返回），那时候只写模式，
+    不要留一个孤零零的「·」。
+    """
+    position = _POSITION_CN.get((game.get('position') or '').upper(), '')
+    mode = (game.get('name') or '').replace('排位赛 ', '').strip()
+
+    return f'{position} · {mode}' if position and mode else (mode or position)
+
+
 class GameTab(ColorAnimationFrame):
     def __init__(self, game=None, parent=None):
         if game['remake']:
@@ -311,27 +369,42 @@ class GameTab(ColorAnimationFrame):
 
         super().__init__(type=type, parent=parent)
 
+        # 高 54 锁死（设计图 .game-row 的 height）；宽**不锁** —— 设计图里
+        # 141 只是「列表 160 − 左右内边距」的结果，列表收到 149 时它自然跟着变。
         self.setFixedHeight(54)
-        self.setFixedWidth(141)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         self.setProperty("selected", False)
 
-        self.vBoxLayout = QHBoxLayout(self)
-        self.nameTimeKdaLayout = QVBoxLayout()
+        self.grid = QGridLayout(self)
         self.infoLayout = QHBoxLayout()
+        #: True = 窄档（列表 149），行用设计图的两行排布
+        self.narrow = True
 
         self.gameId = game["gameId"]
         self.championIcon = RoundIcon(game["championIcon"], 32, 2, 2)
 
-        self.modeName = QLabel(game["name"].replace("排位赛 ", ""))
+        # 主区第一行 = 英雄名（设计图 `.g-name`）。名字长了要出省略号，
+        # 裸 QLabel 不会打，窄档会直接裁掉半个字
+        self.nameLabel = ElidedLabel(game.get('championName') or '--', self)
+        self.nameLabel.setStyleSheet(
+            f"color: {color('text')}; " + font(12, bold=True))
+
+        # 副行 = 分路 · 模式（设计图 `.g-sub`）。149 档放不下时整行省掉
+        self.subLabel = ElidedLabel(subText(game), self)
+        self.subLabel.setStyleSheet(
+            f"color: {color('textMuted')}; " + font(10))
+
+        # 149 档必须能缩到 148：默认最小宽会被「英雄名 / 副行」的文字顶到 166。
+        # 允许缩 + 名字和副行都走省略号，才能在 131px 内容宽里放下
+        # 头像 32 + KDA 48 + 两侧内边距 18。
+        self.setMinimumWidth(0)
 
         self.kills = QLabel(str(game['kills']))
         self.slash1 = QLabel("/")
         self.deaths = DeathsLabel(str(game['deaths']))
         self.slash2 = QLabel("/")
         self.assists = QLabel(str(game['assists']))
-
-        self.time = QLabel(game['shortTime'])
 
         self.resultLabel = QLabel()
 
@@ -362,7 +435,22 @@ class GameTab(ColorAnimationFrame):
         self.slash2.setAlignment(Qt.AlignCenter)
         self.assists.setAlignment(Qt.AlignCenter)
 
-        self.time.setObjectName("time")
+        # 胜负结果：设计图 `.g-res` 明确写「胜 / 负」，而它原来**从没被加进
+        # 任何布局**（构造了、设了文字，然后就没人用）—— 用户只能靠卡片颜色
+        # 猜胜负。11px 小字，绿走墨色档。
+        self.resultLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # 行底是 15.7% 的胜/负 tint，不是 bgCard —— 用 bgCard 上校准的 red
+        # 在这里只有 3.5~4.3，所以走 `*OnTint` 两档（三种底色全过 4.5）。
+        # 重开行底是**中性灰** tint（`type='remake'`），胜/负墨色压上去会
+        # 变成「灰底上的一抹绿/红」，词也还是「重开」—— 这一类走 `textSub`，
+        # 和左色条 `barTone()` 的中性档对齐。（B5-4 出图时抓到：重开曾经是绿的）
+        if self.remake:
+            resultTone = color('textSub')
+        else:
+            resultTone = color('winOnTint') if self.win else color('lossOnTint')
+
+        self.resultLabel.setStyleSheet(
+            f"color: {resultTone}; " + font(10, bold=True))
 
         self.kills.setFixedWidth(12)
         self.slash1.setFixedWidth(6)
@@ -371,26 +459,121 @@ class GameTab(ColorAnimationFrame):
         self.assists.setFixedWidth(12)
 
     def __initLayout(self):
+        # 骨架照设计图 `.game-row` + 规范 620-627 的**两行**排布：
+        #
+        #   宽档（列表 300）：[色条][头像] [名字 / 副行]            [KDA / 胜负]
+        #   窄档（列表 149）：[色条][头像] [名字]
+        #                                [    KDA  胜/负 ]
+        #
+        # 两行是设计本身（行高 54 就是按两行算的），不是窄档临时发明。
+        # 窄档几何（实测）：行 148 − 内边距 18 = 130 = 头像 32 + 间距 10 + **名字 88**。
         self.infoLayout.setContentsMargins(0, 0, 0, 0)
         self.infoLayout.setSpacing(0)
-
-        self.infoLayout.addWidget(self.time)
-        self.infoLayout.addSpacing(5)
         self.infoLayout.addWidget(self.kills)
         self.infoLayout.addWidget(self.slash1)
         self.infoLayout.addWidget(self.deaths)
         self.infoLayout.addWidget(self.slash2)
         self.infoLayout.addWidget(self.assists)
 
-        self.nameTimeKdaLayout.addWidget(self.modeName)
-        self.nameTimeKdaLayout.addLayout(self.infoLayout)
+        # 宽档右区：KDA 在上、胜负在下（`.g-right` 是竖排两个 span）
+        self.rightCol = QWidget(self)
+        right = QVBoxLayout(self.rightCol)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(2)
+        right.addLayout(self.infoLayout)
+        right.addWidget(self.resultLabel, 0, Qt.AlignRight)
 
-        self.vBoxLayout.setContentsMargins(7, 7, 7, 7)
-        self.vBoxLayout.addWidget(self.championIcon)
-        self.vBoxLayout.addLayout(self.nameTimeKdaLayout)
+        # 窄档第二行：KDA 和胜负**横排**，缩进到名字起点
+        self.line2 = QWidget(self)
+        second = QHBoxLayout(self.line2)
+        second.setContentsMargins(0, 0, 0, 0)
+        second.setSpacing(8)
+        self.kdaText = QLabel(f'{self.kills.text()}/{self.deaths.text()}/'
+                             f'{self.assists.text()}', self)
+        # 第二行整条都压在胜/负 tint 上，浅色 textSecondary 在选中底 / lose 底
+        # 只有 4.15 / 4.23（B5-4b ink 表），走 on-tint 版本
+        self.kdaText.setStyleSheet(
+            f"color: {color('textSecondaryOnTint')}; " + mono(10))
+        self.resultText = QLabel(self.resultLabel.text(), self)
+        self.resultText.setStyleSheet(self.resultLabel.styleSheet())
+        second.addWidget(self.kdaText)
+        second.addWidget(self.resultText)
+        second.addStretch(1)
 
-        self.vBoxLayout.addSpacerItem(QSpacerItem(
-            1, 1, QSizePolicy.Expanding, QSizePolicy.Minimum))
+        # 第二格：宽档放副行、窄档放第二行 —— **同一时刻只显示一个**
+        self.secondRow = QWidget(self)
+        row2 = QHBoxLayout(self.secondRow)
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(0)
+        row2.addWidget(self.subLabel)
+        row2.addWidget(self.line2)
+
+        self.grid.setContentsMargins(10, 0, 8, 0)
+        self.grid.setHorizontalSpacing(10)
+        self.grid.setVerticalSpacing(2)
+        self.grid.addWidget(self.championIcon, 0, 0, 2, 1, Qt.AlignVCenter)
+        self.grid.addWidget(self.nameLabel, 0, 1)
+        self.grid.addWidget(self.secondRow, 1, 1)
+        self.grid.addWidget(self.rightCol, 0, 2, 2, 1)
+        self.grid.setColumnStretch(1, 1)
+
+        self.setNarrow(self.narrow)
+
+    def setNarrow(self, narrow: bool):
+        """宽档 / 窄档两套排布互斥切换
+
+        判据只有一个：页面宽 ≥1245（= 列表 300 档）。行宽是列表列的函数，
+        再挂一个"行宽 ≥155"的断点就会出现「副行还在、KDA 已经在第二行」
+        这种半态 —— 所以这里一次设完三个可见性。
+
+        同一时刻**只能有一组**：宽档 `rightCol` 显示、`line2` 隐藏；窄档反过来。
+        这页刚出过 `resultLabel` 建了从不进布局、胜/负三年没显示的事故，
+        互斥由 `test_search_first_run.py` 守着。
+        """
+        self.narrow = bool(narrow)
+
+        self.rightCol.setVisible(not self.narrow)
+        self.line2.setVisible(self.narrow)
+        self.subLabel.setVisible(not self.narrow)
+
+    def barTone(self) -> str:
+        """左色条的颜色（设计图 `.game-row.win/.loss/.remake .row-bar`）
+
+        选中时整条变 `accent`（`.game-row.sel .row-bar`），由 `paintEvent` 处理。
+        这三个都是**图形**（3px 竖条），所以用原色不用墨色 —— 3:1 就够。
+        """
+        if getattr(self, 'remake', False):
+            return color('textMuted')
+
+        return color('win') if getattr(self, 'win', False) else color('red')
+
+    def event(self, e):
+        # 选中态是靠 `setProperty('selected', ...)` 切换的（生产代码不动它），
+        # 动态属性变化时 Qt 会发 DynamicPropertyChange，收在这儿重画一次。
+        if e.type() == QEvent.DynamicPropertyChange:
+            self.update()
+
+        return super().event(e)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+
+        selected = bool(self.property('selected'))
+
+        if selected:
+            # 设计图 `.game-row.sel { background: var(--bg-selected) }`
+            painter.setBrush(QColor(color('bgSelected')))
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 8, 8)
+
+        tone = color('accent') if selected else self.barTone()
+        # `.row-bar { left:0; top:10px; bottom:10px; width:3px; }`
+        painter.setBrush(QColor(tone))
+        painter.drawRoundedRect(
+            QRectF(0, 10, 3, max(0, self.height() - 20)), 2, 2)
 
 
 def hintStyle(hint):
@@ -404,42 +587,35 @@ def hintStyle(hint):
         f'<b style="color:{color("textSub")}">对局信息页右键任意玩家卡</b>，<br>'
         '直接跳到这个人的生涯 —— 不用先把名字抄下来。')
 
-    return f"color: {color('textMuted')}; " + font(11)
+    # 说明统一 12px（规范 644：图标 64 / 标题 15 / 说明 12）
+    return f"color: {color('textMuted')}; " + font(12)
 
 
-class SearchEmptyState(QWidget):
+class SearchEmptyState(_StateBase):
     """搜索页空态（设计稿 S6）
 
     没查过人时页面只剩一个输入框，用户不知道这里能干什么。
     空态一次说清「查谁 / 怎么查 / 快捷键」，并把历史查询做成可点的胶囊。
+
+    B5-4：原来是一个裸 `QWidget` 自己拼 glyph + 标题 + 说明，和
+    `states._StateBase` 是**两套平行实现**（图标 40 vs 64、标题 14px textSub
+    vs 12px textPrimary）。现在继承 `_StateBase` 复用 64 圆图标 / 标题 / 说明，
+    只保留这里特有的 kbd 提示与历史胶囊。
     """
 
     picked = pyqtSignal(str)
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__('查谁？', '', height=0, parent=parent, glyph='⌕')
         self.setObjectName('searchEmpty')
         # QWidget 默认不画 QSS 的边框，得开 WA_StyledBackground
         self.setAttribute(Qt.WA_StyledBackground, True)
 
-        glyph = QLabel('⌕', self)
-        glyph.setAlignment(Qt.AlignCenter)
-        glyph.setFixedSize(40, 40)
-        theme.styled(glyph, lambda: (
-            f"color: {color('textMuted')}; border: 1px solid {color('line')}; "
-            + mono(20)))
-
-        title = QLabel('查谁？', self)
-        title.setAlignment(Qt.AlignCenter)
-        theme.styled(title,
-                     lambda: f"color: {color('textSub')}; " + font(14))
-
         # 文本和样式都由 hintStyle 一起生成：中间加粗那半句的颜色写在 RichText 里，
         # 只重设样式改不到它
-        hint = QLabel(self)
-        hint.setTextFormat(Qt.RichText)
-        hint.setAlignment(Qt.AlignCenter)
-        theme.styled(hint, lambda: hintStyle(hint))
+        self._hint.setTextFormat(Qt.RichText)
+        self._hint.setVisible(True)
+        theme.styled(self._hint, lambda: hintStyle(self._hint))
 
         keys = QHBoxLayout()
         keys.setContentsMargins(0, 0, 0, 0)
@@ -457,22 +633,16 @@ class SearchEmptyState(QWidget):
         theme.styled(self.__historyBox, lambda: (
             f'border-top: 1px solid {color("line")}; padding-top: 12px;'))
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(14)
-        layout.addStretch(1)
-        layout.addWidget(glyph, 0, Qt.AlignHCenter)
-        layout.addWidget(title)
-        layout.addWidget(hint)
-        layout.addLayout(keys)
-        layout.addSpacing(2)
-        layout.addWidget(self.__historyBox, 0, Qt.AlignHCenter)
-        layout.addStretch(1)
+        # 插在说明之后、底部弹簧之前（保留基类的垂直居中）
+        index = self._layout.indexOf(self._hint) + 1
+        self._layout.insertLayout(index, keys)
+        self._layout.insertSpacing(index + 1, 2)
+        self._layout.insertWidget(index + 2, self.__historyBox, 0,
+                                  Qt.AlignHCenter)
 
         self.refreshHistory()
-
     def __kbd(self, text: str) -> QLabel:
-        label = QLabel(text)
+        label = QLabel(text, self)
         theme.styled(label, lambda: (
             f"color: {color('textMuted')}; border: 1px solid {color('lineStrong')}; "
             f"padding: 2px 7px; " + mono(9)))
@@ -527,6 +697,11 @@ class SearchEmptyState(QWidget):
         self.refreshHistory()
 
 
+#: 列表宽档位断点（页面宽）：`625 + 40(边距) + 300(列表) + 24(两个 12) + 256(侧栏)`
+#: = 1245。比它窄就必须用 149，否则详情会掉到 620 < C4 的 625 底线。
+BREAKPOINT = 1245
+
+
 class SearchInterface(SeraphineInterface):
     summonerPuuidGetted = pyqtSignal(str)
     gamesNotFound = pyqtSignal()
@@ -578,7 +753,7 @@ class SearchInterface(SeraphineInterface):
         self.searchButton.setFixedSize(72, 40)
         self.searchButton.setCursor(Qt.PointingHandCursor)
         theme.styled(self.searchButton, lambda: (
-            f"QPushButton {{ color: {color('bg0')}; background: {color('brand')};"
+            f"QPushButton {{ color: {color('textOnBrand')}; background: {color('brand')};"
             f"  border: 1px solid {color('brand')}; {font(12, bold=True)} }}"
             f"QPushButton:hover {{ background: {color('gold')};"
             f"  border-color: {color('gold')}; }}"
@@ -710,6 +885,42 @@ class SearchInterface(SeraphineInterface):
         bottom.addWidget(self.gamesView, 1)
         bottom.addWidget(self.favoritePanel)
         self.vBoxLayout.addLayout(bottom, 1)
+
+    def resizeEvent(self, event):
+        """列表列两档：页面宽 ≥1245 → 300（设计图 1440 档），否则 149（1280 档）
+
+        完整的账（设计图 `06-search.html` 是 `300px 1fr 256px` + `gap:12px`）：
+
+            `页面宽 − 40(页边距) − 列表 − 12 − 详情 − 12 − 256(侧栏) = 0`
+
+        实测（不是推算）：
+
+            窗口 1280 → 页面 1094 → 列表 149 → **详情 625**
+            窗口 1440 → 页面 1254 → 列表 300 → **详情 634**
+
+        **1280 档是零余量**：625 就是 C4 的底线，一个像素都不多。所以列表
+        **不能**在 1280 档回到 160（那会变成 614，直接破线），149 是必须的。
+
+        断点取 1245 也是算出来的，不是凑的：
+        `页面 ≥ 625 + 40 + 300 + 24 + 256 = 1245` 才能用 300，差 1px 就掉到
+        620 < 625。1366 窗口（页面 1180）因此走 149 档。
+        """
+        super().resizeEvent(event)
+
+        tab = getattr(getattr(self, 'gamesView', None), 'gamesTab', None)
+
+        if tab is None:
+            return
+
+        wide = self.width() >= BREAKPOINT
+
+        want = GamesTab.LIST_W if wide else GamesTab.LIST_W_NARROW
+
+        if tab.width() != want:
+            tab.setFixedWidth(want)
+
+        # 同一个断点、同一次设完 —— 不再有第二个"行宽 ≥155"的判据
+        tab.setNarrow(not wide)
 
     def showEvent(self, event):
         """每次进这一页都补一次关注列表：别人可能在生涯页刚加过人"""

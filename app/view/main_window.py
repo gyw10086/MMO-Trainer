@@ -224,14 +224,34 @@ class MainWindow(FluentWindow):
 
         # 把更新包 zip 拖到窗口上就能更新
         self.setAcceptDrops(True)
+        # 拖拽中的全窗提示（懒创建：不拖的时候它连 widget 都不存在，
+        # 不占布局、不影响截图）
+        self._dropHint = None
 
     def dragEnterEvent(self, e):
+        """拖进来只认 `.zip`，并且给一层全窗提示
+
+        原来这里只是 `acceptProposedAction()` —— 用户拖到窗口上方时界面
+        一点反应都没有，鼠标指针还是「禁止」样，根本不知道松手会被接住。
+        提示层在 `app/components/drop_hint.py`。
+        """
         urls = e.mimeData().urls()
 
-        if any(url.toLocalFile().lower().endswith('.zip') for url in urls):
-            e.acceptProposedAction()
+        for url in urls:
+            path = url.toLocalFile()
+
+            if path.lower().endswith('.zip'):
+                e.acceptProposedAction()
+                self.__showDropHint(path)
+                return
+
+    def dragLeaveEvent(self, e):
+        self.__hideDropHint()
+        super().dragLeaveEvent(e)
 
     def dropEvent(self, e):
+        self.__hideDropHint()
+
         for url in e.mimeData().urls():
             path = url.toLocalFile()
 
@@ -239,6 +259,19 @@ class MainWindow(FluentWindow):
                 e.acceptProposedAction()
                 self.applyUpdatePackage(path)
                 return
+
+    # ------------------------------------------------------------ 拖拽提示层
+    def __showDropHint(self, path: str):
+        from app.components.drop_hint import DropHint
+
+        if self._dropHint is None:
+            self._dropHint = DropHint(self)
+
+        self._dropHint.showHint(Path(path).name)
+
+    def __hideDropHint(self):
+        if self._dropHint is not None and self._dropHint.isVisible():
+            self._dropHint.hideHint()
 
     def applyUpdatePackage(self, path):
         """校验 + 确认 + 解压, 然后退出让替换脚本接手
@@ -393,9 +426,11 @@ class MainWindow(FluentWindow):
             position=pos,
         )
 
-        # 设计稿的选中块是通栏 186px（左侧强调条贴 x=0），库默认左右各缩进
-        # 4px，会画成一块浮在中间的小卡片；右侧留 1px 给容器的分割线，
-        # 否则自绘底色会把那条 1px 线盖掉
+        # 设计稿的选中态（B2 起）是一块「圆角 8 + 左右内缩 8」的胶囊。
+        # **内缩不在这里做**：qfluentwidgets 的 scrollLayout 挂在 scrollWidget 上，
+        # 而 scrollWidget 比面板还宽 6px（`NavigationItemLayout` 只把分隔线拉通栏），
+        # 设 (8,0,8,0) 实测会得到「左 9 右 1」的不对称结果。
+        # 胶囊内缩画在 `nav_skin._paint_button` 里，这里只保留右侧 1px 给分割线。
         panel = self.navigationInterface.panel
         for layout in (panel.scrollLayout, panel.bottomLayout):
             layout.setContentsMargins(0, 0, 1, 0)
@@ -454,6 +489,12 @@ class MainWindow(FluentWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.__expandNavigationIfWide()
+
+        # 拖拽提示层是盖满整窗的，窗口尺寸变了要跟着变（没在拖就没有这个控件）
+        hint = getattr(self, '_dropHint', None)
+
+        if hint is not None and hint.isVisible():
+            hint.setGeometry(self.rect())
 
     def __expandNavigationIfWide(self):
         """按窗口宽度展开 / 收起左侧导航

@@ -15,7 +15,7 @@
 import asyncio
 
 import pyperclip
-from PyQt5.QtCore import QEvent, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                              QVBoxLayout, QWidget)
@@ -35,7 +35,7 @@ from app.components.career_row import LP_W as CAREER_LP_W, CareerRow
 from app.components.layout_util import clearLayout
 from app.components.pager import Pager
 from app.components.page_head import PageHead
-from app.components.panel import Panel, CORNER
+from app.components.panel import Panel
 from app.view.dialogs.champions import ChampionPoolDialog
 from app.view.dialogs.teammates import TeammatesDialog
 from app.components.rank_card import RankCard
@@ -176,8 +176,10 @@ class CareerAvatar(QFrame):
         self.badge.setAlignment(Qt.AlignCenter)
         self.badge.setFixedHeight(16)
         self.badge.setMinimumWidth(28)
+        # 9px 小字：浅色下 brand(#007AFF) 只有 3.59，走墨色档；边框是图形，
+        # 跟着文字一起用墨色也够 3:1，不单拆一个色
         self.badge.setStyleSheet(
-            f"color: {color('brand')}; background: {color('bg0')};"
+            f"color: {color('accentInk')}; background: {color('bg0')};"
             f" border: 1px solid {color('lineStrong')}; " + mono(9))
         self.badge.hide()
 
@@ -203,28 +205,18 @@ class CareerAvatar(QFrame):
 
 
 class _PrimaryCard(QFrame):
-    """无标题的 `.panel.primary`：抬一档底色 + 左上/右下 9px L 角标
+    """无标题的 `.panel.primary`：抬一档底色 + 更强描边
 
     身份条是生涯页「这屏最重要的一块」，但用 Panel 会多出 30px 标题行，
-    所以单独写一个只有角标的版本。
+    所以单独写一个没有标题行的版本。
+
+    B2：原本左上/右下还画两个 9px 的 L 形角标，跟着 Panel 一起删了 ——
+    圆角化之后那两条直线会横在 12px 倒角上露出直角边。
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setProperty('primary', True)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-
-        painter = QPainter(self)
-        painter.setPen(QPen(QColor(color('brandMuted')), 1))
-        painter.setBrush(Qt.NoBrush)
-
-        w, h = self.width(), self.height()
-        painter.drawLine(0, 0, CORNER, 0)
-        painter.drawLine(0, 0, 0, CORNER)
-        painter.drawLine(w - 1 - CORNER, h - 1, w - 1, h - 1)
-        painter.drawLine(w - 1, h - 1, w - 1, h - 1 - CORNER)
 
 
 class CareerInterface(SeraphineInterface):
@@ -250,6 +242,10 @@ class CareerInterface(SeraphineInterface):
     MODES = [('全部', None), ('单双', (420,)), ('灵活', (440,)),
              ('大乱斗', (450,))]
 
+    #: 根布局的下边距（`root.setContentsMargins(14, 12, 14, 12)` 的最后一个）。
+    #: 算"还能用多高"时要从视口高度里扣掉它。
+    BOTTOM_MARGIN = 12
+
     # 「胜点」表头的 tooltip：说清楚为什么有「—」，别让人以为功能坏了
     LP_HEADER_TIP = '只记录开启工具后打完的排位对局，更早的对局显示「—」'
 
@@ -274,7 +270,9 @@ class CareerInterface(SeraphineInterface):
         self.w = None
         self.__compact = False
         self.__rows = []
+        # 右栏两块各自能放几行，由 __applyResponsive 按可用高度算
         self.__champRows = 5
+        self.__teamRows = 5
         # 从「常用英雄」全部弹窗点进来的筛选；None = 不筛
         self.__champFilter = None
         # 切到还没缓存的模式时的加载态（列表区显示 LoadingState，不是空态）
@@ -352,8 +350,11 @@ class CareerInterface(SeraphineInterface):
         self.champChip.setCursor(Qt.PointingHandCursor)
         self.champChip.setVisible(False)
         self.champChip.setStyleSheet(
-            f"QPushButton {{ color: {color('brand')}; background: {color('brandSoft')};"
-            f"  border: 1px solid {color('brand')}; padding: 0 8px; {font(10)} }}"
+            # 10px 小字 → 墨色档（浅色下 brand 在 brandSoft 上只有 3.6 左右）
+            f"QPushButton {{ color: {color('accentInk')};"
+            f" background: {color('brandSoft')};"
+            f"  border: 1px solid {color('accentInk')}; padding: 0 8px;"
+            f"  {font(10)} }}"
             f"QPushButton:hover {{ color: {color('red')}; border-color: {color('red')}; }}")
         self.champChip.setToolTip('点一下清除英雄筛选')
         self.champChip.clicked.connect(self.__clearChampFilter)
@@ -524,6 +525,7 @@ class CareerInterface(SeraphineInterface):
         self.champBox.setContentsMargins(0, 0, 0, 0)
         self.champBox.setSpacing(0)
         self.champPanel.body.addLayout(self.champBox, 1)
+        self.champPanel.installEventFilter(self)
 
         self.teamPanel = Panel('03', '最近队友')
         self.teamCount = QLabel('')
@@ -537,6 +539,7 @@ class CareerInterface(SeraphineInterface):
         self.teamBox.setContentsMargins(0, 0, 0, 0)
         self.teamBox.setSpacing(0)
         self.teamPanel.body.addLayout(self.teamBox, 1)
+        self.teamPanel.installEventFilter(self)
 
         side = QVBoxLayout()
         side.setContentsMargins(0, 0, 0, 0)
@@ -616,36 +619,85 @@ class CareerInterface(SeraphineInterface):
 
         self.__fitRows()
 
-        # 右栏两个面板各占一半, 高度够就多放几行
-        sideH = self.champPanel.height()
-        if sideH < 150:
-            sideH = max(150, (h - 208 - 8) // 2)
-        champRows = max(3, min(9, (sideH - 39) // 38))
+        self.__fitSideRows()
+
+    def __availHeight(self, widget: QWidget) -> int:
+        """`widget` 这一列在视口里还能用多高
+
+        不能用 `widget.height()`：面板高度被自己的内容顶大之后就缩不回去
+        （行多了面板最小高度变大 → 高度不降 → 算出来的行数不变），这是个
+        棘轮。按"面板在视口里的位置"算，只依赖布局几何，不受内容反推。
+
+        @param widget: 这一列的**第一个**元素（左列 gamesPanel / 右栏 champPanel）
+        """
+        top = widget.mapTo(self.viewport(), QPoint(0, 0)).y()
+        bottom = self.viewport().height() - self.BOTTOM_MARGIN
+
+        return max(0, bottom - top)
+
+    def __fitSideRows(self):
+        """右栏两块各放几行
+
+        和 `__fitRows` 同一个坑：`champPanel.height()` 被内容顶大之后不会自己
+        缩回去。所以只用**几何**：右栏这一列在视口里还剩多高，两块各取一半。
+        `champPanel.y() == 0` 说明布局还没跑完（那时候位置是 0），直接不动 ——
+        等面板自己的 Resize 事件把我们叫回来。
+
+        为什么不能拿 `min(panel.height(), each)` 兜底：`panel.height()` 在早期
+        一轮里还是"很多行"那个值，会把行数钉在 8~9，之后再也没人把它改回来。
+        """
+        if self.champPanel.y() <= 0:
+            return
+
+        each = (self.__availHeight(self.champPanel) - 8) // 2
+
+        if each < 100:
+            return
+
+        champRows = max(3, min(9, (each - 39) // 38))
+        teamRows = max(2, min(5, (each - 39) // 38))
+
         if champRows != self.__champRows:
             self.__champRows = champRows
             self.__renderChampions()
 
+        if teamRows != self.__teamRows:
+            self.__teamRows = teamRows
+            self.__renderTeammates()
+
     def __fitRows(self):
-        """每页行数按面板实际高度算
+        """每页行数按面板**能用的**高度算
 
         之前固定 12 行：881 高的窗口底部会空出 160px，看着像列表没加载完。
         面板高度是布局分配的，比窗口 resize 晚一帧，所以除了 resize 还要听
         面板自己的 QEvent.Resize，否则第一次会按默认 480 算出个偏小的值。
+
+        坑（B5-3）：拿 `panelH` 单独当输入会**形成棘轮** —— 面板高度被自己
+        的内容顶大之后就缩不回去，算出来的行数永远是"刚才那么多"。右栏塞满
+        5+5 行时 1280×720 就装不下，整页溢出 50px 出滚动条。所以取
+        `min(panelH, 可用高度)`：900 / 1080 下两者相等、行为不变，只在面板
+        被内容顶大时才真的往下收。
         """
         panelH = self.gamesPanel.height()
         if panelH < 200:
             return
 
+        avail = self.__availHeight(self.gamesPanel)
         # 面板高 - 标题 31 - 表头 22 - 分页条 25 - 余量 6
-        rows = max(5, min(18, (panelH - 84) // CareerRow.HEIGHT))
+        rows = max(5, min(18, (min(panelH, avail) - 84) // CareerRow.HEIGHT))
         if rows != self.pager.perPage():
             self.pager.setPerPage(rows)
             self.__renderGames()
 
     def eventFilter(self, obj, event):
-        if (obj is getattr(self, 'gamesPanel', None)
-                and event.type() == QEvent.Resize):
-            self.__fitRows()
+        # 左列听 gamesPanel，右栏听两块 —— 它们的最小高度都取决于"现在放了几行"，
+        # 所以必须在自己被布局改过尺寸之后再算一次，否则永远停在第一轮的估算上。
+        if event.type() == QEvent.Resize:
+            if obj is getattr(self, 'gamesPanel', None):
+                self.__fitRows()
+            elif obj is getattr(self, 'champPanel', None) or                     obj is getattr(self, 'teamPanel', None):
+                self.__fitSideRows()
+
         return super().eventFilter(obj, event)
 
     # ------------------------------------------------------------------ 数据
@@ -1142,7 +1194,12 @@ class CareerInterface(SeraphineInterface):
                            height=0), 1)
             return
 
-        self.champCount.setText(f'{len(self.champions)} 个')
+        shown = min(len(self.champions), self.__champRows)
+        # 被高度截断时要写「5/9 个」—— 只写「9 个」会让人以为下面还有 4 行，
+        # 只写「5 个」又像数据不全。虚线后面的全是真实总数。
+        self.champCount.setText(
+            f'{len(self.champions)} 个' if shown == len(self.champions)
+            else f'{shown}/{len(self.champions)} 个')
         for champ in self.champions[:self.__champRows]:
             self.champBox.addWidget(self.__champRow(champ))
         self.champBox.addStretch(1)
@@ -1172,10 +1229,11 @@ class CareerInterface(SeraphineInterface):
         rateLabel.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         rateLabel.setFixedWidth(38)
         # 与总览一致的三档：≥60% 绿、50~59% 青、<50% 红
+        # 11px 小字，绿/青走墨色档（浅色下原色只有 3.72 / 3.59）
         if rate >= 60:
-            tone = color('win')
+            tone = color('winInk')
         elif rate >= 50:
-            tone = color('accent')
+            tone = color('accentInk')
         else:
             tone = color('red')
         rateLabel.setStyleSheet(f"color: {tone}; " + mono(11, bold=True))
@@ -1212,9 +1270,12 @@ class CareerInterface(SeraphineInterface):
             self.__teamMore.setEnabled(False)
             return
 
-        self.teamCount.setText(f'{len(summoners)} 人')
+        shown = min(len(summoners), self.__teamRows)
+        self.teamCount.setText(
+            f'{len(summoners)} 人' if shown == len(summoners)
+            else f'{shown}/{len(summoners)} 人')
         self.__teamMore.setEnabled(True)
-        for summoner in summoners[:5]:
+        for summoner in summoners[:shown]:
             self.teamBox.addWidget(self.__teamRow(summoner))
         self.teamBox.addStretch(1)
 
@@ -1242,8 +1303,8 @@ class CareerInterface(SeraphineInterface):
             f"QPushButton {{ color: {color('text')}; background: transparent;"
             f"  border: 1px solid {color('lineStrong')}; padding: 0 12px;"
             f"  {font(10)} }}"
-            f"QPushButton:hover {{ border-color: {color('brand')};"
-            f"  color: {color('brand')}; }}"
+            f"QPushButton:hover {{ border-color: {color('accentInk')};"
+            f"  color: {color('accentInk')}; }}"
             f"QPushButton:disabled {{ color: {color('textMuted')};"
             f"  border-color: {color('line')}; }}")
 
@@ -1255,9 +1316,9 @@ class CareerInterface(SeraphineInterface):
 
         if chip is not None:
             chip.setStyleSheet(
-                f"QPushButton {{ color: {color('brand')};"
+                f"QPushButton {{ color: {color('accentInk')};"
                 f"  background: {color('brandSoft')};"
-                f"  border: 1px solid {color('brand')}; padding: 0 8px;"
+                f"  border: 1px solid {color('accentInk')}; padding: 0 8px;"
                 f"  {font(10)} }}"
                 f"QPushButton:hover {{ color: {color('red')};"
                 f"  border-color: {color('red')}; }}")
@@ -1269,7 +1330,7 @@ class CareerInterface(SeraphineInterface):
         btn.setStyleSheet(
             f"QPushButton {{ color: {color('textSub')}; background: transparent;"
             f"  border: 1px solid transparent; padding: 0 4px; {font(10)} }}"
-            f"QPushButton:hover {{ color: {color('brand')}; }}"
+            f"QPushButton:hover {{ color: {color('accentInk')}; }}"
             f"QPushButton:disabled {{ color: {color('textMuted')}; }}")
         btn.clicked.connect(slot)
         return btn
@@ -1432,10 +1493,11 @@ class _TeamRow(QWidget):
         self.metaLabel.setStyleSheet(
             f"color: {color('textMuted')}; " + mono(11))
 
+        # 同常用英雄：11px 小字走墨色档
         if self.__rate >= 60:
-            tone = color('win')
+            tone = color('winInk')
         elif self.__rate >= 50:
-            tone = color('accent')
+            tone = color('accentInk')
         else:
             tone = color('red')
 

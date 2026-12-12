@@ -1116,6 +1116,19 @@ class LolClientConnector(QObject):
         return await self.__post("/lol-gameflow/v1/reconnect")
 
     @retry()
+    async def getChallengeTokenCount(self) -> int:
+        """当前挂着的成就代币数量（B5-5：移除前先数，删完就查不到了）
+
+        和 `removeTokens()` 同一个数据源：那边把 `challengeIds` 置空，
+        这边就是读它。
+        """
+        res = await self.__get(
+            "/lol-challenges/v1/summary-player-data/local-player")
+        data = await res.json()
+
+        return len(data.get("challengeIds") or [])
+
+    @retry()
     async def removeTokens(self):
         reference = await self.__get("/lol-chat/v1/me")
         reference = await reference.json()
