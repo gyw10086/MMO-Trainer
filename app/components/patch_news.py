@@ -15,20 +15,19 @@ from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
 from app.common.design_tokens import color, font, mono
 from app.components.base.chip import Chip
 
-# 四类改动统一中性色，靠**文字本身**区分（「英雄」「装备」「经典模式」「系统」）。
+# 四类改动各给一个色相：蓝 / 金 / 绿 / 灰。
 #
-# B1 之前这里是「英雄=红 / 装备=金 / 系统=青」，那套色是跟着旧品牌金走的：
-# `brand` 并入 `accent` 之后，四个角标会变成「一红三蓝」——红还正好撞上「负」的
-# 语义色，比换肤前更难分辨。分类不是状态，Apple 这条线本来就不拿亮色编码分类，
-# 所以这里一次性把 红/绿/蓝/橙 全部让给状态与操作，角标只留中性底 + 文字。
-# 图标留给 B3 的 Chip 组件补；补图标时不用动本表，只需在 Chip 里认 kind。
-# 分类角标是 9px 小字：设计稿 `.tag.cat` 给的是 `--text-secondary`，
-# 而 `neutral`(#6E7585/#8A919C) 当小字是 3.65 / 2.84（深/浅都不达标）。
+# B1 时这里是一刀切的 `neutralInk`（理由是「分类不是状态，不拿亮色编码分类」）。
+# 但列表一屏 21 条、每条都以同一个小灰块开头，扫读时根本认不出这是哪一类 ——
+# 用户明确要求「标签用不同颜色区分」，所以这版按类别上色。
+#
+# 配色仍然只用 `*Soft` 底 + 墨色字（见 `base.style._TONES`），是低饱和的分类色，
+# 不是状态色：红（负/危险）与紫（公告）继续留给状态和公告，别混进来。
 KIND_TONE = {
-    '英雄': 'neutralInk',
-    '装备': 'neutralInk',
-    '经典模式': 'neutralInk',
-    '系统': 'neutralInk',
+    '英雄': 'accent',
+    '装备': 'gold',
+    '经典模式': 'win',
+    '系统': 'neutral',
 }
 
 _ROW_HEIGHT = 44
@@ -110,7 +109,7 @@ class PatchNewsRow(QFrame):
         self.__date.setStyleSheet(f"color: {color('textMuted')}; " + mono(10))
 
         self.__kind = MicroBadge(self.item.get('kind') or '系统',
-                                 KIND_TONE.get(self.item.get('kind'), 'info'), self)
+                                 KIND_TONE.get(self.item.get('kind'), 'neutral'), self)
         self.__kind.setCursor(Qt.ArrowCursor)
 
         self.__title = ElidedLabel(self.item.get('title') or '', self)

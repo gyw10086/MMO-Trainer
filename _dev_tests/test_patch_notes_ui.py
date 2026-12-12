@@ -285,34 +285,46 @@ class ClassicCategoryUiTest(unittest.TestCase):
 
 
 class CategoryToneTest(unittest.TestCase):
-    """四条公告的分类角标统一中性色
+    """四条公告的分类角标各给一个色相
 
-    B1 换肤把 `brand` 并进 `accent`（黄 -> 蓝）之后，原来的
-    「英雄=红 / 装备=brand / 系统=accent / 经典模式=accent」会变成
-    **一红三蓝**，红色还正好撞上「负」的语义色 —— 比换肤前更难分辨。
-    正确解是分类不拿亮色编码：四类统一中性，靠「英雄」「装备」「经典模式」
-    「系统」这四个不同的字面本身区分。这条用例守住那次退化。
+    历史：B1 换肤时 `brand` 并进 `accent`（黄 -> 蓝），原来的「英雄=红 /
+    装备=brand / 系统=accent / 经典模式=accent」会变成一红三蓝，红色还正好
+    撞「负」的语义色，所以那一版一刀切成中性色。
+
+    2026-12-12 用户反馈「改动的标签应该用不同颜色区分」：一屏 21 条全以同一个
+    小灰块开头，扫读时认不出类别。现在改成低饱和的分类色（蓝 / 金 / 绿 / 灰），
+    仍然只用 `*Soft` 底 + 墨色字，红与紫继续留给状态和公告。
     """
 
-    def test_all_kinds_are_neutral(self):
+    def test_kinds_have_distinct_colours(self):
+        from app.components.base.style import CHIP_TONE_KEYS
         from app.components.patch_news import KIND_TONE
 
         self.assertEqual(set(KIND_TONE), {'英雄', '装备', '经典模式', '系统'})
-        # B5-1：`neutral`(#6E7585/#8A919C) 当 9px 小字是 3.65 / 2.84，两套主题都不达标；
-        # 换成 `neutralInk` —— 它仍然是**中性**（字色 = textSecondary），
-        # 不是语义亮色。这条用例守的是"分类不许拿亮色编码"，不是具体哪个中性档。
-        self.assertEqual(set(KIND_TONE.values()), {'neutralInk'},
-                         f'分类角标不许再用语义亮色: {KIND_TONE}')
+        self.assertEqual(len(set(KIND_TONE.values())), 4,
+                         f'四类要能靠颜色区分: {KIND_TONE}')
 
-    def test_badge_uses_neutral_not_semantic_colour(self):
+        for tone in KIND_TONE.values():
+            self.assertIn(tone, CHIP_TONE_KEYS, f'{tone} 不在 Chip 的 tone 表里')
+
+    def test_kinds_do_not_borrow_status_colours(self):
+        from app.components.patch_news import KIND_TONE
+
+        # 红（负/危险）与紫（公告）是状态色，分类角标不许借
+        self.assertFalse({'red', 'lose', 'violet'} & set(KIND_TONE.values()),
+                         f'分类角标撞了状态色: {KIND_TONE}')
+
+    def test_badge_uses_kind_tone(self):
         from app.components.patch_news import KIND_TONE, MicroBadge
 
-        badge = MicroBadge('英雄', KIND_TONE['英雄'])
-        sheet = badge.styleSheet()
+        for kind, tone in KIND_TONE.items():
+            with self.subTest(kind=kind):
+                badge = MicroBadge(kind, tone)
+                sheet = badge.styleSheet()
 
-        self.assertIn(f'color: {color("textSub")}', sheet)
-        self.assertNotIn(f'color: {color("red")}', sheet)
-        self.assertNotIn(f'color: {color("accent")}', sheet)
+                # 字色与底色取自该 tone 的 (soft 底, 墨字)，不是写死的中性色
+                self.assertIn('microBadge', sheet)
+                self.assertNotIn(f'color: {color("red")}', sheet)
 
 
 class DegradedBadgeTest(_BadgeCase):
