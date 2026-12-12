@@ -1,23 +1,23 @@
 GameInfoInterface {
     border: none;
-    background-color: #0A0B0D;
+    background-color: @bg-window@;
 }
 
 SummonersView {
-    border: 1px solid rgb(35, 35, 35);
-    border-radius: 0px;
-    background-color: rgba(255, 255, 255, 0.051);
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+    background-color: @bg-card@;
 }
 
 SummonersGamesView {
-    border-radius: 0px;
-    border: 1px solid rgb(35, 35, 35);
-    background-color: rgba(255, 255, 255, 0.051);
+    border-radius: @r-lg@;
+    border: 1px solid @border@;
+    background-color: @bg-card@;
 }
 
 SummonerInfoView {
-    border-radius: 0px;
-    border: 1px solid rgb(82, 82, 82);
+    border-radius: @r-lg@;
+    border: 1px solid @border-strong@;
     /* background-color: rgba(255, 255, 255, 0.051); */
 }
 
@@ -29,7 +29,7 @@ SummonerName {
     font: bold 13px 'Microsoft YaHei', 'Segoe UI', 'PingFang SC';
     /* text-align: left; */
     padding: 4px 6px 4px 6px;
-    color: white;
+    color: @text-primary@;
     border: none;
     background-color: transparent;
 }
@@ -43,12 +43,12 @@ SummonerName[pressed=true] {
 }
 
 SummonerName:disabled {
-    color: rgba(255, 255, 255, 0.43);
+    color: @text-tertiary@;
     background-color: transparent;
 }
 
 SummonerInfoView>QLabel {
-    color: white;
+    color: @text-primary@;
     font: 12px 'Segoe UI', 'Microsoft YaHei';
 }
 
@@ -56,7 +56,7 @@ SummonerInfoView>SummonerName {
     font: bold 13px 'Microsoft YaHei', 'Segoe UI', 'PingFang SC';
     /* text-align: left; */
     padding: 4px 6px 4px 6px;
-    color: white;
+    color: @text-primary@;
     border: none;
     background-color: transparent;
 }
@@ -68,12 +68,12 @@ SummonerInfoView>#kdaValLabel {
 }
 
 GameTab {
-    border-radius: 0px;
+    border-radius: @r-md@;
     border: 1px solid;
 }
 
 GameTab>QLabel {
-    color: white;
+    color: @text-primary@;
     font: 13px 'Segoe UI', 'Microsoft YaHei';
 }
 
@@ -104,7 +104,7 @@ GameTab>#assists {
 
 Games {
     border: none;
-    border-right: 1px solid rgb(35, 35, 35);
+    border-right: 1px solid @separator@;
     background-color: transparent;
 }
 
@@ -113,7 +113,7 @@ Games[isLast=true] {
 }
 
 Games>#summonerName {
-    color: white;
+    color: @text-primary@;
     font: bold 15px 'Microsoft YaHei', 'Segoe UI';
 }
 
@@ -123,18 +123,18 @@ Games>#summonerName:hover {
 
 Games:hover {
     border: none;
-    border-radius: 0;
-    background-color: rgba(255, 255, 255, 0.0837);
+    border-radius: @r-md@;
+    background-color: @bg-hover@;
 }
 
 Games[isFirst=true]:hover {
     border-top-left-radius: 6px;
     border-bottom-left-radius: 6px;
-    background-color: rgba(255, 255, 255, 0.0837);
+    background-color: @bg-hover@;
 }
 
 Games[isLast=true]:hover {
     border-top-right-radius: 6px;
     border-bottom-right-radius: 6px;
-    background-color: rgba(255, 255, 255, 0.0837);
+    background-color: @bg-hover@;
 }

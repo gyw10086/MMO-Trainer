@@ -1,0 +1,68 @@
+SearchInterface {
+    border: none;
+    background-color: @bg-window@;
+}
+
+/* 结果区不再自带外框：左列表 + 右侧详情各自有边框，外面再套一圈会变双线 */
+GamesView {
+    border: none;
+    background-color: transparent;
+}
+
+/* 搜索空态：设计稿 S6 的虚线框 */
+#searchEmpty {
+    border: 1px dashed @border@;
+    background-color: transparent;
+    border-radius: @r-lg@;
+}
+
+GamesTab {
+    border: none;
+    border-right: 1px solid @separator@;
+    background-color: transparent;
+}
+
+GamesTab>QLabel {
+    color: @text-primary@;
+    font: 12px 'Microsoft YaHei UI', 'Microsoft YaHei';
+}
+
+#emptyLabel {
+    color: @text-tertiary@;
+    font: 12px 'Microsoft YaHei UI', 'Microsoft YaHei';
+}
+
+GameTab {
+    border: 1px solid;
+    border-radius: @r-md@;
+}
+
+/* 选中态不在这里画：`CardWidget.paintEvent()` 不调 `super()`，QSS 的
+   border 根本没有绘制者，`border-width: 3px` 是一条画不出来的规则。
+   选中效果（bg-selected 叠底 + 左色条变 accent）在 `GameTab.paintEvent` 里画，
+   见设计图 `.game-row.sel` / `.game-row.sel .row-bar`。 */
+
+/* 原来这里有一条 `GameTab>QLabel { font: 14px }`：141px 卡片时代的字号。
+   行改成整行之后，真正吃它的是英雄名（内联 12px 粗体，内联优先，所以这条
+   一直在"静默失效"）；而 KDA 那几个 QLabel 被移进 rightCol，已经不是直接
+   子控件，匹配不到。留着只会让以后改字号的人以为改这里有用 —— 删掉。 */
+
+GameTab #kills {
+    font: 12px;
+}
+
+GameTab #slash1 {
+    font: 12px;
+}
+
+GameTab #deaths {
+    font: 12px;
+}
+
+GameTab #slash2 {
+    font: 12px;
+}
+
+GameTab #assists {
+    font: 12px;
+}

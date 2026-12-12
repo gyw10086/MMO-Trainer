@@ -13,10 +13,12 @@ Qt 资源 `:/qfluentwidgets/qss/{theme}/*.qss` 里，项目改不到文件，控
 
 不做：颜色体系、间距、字号 —— 那些在 design_tokens 与各页 qss 里管。
 """
+import os
 import re
 
-from app.common.design_tokens import color
-from app.common.qfluentwidgets import Theme, qconfig, themeColor
+from app.common import qss_tokens
+from app.common.design_tokens import RADIUS_SCALE, color
+from app.common.qfluentwidgets import Theme, qconfig
 from qfluentwidgets.common import style_sheet as _style_sheet
 
 # 只处理 px 值；`border-radius: 50%` 留给圆形指示点
@@ -33,20 +35,94 @@ _SCROLL_AREA = re.compile(r'QScrollArea[^{}]*\{[^}]*\}')
 _installed = False
 
 
-def _hex(color) -> str:
-    return '#%02X%02X%02X' % (color.red(), color.green(), color.blue())
-
-
 def square(qss: str) -> str:
     """把 qss 里的 px 圆角清零，其余原样返回"""
     return _RADIUS_PX.sub(
         lambda m: 'border-radius: 0px' if float(m.group(1)) else m.group(0), qss)
 
 
+#: 圆角吸附梯（与 design_tokens.RADIUS_SCALE 同源）
+_RADIUS_STEPS = tuple(RADIUS_SCALE)
+
+#: 双模式开关：`legacy`（默认，行为与改造前完全一致）/ `token`（吸附到 6 档）
+RADIUS_MODE_ENV = 'MMOT_RADIUS'
+
+
+def radiusMode() -> str:
+    """当前圆角模式。
+
+    B1 起默认 `token`（吸附到 6 档令牌）；`MMOT_RADIUS=legacy` 可退回改造前的
+    全方角，用于二分定位与回滚演练。
+    两种模式**互斥单分支**，绝不允许同时跑（同时跑 = 圆角写 12 又被清 0，
+    现场看起来就像「代码没生效」，架构文档 R2）。
+    """
+    mode = (os.environ.get(RADIUS_MODE_ENV) or 'token').strip().lower()
+
+    return 'legacy' if mode == 'legacy' else 'token'
+
+
+def _snapRadius(px: float) -> int:
+    """单个圆角值吸附规则（照架构文档 2.3 的映射表）：
+
+    | 输入            | 输出 |
+    |-----------------|------|
+    | 0, 2            | 0    |
+    | 3, 4            | 4    |
+    | 5, 6, 7         | 6    |
+    | 8, 9, 10, 11    | 8    |
+    | 12, 14          | 12   |
+    | >= 16           | 16   |
+    | 50% / 999px     | 原样 |
+    """
+    value = float(px)
+
+    if value >= 999:              # 胶囊 / 圆形：这是几何，不是风格
+        return int(round(value))
+
+    # 按架构文档 2.3 给的映射表**逐区间**判定，而不是取最近档：
+    # 表里 5 -> 6、14 -> 12，这两处都不是「四舍五入到最近档」能同时满足的
+    if value < 3:
+        return 0
+
+    if value <= 4:
+        return 4
+
+    if value <= 7:
+        return 6
+
+    if value <= 11:
+        return 8
+
+    if value <= 14:
+        return 12
+
+    return _RADIUS_STEPS[-1]
+
+
+def quantizeRadius(qss: str) -> str:
+    """把任意 px 圆角吸附到令牌 6 档（幂等）
+
+    只处理 `Npx`；`50%` 这种百分数不动（`_RADIUS_PX` 匹配不到）。
+    幂等性：吸附后的值一定落在 {0,4,6,8,12,16,999} 里，再吸一次结果不变 ——
+    所以「resolve 出 12px 之后再 quantize」不会二次漂移。
+    """
+    def replace(match):
+        return f'border-radius: {_snapRadius(float(match.group(1)))}px'
+
+    return _RADIUS_PX.sub(replace, qss)
+
+
 def recolor(qss: str) -> str:
-    """把残留的 Fluent 蓝替换成当前主题色"""
-    color = _hex(themeColor())
-    return _FLUENT_BLUE.sub(color, qss)
+    """把残留的 Fluent 蓝替换成品牌色
+
+    B0 起替代色改从 `design_tokens` 取（不再读运行时可变的 `themeColor()`）。
+    注意：现在取的是 `brand`，它的值**恰好等于** `main.py` 里 `setThemeColor('#E3B23C')`
+    的那个值，所以本批像素不变；B1 把 brand 并进 accent 之后这里自动跟着变蓝，
+    不用再改本文件。
+    """
+    replace = color('brand')
+
+    return _FLUENT_BLUE.sub(replace, qss)
 
 
 def solid(qss: str) -> str:
@@ -69,8 +145,56 @@ def solid(qss: str) -> str:
     return _SCROLL_AREA.sub(replace, qss)
 
 
-def finish(qss: str) -> str:
-    return recolor(solid(square(qss)))
+def finish(qss: str, theme=None) -> str:
+    """qss 收尾管线：令牌替换 -> 圆角闸门 -> 底色补全 -> Fluent 蓝换品牌色
+
+    顺序是硬性的，不能换：
+
+    1. **令牌替换必须最先**（`@r-lg@` -> `12px`）。放到 quantize 之后，
+       legacy 模式下 `@r-lg@` 会先被清成 `0px`，闸门形同虚设。
+    2. 圆角闸门按 `MMOT_RADIUS` 二选一（互斥单分支）：
+       legacy -> `square()`（行为与改造前逐字节一致）
+       token  -> `quantizeRadius()`
+    3. `solid()` / `recolor()` 只认具体的 `#RRGGBB`，必须拿到已经 resolve 的文本。
+
+    `theme` 不传就用运行时主题；浅色 qss 要按浅色调色板解析，
+    否则运行时是深色时会把浅色文件解析成深色值。
+    """
+    if not qss:
+        return qss
+
+    resolved = qss_tokens.resolve(qss, theme)
+
+    if radiusMode() == 'token':
+        return recolor(solid(quantizeRadius(resolved)))
+
+    return recolor(solid(square(resolved)))
+
+
+def qssPathCandidates(name: str, theme=None):
+    """单份优先、双份回退的查找顺序
+
+    B1 起 qss 会逐个从 `qss/{theme}/x.qss` 迁到 `qss/x.qss`（token 化）。
+    先找单份，找到就用；找不到再回退旧的双份 —— 这就是「逐文件迁移的开关」，
+    迁一个文件只影响它自己，没有大爆炸。
+    """
+    return (f'app/resource/qss/{name}.qss',
+            f'app/resource/qss/{_themeName(theme)}/{name}.qss')
+
+
+def qssFileFor(name: str, theme=None) -> str:
+    """实际要读的那一个路径（给 `StyleSheet.path` 与自检断言用）
+
+    都找不到时返回**回退路径**而不是空串：报错信息里要能看见「本来该在哪」。
+    注意 `getStyleSheetFromFile()` 对不存在的文件是静默返回空串（QFile 打开失败、
+    `readAll()` 给 b''），不带任何异常和日志 —— 所以路径必须由这里统一决定，
+    再配一条「18 个成员全部 exists」的断言兜底，否则漏迁一个就是整页裸奔。
+    """
+    for path in qssPathCandidates(name, theme):
+        if os.path.exists(path):
+            return path
+
+    return qssPathCandidates(name, theme)[-1]
 
 
 # 自己那一段的起止标记：组件 qss 会和页面 qss / 弹窗壳 qss 压在同一张样式表上，
@@ -93,14 +217,21 @@ def componentsQss(theme=None) -> str:
     """组件级 qss 字符串（面板 / 战绩行 / 分页条 / 段位卡）
 
     只返回字符串，挂到哪儿由调用方决定 —— 见 `applyTo` 与 `applyGlobal`。
-    """
-    path = f'app/resource/qss/{_themeName(theme)}/components.qss'
+    查找顺序：先单份 `qss/components.qss`（B1b 迁移后的位置），再回退
+    `qss/{theme}/components.qss`（现状）。
 
-    try:
-        with open(path, encoding='utf-8') as f:
-            return f.read()
-    except OSError:
-        return ''
+    **这里必须自己 resolve 一遍**：组件 qss 走的是 `applyTo()` ->
+    `widget.setStyleSheet()`，根本不经过 `StyleSheetBase.content()`，
+    漏了这一步界面上就直接出现 `@bg-card@` 字面量。
+    """
+    for path in qssPathCandidates('components', theme):
+        try:
+            with open(path, encoding='utf-8') as f:
+                return qss_tokens.resolve(f.read(), theme)
+        except OSError:
+            continue
+
+    return ''
 
 
 def applyTo(widget, theme=None, chrome='') -> None:
@@ -198,7 +329,8 @@ def install() -> None:
     original = _style_sheet.StyleSheetBase.content
 
     def content(self, theme=Theme.AUTO):
-        return finish(original(self, theme))
+        # theme 一路透传：浅色 qss 必须按浅色调色板 resolve `@token@`
+        return finish(original(self, theme), theme)
 
     _style_sheet.StyleSheetBase.content = content
 

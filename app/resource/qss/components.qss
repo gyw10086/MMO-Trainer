@@ -1,0 +1,349 @@
+/* 组件级样式：面板 / 战绩行 / 分页条 / 段位卡
+   挂在 QApplication 上，所有页面共用一份，避免每个页面各抄一遍。 */
+
+/* ── 面板壳 ── */
+QFrame[panel="true"] {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+/* 主面板：抬一档底色 + 稍亮的边，配合 Panel.paintEvent 画的四角标 */
+QFrame[panel="true"][primary="true"] {
+    background-color: @bg-elevated@;
+    border: 1px solid @border-strong@;
+    border-radius: @r-lg@;
+}
+
+QWidget[panelHeader="true"] {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid @separator@;
+}
+
+/* B2：面板编号 `[01]` 不再绘制，`QLabel#panelCode` 规则随之删除 */
+
+QLabel#panelTitle {
+    color: @text-primary@;
+}
+
+/* ── 单场行 ── */
+/* 三条表格行（总览战绩 / 逐场记录 / 版本公告）共用一套行样式。
+   原来 [gameRow] [careerRow] [patchRow] 三块**声明逐字相同**，各写一遍；
+   合并成一个分组选择器，改分隔线/悬停色只需要动一处。
+   行高不在这里（career 40 / game 38 或 44 / patch 44，由各自的
+   setFixedHeight 决定，见附录 B）。 */
+QFrame[gameRow="true"],
+QFrame[careerRow="true"],
+QFrame[patchRow="true"] {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid @separator@;
+}
+
+QFrame[gameRow="true"]:hover,
+QFrame[careerRow="true"]:hover,
+QFrame[patchRow="true"]:hover {
+    background-color: @bg-hover@;
+}
+
+QFrame[patchRow="true"][patchRowLast="true"] {
+    border-bottom: none;
+}
+
+/* 生涯 [01] 逐场记录：单行表格，38px 一行 */
+
+/* ── [02] 版本改动行 ── */
+
+/* ── 快捷入口（总览左列底部）── */
+QFrame[quickItem="true"] {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+QFrame[quickItem="true"]:hover {
+    background-color: @bg-hover@;
+    border-color: @border-strong@;
+}
+
+/* ── 列表表头 ── */
+QWidget#rowHeader {
+    background-color: @bg-window@;
+    border: none;
+    border-bottom: 1px solid @separator@;
+}
+
+/* ── 分页条 ── */
+#pager {
+    background-color: @bg-window@;
+    border: none;
+    border-top: 1px solid @separator@;
+    min-height: 24px;
+    max-height: 24px;
+}
+
+QLabel#pagerCur {
+    color: @text-primary@;
+}
+
+QLabel#pagerTotal,
+QLabel#pagerSummary {
+    color: @text-tertiary@;
+}
+
+/* ── 段位卡 ── */
+QFrame[rankCard="true"] {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+QLabel#rankMeta {
+    color: @text-tertiary@;
+}
+
+/* ── 生涯页 ── */
+#careerView {
+    background-color: transparent;
+}
+
+#careerIdentity,
+#careerRecent {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+}
+
+/* ── 状态条（总览） ── */
+#statusBar {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+/* ── 详情浮层 ── */
+#matchDetailShell {
+    background-color: @bg-window@;
+    border: 1px solid @border-strong@;
+    border-radius: @r-lg@;
+}
+
+#matchDetailShell QWidget {
+    background-color: @bg-window@;
+}
+
+#matchDetailShell QLabel {
+    background: transparent;
+    color: @text-primary@;
+}
+
+#matchDetailLoading {
+    background-color: @bg-window@;
+}
+
+/* ═══ 单场对局详情 ═══ */
+/* 标题条与本场之最：设计 `.md-head` 是 `--bg-card` + `--r-lg`。
+   圆角只切四个角，不动卡高 —— 段位卡 / 队伍块早就圆了，只有这两块还是方的 */
+QFrame#matchHead,
+QFrame#bestStrip {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+QLabel#matchTitle {
+    color: @text-primary@;
+    font-family: 'Microsoft YaHei UI', 'Segoe UI', 'Microsoft YaHei';
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QLabel#matchSub {
+    color: @text-tertiary@;
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 10px;
+}
+
+QFrame#teamBlock {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-left: 3px solid @side-blue@;
+    border-radius: @r-lg@;
+}
+
+QFrame#teamBlock[side="red"] {
+    border-left-color: @side-red@;
+}
+
+QWidget#teamBar {
+    border-bottom: 1px solid @separator@;
+}
+
+QLabel#teamLabel {
+    color: @text-tertiary@;
+    font-size: 9px;
+}
+
+/* 队伍条里的数值（塔 / 水晶 / 男爵 / 龙 / 先锋 / 经济 / 伤害 / KDA）原来没有
+   自己的颜色规则，**只靠浮层壳的 `#matchDetailShell QLabel { color: 正文色 }`
+   撑着**。同一份组件在战绩查询页里没有那层壳，于是这些数字落到 Qt 默认
+   palette（深色主题下是近黑的 #091321 压在 #1B1D21 上，等于看不见）。
+   补上自己的颜色，组件不再依赖宿主的壳。壳内取值相同 → 零像素变化。 */
+QLabel#teamValue,
+QLabel#teamStat {
+    color: @text-primary@;
+}
+
+QLabel#squareIcon {
+    background-color: @bg-window@;
+    border: 1px solid @border-strong@;
+}
+
+QLabel#squareIcon[empty="true"] {
+    background-color: @bg-pressed@;
+}
+
+QFrame#champSlot {
+    background-color: @bg-window@;
+    border: 1px solid @border-strong@;
+}
+
+QLabel#champLevel {
+    color: @bg-window@;
+    background-color: @text-primary@;
+}
+
+QLabel#rowName {
+    color: @text-primary@;
+    font-size: 12px;
+    padding: 0;
+    background: transparent;
+}
+
+QLabel#rowName:hover {
+    color: @accent@;
+}
+
+QFrame#summonerRow {
+    border-bottom: 1px solid @separator@;
+    background: transparent;
+}
+
+QFrame#summonerRow[current="true"] {
+    background-color: @gold-soft@;
+}
+
+QLabel#rowGold {
+    color: @gold@;
+}
+
+QFrame#damageBar {
+    background-color: @bar-track@;
+    border: none;
+}
+
+QLabel#bestWho {
+    color: @text-secondary@;
+    font-size: 11px;
+}
+
+QScrollArea#matchScroll,
+QWidget#matchContent {
+    background-color: transparent;
+    border: none;
+}
+
+QFrame#matchDetailView,
+QScrollArea#matchScroll,
+QScrollArea#matchScroll > QWidget {
+    background-color: transparent;
+    border: none;
+}
+
+/* ═══ 弹窗外壳 ═══ */
+QFrame#modalShell {
+    background-color: @bg-window@;
+    border: 1px solid @border-strong@;
+    border-radius: @r-lg@;
+}
+
+QWidget#modalFoot {
+    border-top: 1px solid @separator@;
+}
+
+QFrame#champCell {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+QFrame#champCell:hover {
+    border-color: @accent@;
+    background-color: @bg-pressed@;
+}
+
+QFrame#champBar {
+    background-color: @bar-track@;
+    border: none;
+}
+
+QFrame#teammateRow {
+    border-bottom: 1px solid @separator@;
+    background: transparent;
+}
+
+QFrame#teammateRow:hover {
+    background-color: @bg-hover@;
+}
+
+/* ═══ 三态 ═══ */
+QLabel#stateTitle {
+    color: @text-primary@;
+    font-size: 15px;
+}
+
+QLabel#stateHint {
+    color: @text-tertiary@;
+    font-size: 12px;
+}
+
+QWidget#errorState QLabel#stateTitle {
+    color: @loss@;
+}
+
+/* 行内数字：不写颜色会落到 Qt 默认 palette（这套应用是深色 qss + 浅色 palette），
+   在深底上就是一片看不清的深灰。
+
+   B4b-3：主文字色 -> 次要文字色。设计稿 `.md-row .n`（KDA / 补刀 / 伤害 /
+   参团率 / 评分那一列）给的就是 `--text-secondary`，而名字 `.nm` 不写颜色
+   （= 正文色）。原来整行数字和名字同色，44px 高的行里 7 列数字抢成一团，
+   扫一行分不清"这是谁"和"他打了多少"。改成次要后，行内三级是
+   名字(正文) / 数字(次要) / 段位(弱化) —— 和设计稿一致。
+   经济列 `#rowGold` 仍是金色，它是语义高亮，不参与这个梯度。 */
+QLabel#rowKda,
+QLabel#rowNum,
+QLabel#rowDamage {
+    color: @text-secondary@;
+}
+
+QLabel#rowRank {
+    color: @text-tertiary@;
+}
+
+QLabel#bestKey,
+QLabel#bestWho {
+    color: @text-tertiary@;
+}
+
+QLabel#bestValue {
+    color: @text-primary@;
+}
+
+/* ── 滚动区兜底 ──
+   QScrollArea 的 viewport 默认用浅色 palette 的 Base 绘制，
+   内容比视口矮一点就会露出一条白底，看着像「软件底色是白的」。 */
+QScrollArea,
+QScrollArea > QWidget > QWidget {
+    background-color: @bg-window@;
+    border: none;
+}

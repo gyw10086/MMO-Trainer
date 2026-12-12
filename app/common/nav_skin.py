@@ -1,16 +1,19 @@
 # coding:utf-8
-"""左侧导航的机能风绘制
+"""左侧导航的自绘（选中胶囊 + 主题跟随）
 
 qfluentwidgets 的导航项是自绘的：选中态是一层 6%~10% 白的圆角块，叠在
-#0A0B0D 上只有 #141517，和设计稿的 #262C33 差一档；圆角 5px 也不是机能风。
+#0A0B0D 上只有 #141517，和设计稿的 #262C33 差一档；圆角 5px 也不对。
 库的 qss 只管容器，选中态写死在 paintEvent 里，只能接过来重画。
 
-设计稿实测值（design/shot-s0.png）：
-    容器底色   #0A0B0D   （与页面同色，右侧 1px #1F2329 分割线）
-    悬停       #1F2329
-    选中       #262C33   + 左侧 2×22 强调条 #E3B23C（上下各内缩 8）
-    文字       #9BA3AD   → 选中 / 悬停 #EAECEF
-    分割线     1px #1F2329，左右各内缩 12
+B2 起的样子（设计稿的「选中胶囊」）：
+
+    容器底色   bgSidebar      （右侧 1px 分割线）
+    悬停       bgHover        （圆角 8 的胶囊，左右内缩 8）
+    选中       bgElevated     （同一个胶囊，+ 文字提亮）
+    文字       textSecondary  → 选中 / 悬停 textPrimary
+    分割线     1px separator，左右各内缩 12
+
+**不再有左侧那条 2×22 的强调竖条**（见 `_paint_button` 的说明）。
 
 ## 为什么每一项都要自己铺满底色（别退回"不画就是透明"）
 
@@ -47,19 +50,46 @@ from app.common.design_tokens import color
 # 登记过的导航容器：切主题时要重铺它们的项调色板
 _interfaces = weakref.WeakSet()
 
+#: 追加到 `panel` 样式表末尾的标记（主题切换会重建样式表，靠它避免重复追加）
+_SIDEBAR_MARK = '/* mmot-sidebar */'
+
 
 def _paint_base(painter, rect) -> None:
-    """铺满容器底色
+    """铺满容器底色（侧栏色）
 
     必须不透明：导航项的 `autoFillBackground` 会先垫一层 `QPalette.Window`，
     那层在主题切换后是系统浅灰（见模块头）。这里用实时 `color()` 覆盖掉它。
+
+    **B2 起用 `bgSidebar` 而不是 `bg0`**：原来侧栏和内容区同一个颜色（都是
+    `bgWindow`），4 档灰阶里的 `bgSidebar` 一次都没被用过 —— 侧栏看起来就是
+    「内容区的左边一部分」，只能靠那条 1px 竖线分辨。改成 `bgSidebar` 之后
+    侧栏才真的是一块独立的面，也才谈得上「侧栏贯通到窗口顶」（标题栏左段
+    用同一个色，见 `titlebar_skin`）。
     """
-    painter.fillRect(rect, QColor(color('bg0')))
+    painter.fillRect(rect, QColor(color('bgSidebar')))
 
 
 def _paint_button(self, e):
-    """导航项：不透明容器底色 + 方角选中块 + 左侧强调条（替换库里的 6% 白圆角块）"""
+    """导航项：不透明容器底色 + 圆角选中药丸（替换库里的 6% 白圆角块）
+
+    B2 的改法（设计稿的「选中胶囊」）：
+
+    * 选中 / 悬停都画**圆角 8、左边内缩 8、上下内缩 2** 的胶囊（右侧只让 1px，
+      原因见下面 capsule 那行注释），
+      不再画左侧那条 2×22 强调竖条 —— 竖条是方角时代的机能风装饰，
+      圆角化之后它会在胶囊左边支出一根孤立的直线，看着像画歪了
+    * 内缩**画在 paintEvent 里**，不是改布局 margin：qfluentwidgets 的
+      `scrollLayout` 挂在 `scrollWidget` 上，而 scrollWidget 比面板还宽
+      6px（`NavigationItemLayout` 只把分隔线拉通栏），用 margin 内缩会得到
+      「左 9 右 1」这种不对称的结果（实测）。画的时候就内缩最稳。
+    * 图标因此从项内 19.5 开始（= 胶囊内 11.5），文字从 52 开始
+      （= 胶囊内 44），两者间距仍是 16.5
+
+    侧栏总宽仍是 186，这条不许变。
+    """
     from qfluentwidgets.common.icon import drawIcon
+
+    from app.common.design_tokens import RADIUS
 
     painter = QPainter(self)
     painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
@@ -80,16 +110,23 @@ def _paint_button(self, e):
                and QRect(self.mapToGlobal(QPoint(0, 0)),
                          self.size()).contains(QCursor.pos()))
 
-    if self.isSelected:
-        painter.fillRect(self.rect(), QColor(color('bg3')))
-        # 设计稿：2px 宽、上下各缩 8px，方角
-        painter.fillRect(QRect(0, 8, 2, max(0, self.height() - 16)),
-                         QColor(color('brand')))
-    elif hovered:
-        painter.fillRect(self.rect(), QColor(color('line')))
+    radius = RADIUS['md']
+    # 左边内缩 8，右边只内缩 1：滚动区的 viewport 比面板窄 9px（隐藏的滚动条
+    # 仍然占位），项 rect 的右边缘本来就离面板右缘 9px。再缩 8 会变成
+    # 「左 8 右 17」的偏右胶囊（实测），所以右边只让 1px 给容器的 1px 分割线。
+    capsule = QRectF(self.rect()).adjusted(8, 2, -1, -2)
 
+    if self.isSelected:
+        painter.setBrush(QColor(color('bg3')))
+        painter.drawRoundedRect(capsule, radius, radius)
+    elif hovered:
+        painter.setBrush(QColor(color('bgHover')))
+        painter.drawRoundedRect(capsule, radius, radius)
+
+    # 收起成 48px 图标条时把图标居中：那时项宽只有 32，固定 19.5 会溢出
+    iconX = (self.width() - 16) / 2 if self.isCompacted else 19.5
     drawIcon(self._icon, painter,
-             QRectF(11.5, (self.height() - 16) / 2, 16, 16))
+             QRectF(iconX, (self.height() - 16) / 2, 16, 16))
 
     if self.isCompacted:
         return
@@ -97,7 +134,7 @@ def _paint_button(self, e):
     painter.setFont(self.font())
     painter.setPen(QColor(color('text') if (self.isSelected or hovered)
                           else color('textSub')))
-    painter.drawText(QRectF(44, 0, self.width() - 13 - 44, self.height()),
+    painter.drawText(QRectF(52, 0, self.width() - 52 - 13, self.height()),
                      Qt.AlignVCenter, self.text())
 
 
@@ -147,13 +184,55 @@ def fixItemBackground(interface) -> None:
     from qfluentwidgets.components.navigation.navigation_widget import (
         NavigationWidget)
 
-    background = QColor(color('bg0'))
+    # 和 `_paint_base` 同一个色：项这一层垫的必须是容器色，否则每项会露出
+    # 一块比容器更深/更浅的方块
+    background = QColor(color('bgSidebar'))
 
     for item in interface.findChildren(NavigationWidget):
         palette = item.palette()
         palette.setColor(QPalette.Window, background)
         item.setPalette(palette)
         item.setAutoFillBackground(True)
+
+
+def _syncSidebarColor(interface) -> None:
+    """把滚动区的底色刷成侧栏色
+
+    侧栏真正露脸的那一层不是 `NavigationInterface`，而是它内部 `panel` 里的
+    `scrollArea` —— 库的导航 qss 里有这条：
+
+        QScrollArea, #scrollWidget { background-color: <窗口底色> }
+
+    我们的 `skin.solid()` 又把它改写成 `color('bg0')`（窗口色），所以滚动区
+    永远和内容区一个颜色，侧栏看起来只是「内容区左边的一部分」。
+    这里给滚动区挂一条**自己的**样式表（子控件自己的样式优先于父级的），
+    颜色取 `bgSidebar`，于是侧栏才是一块独立的面，标题栏左段同色就能接上。
+
+    必须在每次切主题后重刷 —— `register()` 把它挂进 `theme.registerPaintRoot`。
+    """
+    panel = getattr(interface, 'panel', None)
+    content = getattr(panel, 'scrollWidget', None) if panel is not None else None
+
+    if content is None:
+        return
+
+    try:
+        # 侧栏真正露脸的那一层是 `panel.scrollWidget`（`QScrollArea` 的 viewport 内容）。
+        # 库的导航 qss 里有 `#scrollWidget { background-color: <窗口底色> }`，
+        # 我们的 `skin.solid()` 又把它改写成 `color('bg0')` —— 所以侧栏一直和
+        # 内容区同色。三条路只有这一条有效（都实测过）：
+        #   · 给 scrollArea（父级）挂样式表 → scrollWidget 不跟着变
+        #   · 在 panel 样式表末尾追加同选择器规则 → 被库重建样式表覆盖
+        #   · 给 scrollWidget 本身挂**带 objectName 选择器**的样式表 → 生效
+        # 用 `QWidget#scrollWidget` 而不是裸声明，避免样式往下渗给每个导航项。
+        css = 'QWidget#scrollWidget { background-color: %s; border: none; }' % color('bgSidebar')
+
+        if content.styleSheet() != css:
+            content.setStyleSheet(css)
+    except RuntimeError:
+        # 控件已销毁
+        pass
+        pass
 
 
 def _syncBaseColors() -> None:
@@ -164,6 +243,9 @@ def _syncBaseColors() -> None:
     """
     for interface in list(_interfaces):
         try:
+            # 顺序不能反：先设滚动区样式（会连带重抛光整棵子树、把子控件的
+            # QPalette 打回系统默认），再重铺项调色板，后做的那个才留得住
+            _syncSidebarColor(interface)
             fixItemBackground(interface)
         except RuntimeError:
             # C++ 对象已经销毁，弱集里还留着一个壳
@@ -184,6 +266,7 @@ def register(interface) -> None:
     from app.common import theme
 
     _interfaces.add(interface)
+    _syncSidebarColor(interface)
     fixItemBackground(interface)
     theme.registerPaintRoot(interface, _syncBaseColors)
 

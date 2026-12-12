@@ -34,8 +34,20 @@ class StyleSheet(StyleSheetBase, Enum):
     TRANSPARENT_BUTTON = 'transparent_button'
 
     def path(self, theme=Theme.AUTO):
-        theme = qconfig.theme if theme == Theme.AUTO else theme
-        return f'app/resource/qss/{theme.value.lower()}/{self.value}.qss'
+        """单份 qss 优先，找不到再回退 `qss/{theme}/x.qss`
+
+        B1b 起 18 份 qss 都迁到平铺的 `app/resource/qss/{name}.qss`（令牌化，
+        一份同时服务深浅主题），所以查找顺序从这里统一决定。
+
+        必须改这个类自己的 `path`，不能用 `skin` 里那套「换掉
+        `StyleSheetBase.path`」的做法：本项目这个枚举**自己定义了 `path`**，
+        基类那份根本不会被调用（B0 那版 patch 一直是空转，实测确认）。
+        反过来也不能给 `path` 挂 property —— 库的 `content()` 是
+        `self.path(theme)` 显式调用，会抛 `'str' object is not callable`。
+        """
+        from app.common import skin
+
+        return skin.qssFileFor(self.value, theme)
 
 
 class ColorChangeable(QObject):

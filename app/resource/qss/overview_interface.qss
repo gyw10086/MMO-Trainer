@@ -6,39 +6,39 @@
 
 /* ── 状态条 ── */
 #statusBar {
-    background-color: #101215;
-    border: 1px solid #1F2329;
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
 }
 
 /* ── 面板壳 ── */
 QFrame[panel="true"] {
-    background-color: #101215;
-    border: 1px solid #1F2329;
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
 }
 
 QWidget[panelHeader="true"] {
     background-color: transparent;
     border: none;
-    border-bottom: 1px solid #1F2329;
+    border-bottom: 1px solid @separator@;
 }
 
-QLabel#panelCode {
-    color: #8D949C;
-}
+/* B2：面板编号 `[01]` 不再绘制，`QLabel#panelCode` 规则随之删除 */
 
 QLabel#panelTitle {
-    color: #EAECEF;
+    color: @text-primary@;
 }
 
 /* ── 单场行 ── */
 QFrame[gameRow="true"] {
     background-color: transparent;
     border: none;
-    border-bottom: 1px solid #16191E;
+    border-bottom: 1px solid @separator@;
 }
 
 QFrame[gameRow="true"]:hover {
-    background-color: #171A1E;
+    background-color: @bg-hover@;
 }
 
 QLabel#rowHero {
@@ -49,43 +49,47 @@ QLabel#rowHero {
 QFrame[rankCard="true"] {
     background-color: transparent;
     border: none;
+    border-radius: @r-lg@;
 }
 
 QLabel#rankMeta {
-    color: #8D949C;
+    color: @text-tertiary@;
 }
 
 /* ── 列表表头 ── */
 QWidget#rowHeader {
-    background-color: #0C0E11;
+    background-color: @bg-window@;
     border: none;
-    border-bottom: 1px solid #1F2329;
+    border-bottom: 1px solid @separator@;
 }
 
 /* ── 分页条 ── */
 #pager {
-    background-color: #0C0E11;
+    /* 分页条贴卡片最底边：底色必须透明 —— 方角色块会把卡片的
+       12px 倒角盖掉，露出一个直角缺口。只留上面那条发丝分隔线。 */
+    background-color: transparent;
     border: none;
-    border-top: 1px solid #1F2329;
+    border-top: 1px solid @separator@;
     min-height: 24px;
     max-height: 24px;
 }
 
 QLabel#pagerCur {
-    color: #EAECEF;
+    color: @text-primary@;
 }
 
 QLabel#pagerTotal,
 QLabel#pagerSummary {
-    color: #8D949C;
+    color: @text-tertiary@;
 }
 
 /* ── 详情浮层 ── */
 #matchDetailShell {
-    background-color: #0A0B0D;
-    border: 1px solid #2C3138;
+    background-color: @bg-window@;
+    border: 1px solid @border-strong@;
+    border-radius: @r-lg@;
 }
 
 #matchDetailLoading {
-    background-color: #0A0B0D;
+    background-color: @bg-window@;
 }

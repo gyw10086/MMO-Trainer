@@ -32,14 +32,14 @@ QScrollArea {
 QLabel#settingLabel {
     font: 33px 'Microsoft YaHei';
     background-color: transparent;
-    color: white;
+    color: @text-primary@;
 }
 
 ColorAnimationFrame {
     border: 1px solid;
-    border-radius: 0px;
+    border-radius: @r-md@;
 }
 
 ModeCheckButtonsGroup>#separator {
-    color: rgb(82, 82, 82);
+    color: @separator@;
 }

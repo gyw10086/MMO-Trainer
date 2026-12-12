@@ -5,11 +5,11 @@ QScrollArea {
 
 QLabel#label1 {
     font: bold 33px 'Microsoft YaHei', 'Segoe UI', ;
-    color: white
+    color: @text-primary@
 }
 
 QLabel#label2,
 QLabel#label3 {
     font: 14px 'Segoe UI', 'Microsoft YaHei';
-    color: rgb(176, 176, 177)
+    color: @text-secondary@
 }

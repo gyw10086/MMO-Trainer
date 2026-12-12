@@ -17,29 +17,29 @@ BuildInterface {
 
 ChampionTitleBar {
     border: 1px solid;
-    border-radius: 0px;
+    border-radius: @r-lg@;
 }
 
 
 BuildWidgetBase {
-    border: 1px solid rgb(60, 60, 60);
-    border-radius: 0px;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
 }
 
 
 #titleLabel {
     font: bold 22px 'Microsoft YaHei', 'Segoe UI';
-    color: white
+    color: @text-primary@
 }
 
 #subtitleLabel {
     font: bold 17px 'Microsoft YaHei', 'Segoe UI';
-    color: white
+    color: @text-primary@
 }
 
 #bodyLabel {
     font: 13px 'Segoe UI', 'Microsoft YaHei';
-    color: white
+    color: @text-primary@
 }
 
 #boldBodyLabel {
@@ -49,18 +49,18 @@ BuildWidgetBase {
 
 #grayBodyLabel {
     font: 13px 'Segoe UI', 'Microsoft YaHei';
-    color: rgb(148, 148, 148);
+    color: @text-secondary@;
 }
 
 #separatorLine {
-    color: rgb(80, 80, 80);
+    color: @separator@;
 }
 
 SkillIcon {
     padding: 0px, 0px, 0px, 0px;
     font: bold 12px 'Segoe UI', 'Microsoft YaHei';
-    border: 1px solid rgb(60, 60, 60);
-    border-radius: 0px;
+    border: 1px solid @border@;
+    border-radius: @r-sm@;
 }
 
 SkillIcon[type=main] {
@@ -68,33 +68,33 @@ SkillIcon[type=main] {
 }
 
 SkillIcon[name=Q] {
-    color: rgb(67, 175, 253);
-    border-color: rgba(67, 175, 253, 0.5);
-    background-color: rgba(67, 175, 253, 0.095);
+    color: @accent@;
+    border-color: @accent@;
+    background-color: @accent-soft@;
 }
 
 SkillIcon[name=W] {
-    color: rgb(0, 255, 208);
-    border-color: rgba(0, 255, 208, 0.5);
-    background-color: rgba(0, 255, 208, 0.095);
+    color: @side-blue@;
+    border-color: @side-blue@;
+    background-color: @side-blue-soft@;
 }
 
 SkillIcon[name=E] {
-    color: rgb(255, 157, 52);
-    border-color: rgba(255, 157, 52, 0.5);
-    background-color: rgba(255, 157, 52, 0.095);
+    color: @warn@;
+    border-color: @warn@;
+    background-color: @warn-soft@;
 }
 
 SkillIcon[name=R] {
-    color: white;
-    background-color: rgb(83, 131, 232);
+    color: @text-on-accent@;
+    background-color: @accent@;
 }
 
 PerksSummaryWidget {
-    border-radius: 0px;
+    border-radius: @r-md@;
 }
 
 PerksSummaryWidget[selected=true] {
     border: 2px solid --ThemeColorDark1;
-    border-radius: 0px;
+    border-radius: @r-md@;
 }

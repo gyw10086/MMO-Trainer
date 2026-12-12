@@ -10,8 +10,8 @@ from qasync import QApplication, QEventLoop
 import asyncio
 import sys
 from app.common.config import cfg, VERSION, BETA
-from app.common import skin
-from app.common import theme
+from app.common import motion, skin, theme
+from app.common.design_tokens import color
 from app.view.main_window import MainWindow
 
 
@@ -54,9 +54,12 @@ def main():
     # 走统一入口: 此时还没有可见窗口, 冻结重绘那段自然空转
     theme.applyTheme(cfg.get(cfg.themeMode))
 
-    # 机能黄作为固定品牌色: 不写进配置, 免得用户在设置里改过一次之后,
-    # 每次启动都带着旧色; 需要换肤时改这里一处即可
-    setThemeColor('#E3B23C', save=False)
+    # 品牌色从令牌层取（B1：机能黄 -> Apple 蓝）。不写进配置, 免得用户在设置里
+    # 改过一次之后每次启动都带着旧色; 需要换肤时改 design_tokens 一处即可
+    setThemeColor(color('accent'), save=False)
+
+    # 无障碍「显示动画」开关: 只在启动读一次（不轮询），关闭时动效层零动画
+    motion.syncFromSystem()
 
     # 库内部控件的圆角/蓝色只能从 qss 出口后处理, 必须在建窗口前装好
     skin.install()

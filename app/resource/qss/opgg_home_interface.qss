@@ -1,0 +1,10 @@
+#titleLabel {
+    font: bold 28px 'Microsoft YaHei', 'Segoe UI';
+    color: @text-primary@;
+}
+
+HomeInterface {
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+    background-color: @bg-card@;
+}

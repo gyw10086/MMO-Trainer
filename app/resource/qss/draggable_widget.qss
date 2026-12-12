@@ -1,0 +1,20 @@
+DraggableItem {
+    border: 1px solid @border@;
+    border-radius: @r-lg@
+}
+
+/* 路径选择弹窗的行：规范 3.9 要 radiusMd（8），不是全局的 r-lg（12）。
+   只压 `PathTabItem` 这一个子类，别把别的可拖列表一起改了。 */
+PathTabItem {
+    border-radius: @r-md@
+}
+
+DraggableItem>QLabel {
+    font: 14px 'Segoe UI', 'Microsoft YaHei'
+}
+
+ItemsDraggableWidget {
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+    background-color: @bg-card@;
+}

@@ -1,0 +1,5 @@
+WaitingInterface {
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+    background-color: @bg-card@;
+}

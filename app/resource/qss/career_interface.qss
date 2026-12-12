@@ -1,0 +1,30 @@
+/* 生涯页：只写本页独有部分，面板/行/分页条在 components.qss */
+
+#careerView {
+    background-color: transparent;
+}
+
+#careerAvatar {
+    background-color: @bg-input@;
+    border: 1px solid @border-strong@;
+}
+
+#careerIdentity {
+    background-color: @bg-elevated@;
+    border: 1px solid @border-strong@;
+    border-radius: @r-lg@;
+}
+
+#careerRecent {
+    background-color: @bg-card@;
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+}
+
+QLabel#careerName {
+    color: @text-primary@;
+}
+
+QLabel#careerTag {
+    color: @text-tertiary@;
+}

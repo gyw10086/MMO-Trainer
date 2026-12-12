@@ -1,0 +1,11 @@
+#scrollArea {
+    border: 1px solid @border@;
+    border-radius: @r-lg@;
+    background-color: @bg-card@;
+}
+
+#scrollWidget {
+    border: none;
+    border-radius: @r-lg@;
+    background-color: transparent
+}

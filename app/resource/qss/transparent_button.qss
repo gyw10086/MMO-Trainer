@@ -1,8 +1,8 @@
 TransparentButton {
-    color: white;
+    color: @text-primary@;
     background: none;
     border: none;
-    border-radius: 0px;
+    border-radius: @r-md@;
 
     padding: 6px 6px 8px 6px;
     outline: none;
@@ -13,30 +13,30 @@ TransparentButton[selected=true] {
     font-weight: bold;
     background: none;
     border: none;
-    border-radius: 0px;
+    border-radius: @r-md@;
 
     padding: 6px 6px 6px 6px;
     outline: none;
 }
 
 TransparentButton:hover {
-    background-color: rgba(255, 255, 255, 9);
+    background-color: @bg-hover@;
     border: none;
 }
 
 TransparentButton:pressed {
-    color: rgba(255, 255, 255, 0.786);
-    background-color: rgba(255, 255, 255, 6);
+    color: @text-secondary@;
+    background-color: @bg-pressed@;
     border: none;
 }
 
 PrimaryButton {
-    color: black;
+    color: @text-primary@;
     background-color: --ThemeColorPrimary;
     border: 1px solid --ThemeColorLight1;
     border-bottom: 1px solid --ThemeColorLight2;
     font: 13px 'Segoe UI', 'Microsoft YaHei';
-    border-radius: 0px;
+    border-radius: @r-md@;
 }
 
 PrimaryButton:hover {
@@ -46,7 +46,7 @@ PrimaryButton:hover {
 }
 
 PrimaryButton:pressed {
-    color: rgba(0, 0, 0, 0.63);
+    color: @text-secondary@;
     background-color: --ThemeColorDark2;
     border: 1px solid --ThemeColorDark2;
 }

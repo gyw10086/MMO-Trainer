@@ -1,5 +1,5 @@
 #titleLabel {
-    color: black;
+    color: @text-primary@;
     font: bold 18px 'Microsoft YaHei', 'Segoe UI';
 }
 
@@ -10,7 +10,7 @@
 #abilityHasteLabel,
 #tenacityLabel,
 #descriptionLabel {
-    color: black;
+    color: @text-primary@;
     font: 14px 'Microsoft YaHei', 'Segoe UI';
 }
 
@@ -31,6 +31,6 @@
 }
 
 #descriptionLabel {
-    border-top: 1px solid rgba(0, 0, 0, 80);
-    padding-top: 10px;
+    border-top: 1px solid @separator@;
+    margin-top: 10px;
 }
