@@ -54,19 +54,29 @@ def runAsync(coro):
 
 
 def testStripDynamic():
-    """格数跟着场次走，宽度跟着格数走"""
+    """格子至少 20 格（没打的留空槽），超过 20 场跟着长
+
+    2026-12-12 对齐设计稿 `.form-seq .q` 之后，一格是 11 宽 + 3 间隔；
+    20 格是基准宽度，配置改成 30 场时不能只画 20 格。
+    """
     from app.view.career_interface import ResultStrip
+
+    unit = ResultStrip.CELL_W + ResultStrip.GAP
+    gap = ResultStrip.GAP
+    base = ResultStrip.MIN_CELLS
 
     strip = ResultStrip()
 
     strip.setResults([True] * 30)
-    check('30 场 → 30 格宽', strip.width() == 30 * 10 - 2, strip.width())
+    check('30 场 → 30 格宽', strip.width() == 30 * unit - gap, strip.width())
 
     strip.setResults([True] * 8)
-    check('8 场 → 8 格宽', strip.width() == 8 * 10 - 2, strip.width())
+    check('8 场 → 仍按 20 格宽（空槽补齐）',
+          strip.width() == base * unit - gap, strip.width())
 
     strip.setResults([])
-    check('空列表仍有最小宽度（不会塌成 0）', strip.width() > 0, strip.width())
+    check('空列表仍是 20 格宽（不会塌成 0）',
+          strip.width() == base * unit - gap, strip.width())
 
     strip.close()
 

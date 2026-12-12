@@ -172,9 +172,15 @@ class RankCard(QFrame):
 
         self.__bar = QFrame(self)
         self.__bar.setObjectName('rankBar')
-        self.__bar.setFixedHeight(3)
+        # 设计稿 `.rc-bar` 是 5px，并在 50% 处有一条竖向刻度（`.rc-bar::after`），
+        # 读 LP 时能一眼看出「过半没有」；3px 的条子塞不下刻度
+        self.__bar.setFixedHeight(5)
         self.__barFill = QFrame(self.__bar)
         self.__barFill.setObjectName('rankBarFill')
+        self.__barTick = QFrame(self.__bar)
+        self.__barTick.setObjectName('rankBarTick')
+        self.__barTick.setStyleSheet(
+            f'background: {color("borderStrong")}; border: none;')
 
         self.__meta = QLabel('', self)
         self.__meta.setObjectName('rankMeta')
@@ -307,7 +313,9 @@ class RankCard(QFrame):
         pct = 0 if tier == '未定级' else max(3, min(100, lp))
         self.__barFill.setStyleSheet(
             f'background: {colorHex}; border: none;')
-        self.__barFill.setGeometry(0, 0, max(2, int(self.__bar.width() * pct / 100)), 3)
+        self.__barFill.setGeometry(0, 0, max(2, int(self.__bar.width() * pct / 100)),
+                                   self.__bar.height())
+        self.__barTick.setGeometry(self.__bar.width() // 2, 0, 1, self.__bar.height())
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -317,7 +325,9 @@ class RankCard(QFrame):
             text = self.__lp.text().replace(' LP', '')
             lp = int(text) if text.isdigit() else 0
         self.__barFill.setGeometry(
-            0, 0, max(2, int(self.__bar.width() * max(3, min(100, lp)) / 100)), 3)
+            0, 0, max(2, int(self.__bar.width() * max(3, min(100, lp)) / 100)),
+            self.__bar.height())
+        self.__barTick.setGeometry(self.__bar.width() // 2, 0, 1, self.__bar.height())
 
 
 class RankLine(QWidget):

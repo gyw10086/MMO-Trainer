@@ -275,7 +275,11 @@ def testModeSwitch():
           len(page.currentGames))
     check('拉的是单双队列', calls and calls[0][1] == (420,), calls)
     check('列表里是这 20 场', len(page.filtered) == 20, len(page.filtered))
-    check('胜负色块跟到 20 格', page.strip.width() == 20 * 10 - 2,
+    from app.view.career_interface import ResultStrip
+
+    unit = ResultStrip.CELL_W + ResultStrip.GAP
+    check('胜负色块跟到 20 格',
+          page.strip.width() == 20 * unit - ResultStrip.GAP,
           page.strip.width())
     check('近况文案是近 20 场',
           page.statRecent.label.text() == '近 20 场',

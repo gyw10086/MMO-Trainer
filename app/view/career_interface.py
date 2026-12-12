@@ -23,7 +23,7 @@ from qasync import asyncSlot
 
 from app.common.config import cfg
 from app.common.logger import logger
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.icons import Icon
 from app.common.qfluentwidgets import (IndeterminateProgressRing,
                                        ToolButton, InfoBar, InfoBarPosition)
@@ -65,23 +65,32 @@ class TagLineLabel(QLabel):
 class ResultStrip(QWidget):
     """胜负序列：一格一场，从左到右由旧到新
 
-    格数跟着实际场次走 —— 原来是写死 20 格 + `[-20:]`，配置把对局数量改成
-    30 场时就会出现「近 30 场」配 20 个格子的矛盾。
+    对齐设计稿 `.form-seq .q`：**11x24 的竖条**、间隔 3、半透明的胜/负底 + 同色
+    细描边，未打的场次是空槽。原来这里是 8x8 的实心方块（胜绿满色、负红满色），
+    在深色底上一排荧光点，比稿子扎眼得多，方块尺寸也和逐场行首的 2px 胜负色条
+    不是一个语汇。
+
+    格数：**至少 20 格**（没打的留空槽），数据超过 20 场时跟着长 —— 宽度按实际
+    场次算会让「近况带」右侧随数据长短伸缩，翻页/换人时整条都在跳；但配置把对局
+    数量改成 30 场时又不能只画 20 格（原来的 bug 是「近 30 场」配 20 个格子）。
     """
 
-    CELL = 8
-    GAP = 2
+    CELL_W = 11
+    CELL_H = 24
+    GAP = 3
+    MIN_CELLS = 20
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.__results = []
-        self.setFixedHeight(self.CELL)
-        # 布局里加了 stretch，sizeHint 会被压成 0，宽度必须自己钉住
+        self.setFixedHeight(self.CELL_H)
         self.__fitWidth()
 
+    def __cells(self) -> int:
+        return max(self.MIN_CELLS, len(self.__results))
+
     def __fitWidth(self):
-        count = max(1, len(self.__results))
-        self.setFixedWidth(count * (self.CELL + self.GAP) - self.GAP)
+        self.setFixedWidth(self.__cells() * (self.CELL_W + self.GAP) - self.GAP)
 
     def setResults(self, results):
         self.__results = list(results or [])
@@ -92,20 +101,35 @@ class ResultStrip(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)
 
-        win = QColor(color('win'))
-        lose = QColor(color('red'))
-        muted = QColor(color('textMuted'))
-        track = QColor(color('bg3'))
+        winBg = QColor(withAlpha(color('win'), 0x80))
+        winEdge = QColor(withAlpha(color('win'), 0xA6))
+        loseBg = QColor(withAlpha(color('red'), 0x73))
+        loseEdge = QColor(withAlpha(color('red'), 0x99))
+        emptyBg = QColor(color('bgCard'))
+        emptyEdge = QColor(color('border'))
 
-        for i in range(20):
-            x = i * (self.CELL + self.GAP)
-            if i < len(self.__results):
-                result = self.__results[i]
-                fill = muted if result is None else (win if result else lose)
+        for i in range(self.__cells()):
+            x = i * (self.CELL_W + self.GAP)
+
+            if i < len(self.__results) and self.__results[i] is not None:
+                if self.__results[i]:
+                    bg, edge = winBg, winEdge
+                else:
+                    bg, edge = loseBg, loseEdge
             else:
-                fill = track
+                bg, edge = None, emptyEdge
 
-            painter.fillRect(x, 0, self.CELL, self.CELL, fill)
+            # 画法照 CSS 的顺序：先铺不透明底，再铺**一层**半透明填充，
+            # 最后画 1px 半透明边。不能先铺边色再内缩填底 —— 那样内缩区会
+            # 叠两层半透明（0.6 + 0.45 → 视觉上 0.78），红绿立刻变得很实。
+            painter.fillRect(x, 0, self.CELL_W, self.CELL_H, emptyBg)
+            if bg is not None:
+                painter.fillRect(x + 1, 1, self.CELL_W - 2, self.CELL_H - 2, bg)
+
+            painter.fillRect(x, 0, self.CELL_W, 1, edge)
+            painter.fillRect(x, self.CELL_H - 1, self.CELL_W, 1, edge)
+            painter.fillRect(x, 0, 1, self.CELL_H, edge)
+            painter.fillRect(x + self.CELL_W - 1, 0, 1, self.CELL_H, edge)
 
 
 class _Stat(QWidget):
