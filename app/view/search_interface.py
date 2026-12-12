@@ -13,7 +13,7 @@ from PyQt5.QtGui import QColor, QPainter
 
 from ..common.logger import logger
 from ..common.qfluentwidgets import (PushButton, ToolButton, InfoBar, InfoBarPosition,
-                                     IndeterminateProgressRing, ComboBox)
+                                     IndeterminateProgressRing, ComboBox, IconWidget)
 
 from app.common.design_tokens import color, font, mono
 from app.common import favorites, theme
@@ -666,29 +666,31 @@ class SearchEmptyState(_StateBase):
         self.__historyBox.setVisible(True)
         head = QLabel('最近查询')
         theme.styled(head,
-                     lambda: f"color: {color('textMuted')}; " + mono(9))
+                     lambda: f"color: {color('textMuted')}; " + font(10))
         self.__history.addWidget(head)
 
         for name in names:
             btn = QPushButton(name)
-            btn.setFixedHeight(22)
+            btn.setFixedHeight(24)
             btn.setCursor(Qt.PointingHandCursor)
+            # 苹果的「标签」是填充胶囊，不是描边圆角矩形
             theme.styled(btn, lambda: (
-                f"QPushButton {{ color: {color('textSub')}; background: transparent;"
-                f"  border: 1px solid {color('lineStrong')}; padding: 0 8px; {font(10)} }}"
-                f"QPushButton:hover {{ color: {color('brand')};"
-                f"  border-color: {color('brand')}; }}"))
+                f"QPushButton {{ color: {color('textSub')}; background: {color('chipBg')};"
+                f"  border: none; border-radius: 12px; padding: 0 10px; {font(10)} }}"
+                f"QPushButton:hover {{ color: {color('text')};"
+                f"  background: {color('hover')}; }}"))
             btn.clicked.connect(lambda _, n=name: self.picked.emit(n))
             self.__history.addWidget(btn)
 
         clear = QPushButton('清空')
-        clear.setFixedHeight(22)
+        clear.setFixedHeight(24)
         clear.setCursor(Qt.PointingHandCursor)
+        # 清空是文字按钮：不描边、不画虚线框（虚线框是原型稿的标记，不该进成品）
         theme.styled(clear, lambda: (
             f"QPushButton {{ color: {color('textMuted')}; background: transparent;"
-            f"  border: 1px dashed {color('lineStrong')}; padding: 0 8px; {font(10)} }}"
+            f"  border: none; border-radius: 12px; padding: 0 10px; {font(10)} }}"
             f"QPushButton:hover {{ color: {color('red')};"
-            f"  border-color: {color('red')}; }}"))
+            f"  background: {color('hover')}; }}"))
         clear.clicked.connect(self.__clearHistory)
         self.__history.addWidget(clear)
 
@@ -752,12 +754,13 @@ class SearchInterface(SeraphineInterface):
         self.searchButton = QPushButton('查询')
         self.searchButton.setFixedSize(72, 40)
         self.searchButton.setCursor(Qt.PointingHandCursor)
+        # 苹果的按钮是「圆角 10 的实色块」，hover 只是把同一块蓝压一点，
+        # 不该跳成橙色（那是机能黄时代留下的）
         theme.styled(self.searchButton, lambda: (
             f"QPushButton {{ color: {color('textOnBrand')}; background: {color('brand')};"
-            f"  border: 1px solid {color('brand')}; {font(12, bold=True)} }}"
-            f"QPushButton:hover {{ background: {color('gold')};"
-            f"  border-color: {color('gold')}; }}"
-            f"QPushButton:pressed {{ background: {color('gold')}; }}"))
+            f"  border: none; border-radius: 10px; {font(12, bold=True)} }}"
+            f"QPushButton:hover {{ background: {color('brandMuted')}; }}"
+            f"QPushButton:pressed {{ background: {color('brandMuted')}; }}"))
         self.searchButton.clicked.connect(self.searchLineEdit.searchButton.click)
         # 输入框自带一个放大镜按钮，我们已经在右侧放了「查询」，两个会打架
         self.searchLineEdit.searchButton.setVisible(False)
@@ -766,12 +769,12 @@ class SearchInterface(SeraphineInterface):
         self.careerButton.setFixedHeight(40)
         self.careerButton.setEnabled(False)
         self.careerButton.setCursor(Qt.PointingHandCursor)
+        # 次级按钮不画边框：苹果的「次级」靠底色和字色区分，描边是 Windows 味
         theme.styled(self.careerButton, lambda: (
             f"QPushButton {{ color: {color('textSub')}; background: transparent;"
-            f"  border: 1px solid {color('lineStrong')}; padding: 0 12px; {font(11)} }}"
-            f"QPushButton:hover {{ color: {color('brand')}; border-color: {color('brand')}; }}"
-            f"QPushButton:disabled {{ color: {color('textMuted')};"
-            f"  border-color: {color('line')}; }}"))
+            f"  border: none; border-radius: 10px; padding: 0 14px; {font(11)} }}"
+            f"QPushButton:hover {{ color: {color('text')}; background: {color('hover')}; }}"
+            f"QPushButton:disabled {{ color: {color('textMuted')}; background: transparent; }}"))
 
         # 关注 / 已关注：名单在右侧侧栏常驻展示近况（语义同生涯页那个按钮）
         self.followButton = PushButton('关注')
@@ -784,11 +787,19 @@ class SearchInterface(SeraphineInterface):
         self.followButton.setToolTip('加入「我的关注」，右侧侧栏一眼看到他的近况')
         theme.styled(self.followButton, lambda: (
             f"QPushButton {{ color: {color('textSub')}; background: transparent;"
-            f"  border: 1px solid {color('lineStrong')}; padding: 0 8px; {font(11)} }}"
-            f"QPushButton:hover {{ color: {color('brand')}; border-color: {color('brand')}; }}"))
+            f"  border: none; border-radius: 10px; padding: 0 10px; {font(11)} }}"
+            f"QPushButton:hover {{ color: {color('text')}; background: {color('hover')}; }}"))
 
         self.filterComboBox.setFixedSize(96, 40)
         self.filterComboBox.setEnabled(False)
+        # 下拉同样用填充块，不再描边：搜索条里已经有输入框这一块，
+        # 再叠一层 1px 边框会显得三层线挤在一起
+        theme.styled(self.filterComboBox, lambda: (
+            f"ComboBox {{ background: {color('bgCard')}; border: none;"
+            f"  border-radius: 10px; padding: 0 10px; {font(11)} }}"
+            f"ComboBox:hover {{ background: {color('hover')}; }}"
+            f"ComboBox:disabled {{ background: {color('bgCard')};"
+            f"  color: {color('textMuted')}; }}"))
 
         StyleSheet.SEARCH_INTERFACE.apply(self)
 
@@ -842,32 +853,45 @@ class SearchInterface(SeraphineInterface):
         return head
 
     def __buildSearchBar(self) -> QWidget:
-        """整条搜索框：放大镜 + 输入 + 提示 + 查询 + 生涯 + 关注 + 模式筛选"""
+        """搜索区：左边一块浅填充的输入框，右边是浮在页面上的动作按钮
+
+        苹果的搜索条不是「一个带边框的大盒子把按钮都装进去」：输入框自己是
+        一块浅填充的圆角块（10px），动作按钮直接落在页面底色上，中间留 8px。
+        原来整条一个 1px 边框的大框、按钮贴着输入框右缘，看上去像一堆控件
+        被塞进了同一个盒子 —— 也正是截图里圈出来的那一块。
+        """
+        # 外层保持 QFrame：_dev_tests/test_follow_sidebar_sync.py 按
+        # findChild(QFrame, 'searchBar') 找这条，别改成别的类型
         bar = QFrame()
         bar.setObjectName('searchBar')
         bar.setFixedHeight(40)
-        theme.styled(bar, lambda: (
-            f"QFrame#searchBar {{ background: {color('bg1')};"
-            f"  border: 1px solid {color('line')}; }}"))
 
-        glyph = QLabel('⌕')
-        glyph.setFixedWidth(16)
-        glyph.setAlignment(Qt.AlignCenter)
-        theme.styled(glyph,
-                     lambda: f"color: {color('textMuted')}; " + mono(16))
+        field = QFrame(bar)
+        field.setObjectName('searchField')
+        field.setFixedHeight(40)
+        theme.styled(field, lambda: (
+            f"QFrame#searchField {{ background: {color('bgCard')};"
+            f"  border: none; border-radius: 10px; }}"))
+
+        # 放大镜用真图标：原来是字符 '⌕'（U+2315 电话录音符号），不同字体下
+        # 长得完全不一样，圆头也不像放大镜
+        glyph = IconWidget(Icon.SEARCH, field)
+        glyph.setFixedSize(16, 16)
+
+        fieldRow = QHBoxLayout(field)
+        fieldRow.setContentsMargins(12, 0, 12, 0)
+        fieldRow.setSpacing(8)
+        fieldRow.addWidget(glyph)
+        fieldRow.addWidget(self.searchLineEdit, 1)
+        fieldRow.addWidget(self.searchHint)
 
         row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 0, 6, 0)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
-        row.addWidget(glyph)
-        row.addWidget(self.searchLineEdit, 1)
-        row.addWidget(self.searchHint)
+        row.addWidget(field, 1)
         row.addWidget(self.searchButton)
         row.addWidget(self.careerButton)
         row.addWidget(self.followButton)
-
-        # 下拉框跟着 40px 的条走，单独包一层免得被 QSS 的圆角/内边距带偏
-        self.filterComboBox.move(0, 0)
         row.addWidget(self.filterComboBox)
         return bar
 
