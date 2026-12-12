@@ -1,5 +1,5 @@
 # coding:utf-8
-"""标题栏配色（分两段：侧栏那一段用侧栏色）
+"""标题栏配色（整条一个颜色）
 
 qfluentwidgets 的 `TitleBar.paintEvent` 自己画背景：
 
@@ -10,20 +10,18 @@ qfluentwidgets 的 `TitleBar.paintEvent` 自己画背景：
 透出来的是窗口那一层黑，实测 (0,0,0)。qss 的 `QWidget#titleBar` 也盖不住，
 因为自绘在 super() 之后又刷了一遍。
 
-## 为什么要分两段画
+## 为什么整条一个颜色
 
-macOS 的侧栏一直顶到窗口上边缘，标题栏只存在于右侧内容区上方 —— 视觉上是
-「一块侧栏 + 一块内容」，不是「一条横带切过侧栏」。原来整条标题栏一个颜色时：
+B2 收尾时试过「侧栏那一段用侧栏色」，让侧栏看起来一直顶到窗口上沿（macOS
+那种）。但侧栏色比窗口色亮 7 级，深色主题下左上角就是一块明显偏亮的灰，
+标题栏像被切了一刀 —— 实测用户第一反应就是「这里颜色有差异，不好看」。
+浅色下两种色只差 4 级，本来就看不出来。
 
-    浅色：标题栏 #F1F2F4 压在 #E9EBEE 的侧栏上 → 顶部一条浅带横切侧栏
-    深色：差 7 级，不明显但仍有缝
+所以现在整条统一用 `bgWindow`：标题栏与内容区同色，侧栏从 y=40 才开始，
+视觉上仍是「侧栏 + 内容」两块，但标题栏不再横切过去。
 
-B2 收尾时改成两段，两行 `drawRect`：`x < 侧栏宽` 用 `bgSidebar`，
-其余用 `bgWindow`，并在侧栏右缘补 1px 竖分隔线让那条线一直贯通到窗口顶端。
-高度仍是 40px（`main_window.TITLE_BAR_H`），拖拽区域不变。
-
-底色/分隔线走 `color()`, 不再写死 —— 浅色主题下原来那条 #0E1012 会变成
-一道压在页面顶上的黑边。
+高度仍是 40px（`main_window.TITLE_BAR_H`），拖拽区域不变。底色/分隔线走
+`color()`，不再写死。
 """
 from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtGui import QColor, QPainter
@@ -31,35 +29,6 @@ from PyQt5.QtGui import QColor, QPainter
 from app.common.design_tokens import color
 
 _installed = False
-
-#: 侧栏宽度兜底值：拿不到 `navigationInterface` 时用（和 `setExpandWidth(186)` 同源）
-_SIDEBAR_FALLBACK = 186
-
-
-def sidebarWidth(titleBar) -> int:
-    """当前侧栏宽度（导航收起时是 48，展开 186）
-
-    直接问主窗口的 `navigationInterface`，不写死 186 —— 窗口窄到 <1180 时
-    导航会收成 48px 图标条，那时标题栏的左段也要跟着变窄，否则会多出一条
-    属于"已经不存在的侧栏"的色块。
-
-    另外还夹到 `panel.expandWidth`：建窗口期间导航可能短暂是 322（库的默认
-    展开宽），不夹一下标题栏会先画一条 322 宽的侧栏色。
-    """
-    window = titleBar.window()
-    nav = getattr(window, 'navigationInterface', None)
-
-    if nav is None:
-        return _SIDEBAR_FALLBACK
-
-    try:
-        panel = getattr(nav, 'panel', None)
-        cap = getattr(panel, 'expandWidth', _SIDEBAR_FALLBACK)
-
-        return max(0, min(nav.width(), cap or _SIDEBAR_FALLBACK, titleBar.width()))
-    except RuntimeError:
-        # 窗口正在销毁
-        return _SIDEBAR_FALLBACK
 
 
 def _paint(self, event):
@@ -70,24 +39,11 @@ def _paint(self, event):
     painter = QPainter(self)
     painter.setPen(Qt.NoPen)
 
-    left = sidebarWidth(self)
     width, height = self.width(), self.height()
 
-    # 左段：侧栏色（视觉上侧栏贯通到窗口顶）
-    if left > 0:
-        painter.setBrush(QColor(color('bgSidebar')))
-        painter.drawRect(QRect(0, 0, left, height - 1))
-
-    # 右段：窗口色
-    if left < width:
-        painter.setBrush(QColor(color('bgWindow')))
-        painter.drawRect(QRect(left, 0, width - left, height - 1))
-
-    # 侧栏右缘那条 1px 竖线：nav_skin 只在导航自己的 rect 里画，标题栏这一段
-    # 要补上，否则那条线会在 y=40 处断掉
-    if 0 < left <= width:
-        painter.setBrush(QColor(color('separator')))
-        painter.drawRect(QRect(left - 1, 0, 1, height))
+    # 整条统一用窗口色（见文件头：分两段会在深色下露出一块偏亮的灰）
+    painter.setBrush(QColor(color('bgWindow')))
+    painter.drawRect(QRect(0, 0, width, height - 1))
 
     # 整条底边发丝线
     painter.setBrush(QColor(color('separator')))
