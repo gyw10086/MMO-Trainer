@@ -346,7 +346,11 @@ class MatchDetailDialog(QDialog):
         dialog.exec_()
 
     def __openReplay(self):
-        """回放：交给客户端自己下载并拉起观战端，下载完成前先给一句提示"""
+        """回放：客户端下载完会自己开观战端
+
+        只有 download 是拉不起观战端的（实测 16.24 国服），所以这里走
+        watchReplay：下载期间按钮保持禁用，下完再放回去。
+        """
         from app.common.qfluentwidgets import InfoBar, InfoBarPosition
 
         if not self.__rawDetail:
@@ -354,17 +358,32 @@ class MatchDetailDialog(QDialog):
 
         gameId = self.__rawDetail.get('gameId')
         self.__replayButton.setEnabled(False)
+        self.__replayButton.setText('准备中…')
+
+        def progress(percent):
+            self.__replayButton.setText(f'下载 {percent}%')
 
         async def run():
+            from app.lol.connector import ReplayUnavailable
+
             try:
-                await connector.downloadReplay(gameId)
-                InfoBar.success('回放开始下载', '下载完成后客户端会自动打开观战端',
+                result = await connector.watchReplay(gameId, onProgress=progress)
+                InfoBar.success('回放已打开', '观战端正在启动，稍等一下',
                                 InfoBarPosition.TOP_RIGHT, 3200, self.window())
+                logger.info(f'replay launched {gameId}: {result}', TAG)
+            except ReplayUnavailable:
+                # 客户端手里没有这局的 .rofl：说得具体一点，别让人以为是软件坏了
+                InfoBar.warning('这局没有回放',
+                                '客户端只缓存最近的对局。可以在客户端「生涯 → 对局」里'
+                                '点同一局试试，那边会自己重新下一份',
+                                InfoBarPosition.TOP_RIGHT, 5200, self.window())
             except Exception as e:
-                logger.exception(f'download replay failed: {gameId}', e, TAG)
-                InfoBar.error('回放下载失败', '可能是这局太旧，客户端没留回放文件',
-                              InfoBarPosition.TOP_RIGHT, 4000, self.window())
+                logger.exception(f'watch replay failed: {gameId}', e, TAG)
+                InfoBar.error('回放打不开',
+                              '客户端正忙或网络问题，过一会儿再点一次',
+                              InfoBarPosition.TOP_RIGHT, 4200, self.window())
             finally:
+                self.__replayButton.setText('看回放')
                 self.__replayButton.setEnabled(True)
 
         asyncio.ensure_future(run())

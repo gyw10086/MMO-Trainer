@@ -38,6 +38,10 @@ RAW_GAME_TTL = 10 * 60     # 同一份原始对局缓存多久（一局里反复
 RAW_GAME_MAX = 120         # 缓存最多留几个 (puuid, count)，超了淘汰最旧的
 
 
+class ReplayUnavailable(Exception):
+    """客户端没有这局的回放文件（太旧、换过区、或者根本没有缓存）"""
+
+
 class PastRequest:
     def __init__(self, func: str, params_dict, kwargs):
         self.func = func  # 此处需要 func.__name__ 而不是 func 本身的 obj
@@ -1262,13 +1266,18 @@ class LolClientConnector(QObject):
 
         return payload
 
+    # 回放下载最多等这么久：16.24 国服实测一局 20 分钟的 .rofl 约 24MB，
+    # 30 秒内下完；再久就是客户端排队或卡住了，没必要一直转圈
+    REPLAY_WAIT = 30
+
     @retry()
     async def downloadReplay(self, gameId):
-        """让客户端下载并打开这一局的回放
+        """让客户端准备这一局的回放文件（只是「建任务」，不会起观战端）
 
-        LCU 的 download 接口在文件就绪后会自己拉起观战端，所以这里不需要
-        再调 watch；`componentType` 是客户端内部用来表示「从战绩页点进来的」，
-        写成别的值也能跑，但官方战绩页用的就是这一个。
+        注意：**download 不负责拉起观战端**。16.24 国服实测，只调这个接口
+        返回 204、metadata 立刻变成 state=watch，但既没有 .rofl 也没有
+        League of Legends.exe；真正开观战端的是 watch。要「看回放」请用
+        watchReplay()。
         """
         data = {
             'componentType': 'replay-button_match-history',
@@ -1277,6 +1286,89 @@ class LolClientConnector(QObject):
 
         return await self.__post(f"/lol-replays/v1/rofls/{int(gameId)}/download",
                                  data=data)
+
+    async def watchReplay(self, gameId, onProgress=None) -> dict:
+        """下载（没下过的话）并真正拉起观战端
+
+        流程对齐官方战绩页：
+        1. metadata 已经是 state=watch（本地下好了）→ 直接看
+        2. 否则 download，然后轮询 metadata 的 downloadProgress 直到 watch
+        3. watch 才会让客户端启动 League of Legends.exe
+
+        `onProgress(percent)` 可选，给界面上的进度用。
+        返回 {'state': 'watch', 'progress': 100, 'downloaded': bool}。
+
+        **这个方法故意没有套 @retry()**：
+        * 套了就会 `async with connector.semaphore`（默认容量 1），里面再调
+          其它同样套了 @retry() 的方法会死锁 —— 实测点了「看回放」转半分钟
+          没有任何反应；
+        * ReplayUnavailable 是「这局本来就没有回放」，重试没有意义，套了
+          @retry() 会把 20 秒的等待放大成 5 倍（实测 43 秒才报错）。
+        内部只调 __get / __post 这两个裸方法。
+        """
+        gameId = int(gameId)
+
+        async def readMeta():
+            try:
+                res = await self.__get(f"/lol-replays/v1/metadata/{gameId}")
+
+                return await res.json()
+            except Exception as e:
+                # 没下过时 LCU 直接 404（"Plugin found no local metadata"），正常
+                logger.info(f'no local replay metadata {gameId}: {e}', TAG)
+
+                return {}
+
+        meta = await readMeta()
+        state = (meta or {}).get('state') or ''
+        progress = int((meta or {}).get('downloadProgress') or 0)
+        downloaded = state == 'watch' and progress >= 100
+
+        if not downloaded:
+            # 这个 POST 对正常对局是立刻 204；碰上客户端手里没有的 gameId
+            # 它会一直挂到内部超时（实测 35 秒+），所以自己兜一个上限
+            try:
+                await asyncio.wait_for(
+                    self.__post(f"/lol-replays/v1/rofls/{gameId}/download",
+                                data={'componentType': 'replay-button_match-history',
+                                      'gameId': gameId}),
+                    timeout=12)
+            except asyncio.TimeoutError:
+                raise ReplayUnavailable(gameId) from None
+
+            for index in range(self.REPLAY_WAIT):
+                await asyncio.sleep(0.5)
+
+                meta = await readMeta()
+                state = (meta or {}).get('state') or ''
+                progress = int((meta or {}).get('downloadProgress') or 0)
+
+                if onProgress:
+                    onProgress(progress)
+
+                if state == 'watch' and progress >= 100:
+                    downloaded = True
+                    break
+
+                # 8 秒了还 %0 且停在 checking，多半客户端手里根本没有这局 ——
+                # 再等下去只是让按钮转圈，直接告诉调用方没回放
+                if index >= 16 and progress <= 0:
+                    raise ReplayUnavailable(gameId)
+
+        if not downloaded:
+            raise ReplayUnavailable(gameId)
+
+        # 走到这里说明文件就绪，watch 才会真正启动观战端
+        res = await self.__post(f"/lol-replays/v1/rofls/{gameId}/watch",
+                                data={'componentType': 'replay-button_match-history',
+                                      'gameId': gameId})
+
+        return {
+            'state': state,
+            'progress': progress,
+            'downloaded': downloaded,
+            'status': getattr(res, 'status', None),
+        }
 
     @retry()
     async def getReplayMetadata(self, gameId) -> dict:
