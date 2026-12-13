@@ -297,9 +297,29 @@ class MapFloatWindow(QWidget):
             x = base.right() - width - 40
             y = base.top() + 120
 
-        # 允许放到窗口外，但不能整块跑到屏幕外看不见
-        x = max(area.left() - width + 60, min(x, area.right() - 60))
-        y = max(area.top(), min(y, area.bottom() - 60))
+            # 只有「没有记忆」时才夹到主屏；有记忆就照着放，见下
+            x = max(area.left() - width + 60, min(x, area.right() - 60))
+            y = max(area.top(), min(y, area.bottom() - 60))
+            return QRectF(x, y, width, height).toRect()
+
+        # 有记忆时：只要这块矩形还能在**任意一块屏幕**上露出足够一片，
+        # 就原样还原 —— 以前夹到主屏右边缘，用户放在副屏或贴着右边
+        # 拖出去的位置，重开就被"挪"回主屏，看起来像没记住。
+        rect = QRectF(x, y, width, height).toRect()
+        visible = any(
+            screen.availableGeometry().intersected(rect).width() >= 80
+            and screen.availableGeometry().intersected(rect).height() >= 80
+            for screen in QApplication.screens())
+
+        if visible:
+            return rect
+
+        # 整块跑到屏幕外（拔了副屏、改了分辨率）：落回主窗口右侧
+        owner = self.parent().window() if self.parent() else None
+        base = owner.geometry() if owner else area.toRect()
+        x = max(area.left() - width + 60,
+                min(base.right() - width - 40, area.right() - 60))
+        y = max(area.top(), min(base.top() + 120, area.bottom() - 60))
         return QRectF(x, y, width, height).toRect()
 
     def __saveGeometry(self):
@@ -1155,7 +1175,14 @@ class ReviewInterface(SeraphineInterface):
 
         if getattr(self, 'minimapWindow', None) is not None and self.__review:
             hasMap = bool(self.__review.get('timelineAvailable'))
-            self.minimapWindow.setVisible(hasMap)
+
+            # 用 showAtDefault 而不是 setVisible：它会把 cfg 里记的位置还原回来。
+            # 之前只在 __render 里调，而 __render 可能在页面还没显示时就跑过，
+            # 结果每次进来地图都落在父窗口居中的默认位置。
+            if hasMap:
+                self.minimapWindow.showAtDefault()
+            else:
+                self.minimapWindow.hide()
 
         if not self.__games and not self.hint.text().startswith('正在'):
             self.__reload()
@@ -1446,7 +1473,9 @@ class ReviewInterface(SeraphineInterface):
                     players[row['puuid']] = dict(row, side=team)
         self.strip.setData(review.get('events') or [], players)
 
-        if getattr(self, 'minimap', None) is not None:
+        # 小地图已经搬到独立浮窗里了，这里以前还在看 self.minimap（已不存在），
+        # 导致「还原上次位置」和「没有时间轴就收起」两条都没执行
+        if getattr(self, 'minimapWindow', None) is not None:
             hasMap = bool(review.get('timelineAvailable'))
             self.minimapWindow.setData(review.get('events') or [], players)
 
@@ -1532,7 +1561,7 @@ class ReviewInterface(SeraphineInterface):
         self.__syncSelection(same[0].get('id') or '')
 
     def __focusMap(self, event):
-        panel = getattr(self, 'minimap', None)
+        panel = getattr(self, 'minimapWindow', None)
 
         if panel is None:
             return

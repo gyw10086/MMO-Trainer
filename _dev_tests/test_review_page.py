@@ -150,6 +150,13 @@ def testFilterAndFloat():
           and "color(row.get('name')" not in widgets
           and '_sideColor(row)' in widgets)
     check('头像边框 2px 阵营色', 'border: 2px solid' in widgets)
+    # 小地图位置记忆：页面显示时用 showAtDefault 还原，而不是 setVisible
+    check('进页面就还原地图位置',
+          'if hasMap:' in popup
+          and popup.count('showAtDefault()') >= 2
+          and 'setVisible(hasMap)' not in popup)
+    check('不再引用已删除的页内小地图',
+          "getattr(self, 'minimap', None)" not in popup)
 
 
 def main():
