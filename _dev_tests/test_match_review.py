@@ -245,6 +245,92 @@ def testReview():
           fallback['win'] is True and fallback['kills']['blue'] > 0)
 
 
+def testPhases():
+    """时间树：三段齐全、段头人头数是全量、目标事件不被击杀挤掉"""
+    review = buildReview(makeDetail(), makeTimeline(), 'puuid-2')
+    phases = review.get('phases') or []
+
+    check('时间树分三段', len(phases) == 3, [p['label'] for p in phases])
+    check('段标签是三段式',
+          [p['label'] for p in phases] == ['0–10 分', '10–20 分', '20 分以后'],
+          [p['label'] for p in phases])
+
+    from app.lol.review import parseTimeline
+
+    parsedKills = parseTimeline(makeTimeline())['kills']
+    totalKills = sum(p['killCount'] for p in phases)
+    check('段头人头数加起来等于时间轴里的击杀',
+          totalKills == len(parsedKills),
+          (totalKills, len(parsedKills)))
+
+    check('每段都有条目', all(p['entries'] for p in phases),
+          [len(p['entries']) for p in phases])
+
+    # 目标事件必须能出现在时间树里（被逐条截断时优先保留）
+    kinds = {e['kind'] for p in phases for e in p['entries']}
+    check('目标事件进了时间树', bool(kinds & {'building', 'monster'}), kinds)
+
+    # 普通击杀压缩：同一分钟不到三个人头的普通击杀不进时间树
+    from app.lol.review import phaseBuckets
+
+    fake = {
+        'kills': [
+            {'minute': 3, 'x': 0, 'y': 0, 'killerId': 1, 'victimId': 2,
+             'assists': [], 'teamId': 100, 'solo': False},
+            {'minute': 3, 'x': 0, 'y': 0, 'killerId': 1, 'victimId': 3,
+             'assists': [], 'teamId': 100, 'solo': False},
+            {'minute': 5, 'x': 0, 'y': 0, 'killerId': 4, 'victimId': 5,
+             'assists': [], 'teamId': 100, 'solo': True},
+        ],
+        'objectives': [],
+    }
+
+    buckets = phaseBuckets(fake, [])
+    entries = buckets[0]['entries']
+    check('两个人头的一分钟不算团战',
+          all(e['minute'] != 3 for e in entries), entries)
+    check('单杀照常保留',
+          any(e['minute'] == 5 and e['solo'] for e in entries), entries)
+    check('过滤不影响段头人头数', buckets[0]['killCount'] == 3,
+          buckets[0]['killCount'])
+
+
+def testKillMap():
+    """人头分布：九宫格、总量对得上、越界点位进 unknown"""
+    review = buildReview(makeDetail(), makeTimeline(), 'puuid-2')
+    heat = review.get('killMap') or {}
+
+    check('九宫格齐', len(heat.get('cells') or []) == 9, len(heat.get('cells')))
+    from app.lol.review import parseTimeline
+
+    parsedKills = parseTimeline(makeTimeline())['kills']
+    check('总人头对得上',
+          heat.get('total') == len(parsedKills),
+          (heat.get('total'), len(parsedKills)))
+
+    cells = heat.get('cells') or []
+    check('格内 blue + red 之和等于 count',
+          all(c['blue'] + c['red'] == c['count'] for c in cells), cells)
+    check('格子数加起来等于总量',
+          sum(c['count'] for c in cells) + heat.get('unknown', 0)
+          == heat.get('total'))
+
+    from app.lol.review import killDistribution
+
+    edge = killDistribution([
+        {'x': 0, 'y': 0, 'teamId': 100},
+        {'x': 14999, 'y': 14999, 'teamId': 200},
+        {'x': -1, 'y': 0, 'teamId': 100},
+    ])
+    check('越界点位进 unknown',
+          edge['total'] == 3 and edge['unknown'] == 1,
+          (edge['total'], edge['unknown']))
+    # (0, 0) 是左下角 → 第一列最后一行
+    check('左下角那格归蓝方', edge['cells'][6]['blue'] == 1, edge['cells'][6])
+    # (14999, 14999) 是右上角 → 最后一列第一行
+    check('右上角那格归红方', edge['cells'][2]['red'] == 1, edge['cells'][2])
+
+
 def main():
     print('== 时长与摊平 ==')
     testDuration()
@@ -254,6 +340,10 @@ def main():
     testTimeline()
     print('== 复盘整体 ==')
     testReview()
+    print('== 时间树 ==')
+    testPhases()
+    print('== 人头分布 ==')
+    testKillMap()
 
     print()
     if _failures:

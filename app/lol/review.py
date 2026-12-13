@@ -169,6 +169,59 @@ def _firstWhere(events, predicate):
     return None
 
 
+# 龙种：16.24 有六种，海克斯/化学龙是这两年新加的，别漏
+DRAGON_NAMES = {
+    'AIR': '风龙',
+    'EARTH': '地龙',
+    'FIRE': '火龙',
+    'WATER': '水龙',
+    'HEXTECH': '海克斯龙',
+    'CHEMTECH': '化学龙',
+    'ELDER': '远古龙',
+}
+
+MONSTER_NAMES = {
+    'RIFTHERALD': '先锋',
+    'BARON_NASHOR': '大龙',
+    'HORDE': '虚空巢虫',
+}
+
+TOWER_NAMES = {
+    'OUTER_TURRET': '外塔',
+    'INNER_TURRET': '二塔',
+    'BASE_TURRET': '高地塔',
+    'NEXUS_TURRET': '门牙',
+}
+
+LANE_NAMES = {'TOP_LANE': '上', 'MID_LANE': '中', 'BOT_LANE': '下'}
+
+
+def _opposite(teamId) -> int:
+    return RED_TEAM if teamId == BLUE_TEAM else BLUE_TEAM
+
+
+def _monsterText(event) -> str:
+    """一条史诗野怪的短文案：龙给龙种，其它给名字"""
+    monster = event.get('monsterType') or ''
+    subType = event.get('monsterSubType') or ''
+
+    if monster == 'DRAGON':
+        return DRAGON_NAMES.get(subType, '龙')
+
+    return MONSTER_NAMES.get(monster, '野怪')
+
+
+def _buildingText(event) -> str:
+    """建筑被推：塔给「中二塔」这种，水晶单说"""
+    if event.get('buildingType') == 'INHIBITOR_BUILDING':
+        return LANE_NAMES.get(event.get('laneType') or '', '') + '水晶'
+
+    lane = LANE_NAMES.get(event.get('laneType') or '', '')
+    tower = TOWER_NAMES.get(event.get('towerType') or '', '塔')
+
+    return f'{lane}{tower}'
+
+
 def _aceMarks(events) -> list:
     """团灭：同一边 45 秒内死满 5 个人
 
@@ -313,7 +366,56 @@ def parseTimeline(timeline) -> dict:
     marks.extend(_aceMarks(events))
     marks.sort(key=lambda mark: mark['minute'])
 
-    return {'series': series, 'marks': marks, 'available': True}
+    # 时间树要两类条目：谁杀了谁（带坐标，能画人头分布），以及拿到了什么
+    kills = []
+    objectives = []
+
+    for event in events:
+        etype = event.get('type')
+        minute = int((event.get('timestamp') or 0) // 60_000)
+
+        if etype == 'CHAMPION_KILL':
+            position = event.get('position') or {}
+            assists = list(event.get('assistingParticipantIds') or [])
+
+            kills.append({
+                'minute': minute,
+                'x': position.get('x') or 0,
+                'y': position.get('y') or 0,
+                'killerId': event.get('killerId') or 0,
+                'victimId': event.get('victimId') or 0,
+                'assists': assists,
+                'teamId': _killTeam(event),
+                # 单杀：没有助攻，也不是野怪/塔补的刀（killerId 为 0 是处决）
+                'solo': not assists and bool(event.get('killerId')),
+            })
+        elif etype == 'ELITE_MONSTER_KILL':
+            teamId = event.get('killerTeamId') or event.get('teamId') or BLUE_TEAM
+
+            objectives.append({
+                'minute': minute,
+                'kind': 'monster',
+                'side': _sideOf(teamId),
+                'text': _monsterText(event),
+                'monster': event.get('monsterType') or '',
+                'subType': event.get('monsterSubType') or '',
+            })
+        elif etype == 'BUILDING_KILL':
+            # teamId 是「被推的一方」，所以归属是它的反面
+            objectives.append({
+                'minute': minute,
+                'kind': 'building',
+                'side': _sideOf(_opposite(event.get('teamId'))),
+                'text': _buildingText(event),
+            })
+
+    return {
+        'series': series,
+        'marks': marks,
+        'kills': kills,
+        'objectives': objectives,
+        'available': True,
+    }
 
 
 def buildReview(detail, timeline, puuid='') -> dict:
@@ -385,5 +487,105 @@ def buildReview(detail, timeline, puuid='') -> dict:
         'series': parsed['series'],
         'marks': parsed['marks'],
         'timelineAvailable': parsed['available'],
+        'phases': phaseBuckets(parsed, parsed['series']),
+        'killMap': killDistribution(parsed.get('kills') or []),
         'firstBlood': bool(me.get('firstBloodKill')) if me else False,
     }
+
+
+PHASE_LABELS = ('0–10 分', '10–20 分', '20 分以后')
+PHASE_EDGES = (0, 10, 20, 10_000)
+
+
+def phaseBuckets(parsed, series) -> list:
+    """时间树：把击杀与目标按早中晚三段归一
+
+    「时间树」看的不是流水账，而是「哪一段开始崩」：每段给出条目和段末经济差，
+    三段一比就知道是十分钟就落后、还是二十分钟被翻。
+    """
+    kills = parsed.get('kills') or []
+    objectives = parsed.get('objectives') or []
+    phases = []
+
+    # 一局有二十多个击杀，全铺出来就是流水账。时间树只留「值得看一眼」的：
+    # 单杀、同一分钟三杀以上的团战、以及所有目标事件。总量还是放在段头。
+    perMinute = {}
+
+    for kill in kills:
+        perMinute[kill['minute']] = perMinute.get(kill['minute'], 0) + 1
+
+    for index, label in enumerate(PHASE_LABELS):
+        start, end = PHASE_EDGES[index], PHASE_EDGES[index + 1]
+        entries = []
+
+        for kill in kills:
+            if start <= kill['minute'] < end:
+                if not kill['solo'] and perMinute.get(kill['minute'], 0) < 3:
+                    continue
+
+                entries.append({
+                    'kind': 'kill',
+                    'minute': kill['minute'],
+                    'side': _sideOf(kill['teamId']),
+                    'solo': kill['solo'],
+                    'killerId': kill['killerId'],
+                    'victimId': kill['victimId'],
+                })
+
+        for obj in objectives:
+            if start <= obj['minute'] < end:
+                entries.append({
+                    'kind': obj['kind'],
+                    'minute': obj['minute'],
+                    'side': obj['side'],
+                    'text': obj['text'],
+                })
+
+        entries.sort(key=lambda item: item['minute'])
+
+        delta = 0
+
+        for point in series or []:
+            if point.get('minute', 0) <= end:
+                delta = point.get('delta') or 0
+
+        phases.append({
+            'label': label,
+            'start': start,
+            'end': end,
+            'entries': entries,
+            'delta': delta,
+            # 段头的「N 个人头」是这一段的总量，不是过滤后剩几条
+            'killCount': sum(1 for k in kills if start <= k['minute'] < end),
+        })
+
+    return phases
+
+
+def killDistribution(kills) -> dict:
+    """人头分布：把击杀坐标摊到 3x3 的九个区域
+
+    没有小地图底图也能看出「上半区还是下半区更惨」—— 坐标按 5000 一格切，
+    蓝方基地在左下、红方在右上，所以九宫格的方向和地图一致。
+    """
+    cells = [{'count': 0, 'blue': 0, 'red': 0, 'row': index // 3,
+              'col': index % 3} for index in range(9)]
+    unknown = 0
+
+    for kill in kills:
+        x = kill.get('x')
+        y = kill.get('y')
+
+        # 坐标是 0–15000 的地图空间；(0, 0) 是左下角，是合法点
+        if x is None or y is None or not (0 <= x < 15000 and 0 <= y < 15000):
+            unknown += 1
+            continue
+
+        col = 0 if x < 5000 else (1 if x < 10000 else 2)
+        # y 越大越靠上，画出来的九宫格第一行才是「上」
+        row = 2 - (0 if y < 5000 else (1 if y < 10000 else 2))
+        cell = cells[row * 3 + col]
+        cell['count'] += 1
+        cell[_sideOf(kill.get('teamId'))] += 1
+
+    return {'cells': cells, 'total': len(kills), 'unknown': unknown}

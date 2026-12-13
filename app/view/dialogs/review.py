@@ -18,7 +18,8 @@ import os
 
 from PyQt5.QtCore import QPointF, QRectF, Qt
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
-from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
+from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+                             QScrollArea, QSizePolicy, QStackedWidget,
                              QVBoxLayout, QWidget)
 
 from app.common.design_tokens import color, font, mono, withAlpha
@@ -31,7 +32,7 @@ from app.view.dialogs.base import ModalShell
 TAG = 'ReviewDialog'
 
 SHELL_W = 980
-SHELL_H = 600
+SHELL_H = 720
 
 ICON_DIR = 'app/resource/game/champion icons'
 
@@ -86,9 +87,7 @@ class GoldChart(QWidget):
         rect = QRectF(self.rect()).adjusted(0, 16, -2, -20)
 
         if len(self.series) < 2:
-            painter.setPen(QColor(color('textMuted')))
-            painter.setFont(QFont(self.font().family(), 9))
-            painter.drawText(rect, Qt.AlignCenter, '这局没有拿到时间轴')
+            # 空态交给下面那条「时间轴还没备好 + 重试」，这里再画一遍就重复了
             return
 
         minutes = [point['minute'] for point in self.series]
@@ -301,6 +300,210 @@ class ReviewRow(QFrame):
                 f" border-radius: 8px; }}")
 
 
+class TimelineTree(QWidget):
+    """时间树：早 / 中 / 晚三段并排，一眼看出哪一段崩了
+
+    掌上英雄联盟那套是竖向流水，那是手机屏的排法。桌面这边宽度富余、
+    高度要留给下面十人表，所以三段横向并排：每列一段小结（段末经济差 +
+    这一段的人头数）加几条值得看的条目，三段并排直接对比。
+
+    一列放不下就写「另有 N 条」——时间树的作用是让人看出崩在哪一段，
+    不是把每个击杀都摆出来（全量在下面的人头分布和列表里）。
+    """
+
+    MAX_ENTRIES = 8
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.__layout = QHBoxLayout(self)
+        self.__layout.setContentsMargins(0, 2, 0, 2)
+        self.__layout.setSpacing(18)
+        self.__layout.addStretch(1)
+
+    def __clear(self):
+        while self.__layout.count():
+            item = self.__layout.takeAt(0)
+            widget = item.widget()
+
+            if widget:
+                widget.deleteLater()
+
+    def setData(self, phases, names):
+        self.__clear()
+
+        for phase in phases or []:
+            column = QWidget(self)
+            columnLayout = QVBoxLayout(column)
+            columnLayout.setContentsMargins(0, 0, 0, 0)
+            columnLayout.setSpacing(2)
+
+            columnLayout.addWidget(PhaseHeader(phase, column))
+
+            entries = phase.get('entries') or []
+
+            # 目标（龙 / 塔 / 水晶 / 先锋）先占位：被逐条截断时，一段的
+            # 结论性事件不该输给第 8 个击杀
+            objectives = [e for e in entries if e.get('kind') != 'kill']
+            kills = [e for e in entries if e.get('kind') == 'kill']
+            budget = max(self.MAX_ENTRIES - min(len(objectives), 4), 3)
+            shown = sorted(objectives[:4] + kills[:budget],
+                           key=lambda item: item.get('minute', 0))
+
+            for entry in shown:
+                columnLayout.addWidget(TimelineEntry(entry, names, column))
+
+            rest = len(entries) - len(shown)
+
+            if rest > 0:
+                more = QLabel(f'另有 {rest} 条', column)
+                more.setStyleSheet(f"color: {color('textMuted')}; " + font(9))
+                columnLayout.addWidget(more)
+
+            columnLayout.addStretch(1)
+            self.__layout.addWidget(column, 1)
+
+        self.__layout.addStretch(1)
+
+
+class PhaseHeader(QWidget):
+    """一段的小结：标签 + 段末经济差 + 击杀数"""
+
+    def __init__(self, phase, parent=None):
+        super().__init__(parent)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(8)
+
+        label = QLabel(phase.get('label') or '', self)
+        label.setStyleSheet(f"color: {color('text')}; " + font(11, bold=True))
+        layout.addWidget(label)
+
+        delta = phase.get('delta') or 0
+        deltaText = f"{'+' if delta >= 0 else '-'}{abs(delta) / 1000:.1f}k"
+        deltaLabel = QLabel(deltaText, self)
+        deltaLabel.setStyleSheet(
+            f"color: {color('win') if delta >= 0 else color('red')}; " + mono(9))
+        layout.addWidget(deltaLabel)
+
+        kills = QLabel(f"{phase.get('killCount', 0)} 个人头", self)
+        kills.setStyleSheet(f"color: {color('textMuted')}; " + font(9))
+        layout.addWidget(kills)
+
+        layout.addStretch(1)
+
+
+class TimelineEntry(QWidget):
+    """时间树的一行：时间 + 谁的一笔 + 干了什么"""
+
+    def __init__(self, entry, names, parent=None):
+        super().__init__(parent)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        minute = QLabel(f"{entry.get('minute', 0):02d}:00", self)
+        minute.setFixedWidth(40)
+        minute.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
+        layout.addWidget(minute)
+
+        side = entry.get('side') or 'blue'
+        bar = QFrame(self)
+        bar.setFixedSize(2, 12)
+        bar.setStyleSheet(
+            f"background: {color('brand') if side == 'blue' else color('red')};"
+            f" border-radius: 1px;")
+        layout.addWidget(bar)
+
+        text = QLabel(self.__text(entry, names), self)
+        text.setStyleSheet(f"color: {color('textSub')}; " + font(10))
+        layout.addWidget(text, 1)
+
+    def __text(self, entry, names):
+        if entry.get('kind') == 'kill':
+            killer = names.get(entry.get('killerId'), '?')
+            victim = names.get(entry.get('victimId'), '?')
+            solo = '单杀 ' if entry.get('solo') else ''
+
+            return f"{solo}{killer} → {victim}"
+
+        return entry.get('text') or ''
+
+
+class KillHeat(QWidget):
+    """人头分布：3×3 区域热力
+
+    没有小地图底图也能回答「哪片区域最危险」——坐标按 5000 一格切，
+    蓝方基地在左下、红方在右上，方向与地图一致。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(168)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.data = {'cells': [], 'total': 0, 'unknown': 0}
+
+    def setData(self, killMap):
+        self.data = killMap or {'cells': [], 'total': 0, 'unknown': 0}
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        cells = self.data.get('cells') or []
+        total = max(1, self.data.get('total') or 0)
+        rect = QRectF(self.rect()).adjusted(28, 6, -6, -22)
+        cellW = rect.width() / 3
+        cellH = rect.height() / 3
+
+        for row in range(3):
+            for col in range(3):
+                index = row * 3 + col
+                cell = cells[index] if index < len(cells) else {}
+                count = cell.get('count') or 0
+                blue = cell.get('blue') or 0
+                red = cell.get('red') or 0
+                box = QRectF(rect.left() + col * cellW + 2,
+                             rect.top() + row * cellH + 2,
+                             cellW - 4, cellH - 4)
+
+                # 底色按占比加深：一眼看出哪一格最热
+                ratio = count / total
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(withAlpha(
+                    color('brand') if blue >= red else color('red'),
+                    int(0x14 + ratio * 0x66))))
+                painter.drawRoundedRect(box, 8, 8)
+
+                painter.setPen(QColor(color('text') if count else color('textMuted')))
+                painter.setFont(QFont(self.font().family(), 15, QFont.DemiBold))
+                painter.drawText(box.adjusted(0, 0, 0, -12), Qt.AlignCenter,
+                                 str(count))
+
+                if count:
+                    painter.setFont(QFont(self.font().family(), 8))
+                    painter.setPen(QColor(color('textMuted')))
+                    painter.drawText(
+                        box.adjusted(0, 0, 0, -6),
+                        Qt.AlignHCenter | Qt.AlignBottom,
+                        f"{blue} : {red}")
+
+        painter.setPen(QColor(color('textMuted')))
+        painter.setFont(QFont(self.font().family(), 8))
+
+        for row, label in enumerate(('上', '中', '下')):
+            painter.drawText(
+                QRectF(0, rect.top() + row * cellH, 26, cellH),
+                Qt.AlignCenter, label)
+
+        painter.drawText(
+            QRectF(0, self.height() - 17, self.width(), 15),
+            Qt.AlignCenter, '蓝方基地在左下 · 数字是这一区域的人头数')
+
+
 class ReviewDialog(ModalShell):
     """赛后复盘：一屏看完一局的关键判断"""
 
@@ -344,9 +547,66 @@ class ReviewDialog(ModalShell):
 
         contentLayout.addWidget(self.__head)
 
-        # ---- 曲线 ----
-        self.__chart = GoldChart(self.__content)
-        contentLayout.addWidget(self.__chart)
+        # ---- 中段三视图：经济曲线 / 时间树 / 人头分布 ----
+        self.__tabs = QWidget(self.__content)
+        tabLayout = QHBoxLayout(self.__tabs)
+        tabLayout.setContentsMargins(0, 0, 0, 0)
+        tabLayout.setSpacing(4)
+
+        self.__tabButtons = []
+
+        for index, text in enumerate(('经济曲线', '时间树', '人头分布')):
+            button = QPushButton(text, self.__tabs)
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setFixedHeight(24)
+            button.clicked.connect(
+                lambda _=False, page=index: self.__setTab(page))
+            tabLayout.addWidget(button)
+            self.__tabButtons.append(button)
+
+        tabLayout.addStretch(1)
+        contentLayout.addWidget(self.__tabs)
+
+        self.__stack = QStackedWidget(self.__content)
+        self.__chromeHeight = 300
+        self.__stack.setMinimumHeight(self.__chromeHeight)
+
+        self.__chart = GoldChart(self.__stack)
+        self.__tree = TimelineTree(self.__stack)
+        self.__heat = KillHeat(self.__stack)
+
+        for page in (self.__chart, self.__tree, self.__heat):
+            self.__stack.addWidget(page)
+
+        contentLayout.addWidget(self.__stack, 1)
+        self.__setTab(0)
+
+        # ---- 时间轴缺席时的补救：说清楚原因，给一个重试 ----
+        self.__retryRow = QWidget(self.__content)
+        retryLayout = QHBoxLayout(self.__retryRow)
+        retryLayout.setContentsMargins(0, 0, 0, 0)
+        retryLayout.setSpacing(8)
+
+        self.__retryTip = QLabel(
+            '这局的时间轴还没备好，客户端缓存里没有分钟数据', self.__retryRow)
+        self.__retryTip.setStyleSheet(
+            f"color: {color('textMuted')}; " + font(10))
+        retryLayout.addWidget(self.__retryTip)
+        retryLayout.addStretch(1)
+
+        self.__retryButton = QPushButton('重试', self.__retryRow)
+        self.__retryButton.setFixedSize(56, 24)
+        self.__retryButton.setCursor(Qt.PointingHandCursor)
+        self.__retryButton.setStyleSheet(
+            f"QPushButton {{ color: {color('text')}; "
+            f"background: {color('chipBg')}; border: none; border-radius: 6px; }}"
+            f"QPushButton:hover {{ background: {color('hover')}; }}")
+        self.__retryButton.clicked.connect(self.__retryTimeline)
+        retryLayout.addWidget(self.__retryButton)
+
+        self.__retryRow.hide()
+        contentLayout.addWidget(self.__retryRow)
 
         # ---- 关键节点 ----
         self.__markRow = QWidget(self.__content)
@@ -427,6 +687,43 @@ class ReviewDialog(ModalShell):
 
         self.__task = asyncio.ensure_future(self.__run())
 
+    # 时间轴第一次常常拉不到：客户端还没把这一局的分钟数据备好。实测同一局
+    # 先 GET 一次 404、隔几秒再来就是 200。所以这里自己重试，不要一上来就
+    # 把「没有时间轴」摆给用户看 —— 那正是「退出再进才有数据」的来源。
+    TIMELINE_ATTEMPTS = 3
+    TIMELINE_BACKOFF = (0.4, 1.0)
+
+    async def __fetchTimeline(self):
+        error = None
+
+        for attempt in range(self.TIMELINE_ATTEMPTS):
+            try:
+                return await connector.getGameTimeline(self.__gameId)
+            except Exception as e:
+                error = e
+                delay = self.TIMELINE_BACKOFF[
+                    min(attempt, len(self.TIMELINE_BACKOFF) - 1)]
+                logger.info(
+                    f'timeline attempt {attempt + 1} failed '
+                    f'{self.__gameId}: {e}', TAG)
+                await asyncio.sleep(delay)
+
+        logger.warning(
+            f'timeline unavailable after retries {self.__gameId}: {error}', TAG)
+
+        return None
+
+    async def __ownerPuuid(self):
+        """没人告诉我「我是谁」时去问客户端，不然高亮不出自己那一行"""
+        try:
+            summoner = await connector.getCurrentSummoner()
+
+            return (summoner or {}).get('puuid') or ''
+        except Exception as e:
+            logger.info(f'owner puuid unavailable: {e}', TAG)
+
+            return ''
+
     async def __run(self):
         try:
             detail = self.__detail
@@ -434,15 +731,13 @@ class ReviewDialog(ModalShell):
             if not detail:
                 detail = await connector.getGameDetailByGameId(self.__gameId)
 
-            timeline = None
+            if not detail:
+                raise RuntimeError('empty game detail')
 
-            try:
-                timeline = await connector.getGameTimeline(self.__gameId)
-            except Exception as e:
-                # 时间轴缺席只影响曲线与节点，不该让整张复盘卡打不开
-                logger.info(f'timeline unavailable {self.__gameId}: {e}', TAG)
+            puuid = self.__puuid or await self.__ownerPuuid()
+            timeline = await self.__fetchTimeline()
 
-            self.__review = buildReview(detail, timeline, self.__puuid)
+            self.__review = buildReview(detail, timeline, puuid)
             self.__render()
         except Exception as e:
             logger.exception(f'review failed {self.__gameId}', e, TAG)
@@ -450,6 +745,29 @@ class ReviewDialog(ModalShell):
             self.__meta.setText('客户端可能没响应，或这场记录已过期')
         finally:
             self.__loading.hide()
+
+    def __retryTimeline(self):
+        """只补时间轴：详情已经在手，重跑一遍整条加载最省事"""
+        if self.__gameId is None:
+            return
+
+        self.load(self.__gameId, self.__puuid, detail=self.__detail)
+
+    def __setTab(self, index):
+        if not 0 <= index < len(self.__tabButtons):
+            return
+
+        self.__stack.setCurrentIndex(index)
+
+        for position, button in enumerate(self.__tabButtons):
+            active = position == index
+            button.setChecked(active)
+            button.setStyleSheet(
+                f"QPushButton {{ "
+                f"color: {color('text') if active else color('textMuted')}; "
+                f"background: {color('chipBg') if active else 'transparent'}; "
+                f"border: none; border-radius: 6px; padding: 0 10px; }}"
+                + font(10, bold=active))
 
     # ------------------------------------------------------------------ 渲染
 
@@ -478,6 +796,33 @@ class ReviewDialog(ModalShell):
             f"男 {red.get('baron', 0)}")
 
         self.__chart.setData(review.get('series') or [], review.get('marks') or [])
+
+        # 没有曲线只有两种情况：时间轴真缺，或者这局本来就没有分钟数据。
+        # 前者给重试，后者（重开局 / 数据过期）说明白就行
+        hasSeries = bool(review.get('series'))
+        self.__retryRow.setVisible(
+            not hasSeries and review.get('timelineAvailable') is False)
+
+        # 没有曲线就把画布收起来：留一块空网格加一句「没有时间轴」比不显示更糟
+        self.__chart.setVisible(hasSeries)
+
+        names = {}
+
+        for row in (review.get('blue') or []) + (review.get('red') or []):
+            names[row.get('participantId')] = (
+                row.get('name') or f"#{row.get('championId')}")
+
+        self.__tree.setData(review.get('phases') or [], names)
+        self.__heat.setData(review.get('killMap') or {})
+
+        # 时间树 / 人头分布都靠 timeline；没有就把这两个页签禁掉，别点进去空
+        timelineOk = bool(review.get('timelineAvailable'))
+
+        for index, button in enumerate(self.__tabButtons):
+            button.setEnabled(index == 0 or timelineOk)
+
+        if not timelineOk and self.__stack.currentIndex() != 0:
+            self.__setTab(0)
 
         while self.__markLayout.count():
             item = self.__markLayout.takeAt(0)
