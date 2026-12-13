@@ -343,8 +343,7 @@ class MatchDetailDialog(QDialog):
         if not gameId:
             return
 
-        window = self.window()
-        show = getattr(window, 'showReview', None)
+        show = getattr(self.__hostWindow(), 'showReview', None)
 
         if not callable(show):
             return
@@ -352,6 +351,23 @@ class MatchDetailDialog(QDialog):
         # 详情弹窗自己是模态的，先关掉再跳，否则新页面被压在弹窗下面
         self.close()
         show(self.__puuid, gameId)
+
+    def __hostWindow(self):
+        """找到主窗口
+
+        不能用 self.window()：这个弹窗自己是顶层窗口（Qt.Dialog），
+        window() 返回的就是它自己，拿不到主窗口上的 showReview —— 表现是
+        点「复盘」毫无反应（不报错，静默 return）。
+        """
+        widget = self.parent()
+
+        while widget is not None:
+            if callable(getattr(widget, 'showReview', None)):
+                return widget
+
+            widget = widget.parent()
+
+        return None
 
     def __openReplay(self):
         """回放：客户端下载完会自己开观战端

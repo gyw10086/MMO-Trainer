@@ -13,6 +13,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
+# 有一项要真的造 QWidget（详情弹窗找宿主窗口），先备好 QApplication
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from PyQt5.QtWidgets import QApplication   # noqa: E402
+
+_APP = QApplication.instance() or QApplication(sys.argv)
+
 PASSED = 0
 FAILED = []
 
@@ -167,11 +174,42 @@ def testFilterAndFloat():
           and "rect.x() - base.x()" in popup)
 
 
+def testDetailDialogHost():
+    """详情弹窗要能沿 parent 链找到宿主窗口
+
+    曾经的 bug：弹窗自己是顶层窗口，`self.window()` 返回它自己，
+    `getattr(..., 'showReview')` 拿不到 → 点「复盘」静默无反应。
+    """
+    from PyQt5.QtWidgets import QWidget
+
+    from app.view.match_detail_dialog import MatchDetailDialog
+
+    class Host(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def showReview(self, puuid='', gameId=None, turn=False):
+            self.calls.append((puuid, gameId, turn))
+
+    host = Host()
+    host.resize(1200, 800)
+    dialog = MatchDetailDialog(host)
+    dialog._MatchDetailDialog__rawDetail = {'gameId': 42}
+    dialog._MatchDetailDialog__puuid = 'P'
+    dialog._MatchDetailDialog__openReview()
+
+    check('详情弹窗能找到宿主窗口并跳复盘', host.calls == [('P', 42, False)],
+          host.calls)
+    check('跳转后详情弹窗已关闭', not dialog.isVisible())
+
+
 def main():
     testFightBands()
     testSeries()
     testEntryPoints()
     testFilterAndFloat()
+    testDetailDialogHost()
 
     print()
 

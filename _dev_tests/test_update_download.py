@@ -286,10 +286,13 @@ def testPublishScript():
           update.mirrorOf(asset['browser_download_url']) == asset['mirrors'][0],
           f"{update.mirrorOf(asset['browser_download_url'])} vs {asset['mirrors'][0]}")
 
+    urls = update.candidateUrls({'assets': assets})
     check('脚本给的地址能被客户端展成候选',
-          update.candidateUrls({'assets': assets}) ==
-          [asset['browser_download_url'], asset['mirrors'][0]],
-          str(update.candidateUrls({'assets': assets})))
+          urls[:2] == [asset['browser_download_url'], asset['mirrors'][0]],
+          str(urls))
+    # 第三个候选走 GitHub Release 资产直链：jsDelivr 302 到 raw 时能兜住
+    check('候选里有 Release 直链兜底',
+          any('/releases/download/' in url for url in urls), str(urls))
 
 
 def testReleaseCommitName():
