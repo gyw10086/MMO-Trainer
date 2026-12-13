@@ -300,6 +300,9 @@ class Config(QConfig):
     bpOverlayOffsetSchema = ConfigItem(
         "Functions", "BpOverlayOffsetSchema", 0, RangeValidator(0, 99))
 
+    # 复盘页的小地图浮窗：几何存成 "x,y,w,h"（屏幕坐标），可以拖到主窗口外面
+    reviewMapGeometry = ConfigItem("Functions", "ReviewMapGeometry", "")
+
     enableReserveGameinfo = ConfigItem(
         "Functions", "EnableReserveGameinfo", False, BoolValidator())
 

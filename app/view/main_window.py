@@ -1971,11 +1971,15 @@ class MainWindow(FluentWindow):
 
         self.opggWindow.raise_()
 
-    def showReview(self, puuid: str = '', gameId=None):
-        """打开复盘页：生涯 / 战绩查询里有「复盘」入口，都从这里进"""
+    def showReview(self, puuid: str = '', gameId=None, turn: bool = False):
+        """打开复盘页：生涯 / 战绩查询里有「复盘」入口，都从这里进
+
+        turn=True 用在「从列表里点某一局」的场景：先进页面再翻到那一局，
+        用户能看见左列表定位到哪一行；详情弹窗里的复盘直接定位，不用翻。
+        """
         # 用户已经自己选了页面，之后客户端连上就别再抢回总览
         self.__connectSwitched = True
-        self.reviewInterface.open(puuid, gameId)
+        self.reviewInterface.open(puuid, gameId, turn=turn)
         self.checkAndSwitchTo(self.reviewInterface)
 
     def __refreshCareerInterface(self):

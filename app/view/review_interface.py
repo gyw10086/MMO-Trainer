@@ -9,24 +9,78 @@
 """
 import asyncio
 
-from PyQt5.QtCore import QPoint, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPixmap
-from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
-                             QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
+                             QLineEdit, QPushButton, QScrollArea, QSizePolicy,
+                             QToolButton, QVBoxLayout, QWidget)
 from qasync import asyncSlot
 
+from app.common.config import cfg
 from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.logger import logger
 from app.common.motion import HoverFade
 from app.components.review_chart import SERIES, ReviewChart
 from app.components.seraphine_interface import SeraphineInterface
 from app.lol.connector import connector
-from app.lol.review import buildReview
+from app.lol.review import buildReview, fightBands
 from app.lol.tools import parseGameRows
-from app.view.dialogs.review import EventStrip, ReviewRow
+from app.components.review_widgets import EventStrip, ReviewRow
 
 LIST_W = 288
 ROW_H = 52
+
+# 对位筛选：界面写中文，行里存的是 LCU 的 lane
+LANES = (('上单', 'TOP'), ('打野', 'JUNGLE'), ('中单', 'MIDDLE'),
+         ('AD', 'BOTTOM'), ('辅助', 'UTILITY'))
+
+
+def buttonStyle(size: int = 12, radius: int = 8, primary: bool = False) -> str:
+    """页面里所有按钮的统一外观
+
+    踩过的坑：手写 QSS 时漏掉 `font-size`，按钮就继承应用默认字号（9~10px），
+    再被固定的宽高挤一下，字就小到看不清甚至被省略成「上一场…」。
+    集中在一个函数里写，字号不会再漏。
+    """
+    if primary:
+        base = (f"color: {color('textOnBrand')}; background: {color('brand')};"
+                f" border: 1px solid transparent;")
+        hover = f"background: {color('brandMuted')};"
+    else:
+        base = (f"color: {color('textSub')}; background: {color('chipBg')};"
+                f" border: 1px solid {color('line')};")
+        hover = f"color: {color('text')}; background: {color('hover')};"
+
+    return (f"QPushButton {{ {base} border-radius: {radius}px;"
+            f" padding: 0 12px; font-size: {size}px; }}"
+            f"QPushButton:hover {{ {hover} }}"
+            f"QPushButton:checked {{ color: {color('brand')};"
+            f" background: {color('chipBg')};"
+            f" border: 1px solid {color('borderStrong')}; }}"
+            f"QPushButton:disabled {{ color: {color('textMuted')}; }}")
+
+
+def toolButtonStyle(size: int = 12) -> str:
+    """带下拉箭头的筛选按钮：和普通按钮同一套外观，只是多一个 ▾"""
+    return (f"QToolButton {{ color: {color('textSub')};"
+            f" background: {color('chipBg')}; border: 1px solid {color('line')};"
+            f" border-radius: 13px; padding: 0 12px; font-size: {size}px; }}"
+            f"QToolButton:hover {{ color: {color('text')};"
+            f" background: {color('hover')}; }}"
+            f"QToolButton::menu-indicator {{ image: none; width: 0; }}")
+
+
+def menuStyle(size: int = 12) -> str:
+    """筛选下拉的菜单外观：和卡片同色、圆角，别用系统默认灰"""
+    return (f"QMenu {{ background: {color('bgCard')};"
+            f" border: 1px solid {color('line')}; border-radius: 10px;"
+            f" padding: 6px; font-size: {size}px; }}"
+            f"QMenu::item {{ color: {color('textSub')}; padding: 6px 20px;"
+            f" border-radius: 6px; }}"
+            f"QMenu::item:selected {{ color: {color('text')};"
+            f" background: {color('hover')}; }}"
+            f"QMenu::separator {{ height: 1px; background: {color('line')};"
+            f" margin: 4px 8px; }}")
 
 
 def _mmss(seconds) -> str:
@@ -139,6 +193,299 @@ class _MatchRow(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class MapFloatWindow(QWidget):
+    """可拖到主窗口外面的小地图浮窗
+
+    做成顶层工具窗口（Qt.Tool）：父窗口之上的浮层、可以移出客户区，
+    跟着主窗口一起最小化/关闭。位置记在 cfg 里，下次进来还原。
+    """
+
+    picked = pyqtSignal(str)
+
+    MIN_SIZE = (280, 320)
+    DEFAULT_SIZE = (360, 420)
+
+    def __init__(self, owner):
+        super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint)
+
+        self.setObjectName('reviewMapFloat')
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"QWidget#reviewMapFloat {{ background: {color('bgCard')};"
+            f" border: 1px solid {color('line')}; border-radius: 12px; }}")
+        self.setMinimumSize(*self.MIN_SIZE)
+        self.resize(*self.DEFAULT_SIZE)
+        self.setMouseTracking(True)
+
+        self.__dragOffset = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 0, 0, 0)
+        header.setSpacing(6)
+
+        title = QLabel('小地图', self)
+        title.setStyleSheet(f"color: {color('textSub')}; " + font(11, bold=True))
+        header.addWidget(title)
+        header.addStretch(1)
+
+        self.__closeButton = QPushButton('✕', self)
+        self.__closeButton.setCursor(Qt.PointingHandCursor)
+        self.__closeButton.setFixedSize(22, 22)
+        self.__closeButton.setToolTip('收起小地图（下次进复盘还会出来）')
+        self.__closeButton.setStyleSheet(
+            f"QPushButton {{ color: {color('textMuted')}; background: transparent;"
+            f" border: none; border-radius: 11px; font-size: 12px; }}"
+            f"QPushButton:hover {{ color: {color('text')};"
+            f" background: {color('hover')}; }}")
+        self.__closeButton.clicked.connect(self.hide)
+        header.addWidget(self.__closeButton)
+        layout.addLayout(header)
+
+        from app.components.review_widgets import MinimapPanel
+
+        self.panel = MinimapPanel(self)
+        self.panel.setMinimumSize(240, 240)
+        self.panel.picked.connect(self.picked.emit)
+        layout.addWidget(self.panel, 1)
+
+        hint = QLabel('按住拖动 · 点地图上的点定位事件', self)
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet(f"color: {color('textMuted')}; " + font(9))
+        layout.addWidget(hint)
+
+    # ---- 数据 ----
+    def setData(self, events, players):
+        self.panel.setData(events, players)
+
+    def setSelection(self, eventId):
+        self.panel.setSelection(eventId)
+
+    # ---- 位置 ----
+    def showAtDefault(self):
+        self.setGeometry(self.__targetGeometry())
+        self.show()
+        self.raise_()
+
+    def __targetGeometry(self):
+        """优先还原上次的位置；越界（比如换了分辨率）就落回主窗口右侧"""
+        width, height = self.DEFAULT_SIZE
+        raw = str(cfg.get(cfg.reviewMapGeometry) or '')
+
+        if raw:
+            try:
+                x, y, width, height = [int(part) for part in raw.split(',')]
+            except (TypeError, ValueError):
+                width, height = self.DEFAULT_SIZE
+                x = y = None
+        else:
+            x = y = None
+
+        width = max(self.MIN_SIZE[0], width)
+        height = max(self.MIN_SIZE[1], height)
+
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else QRectF(0, 0, 1920, 1080)
+
+        if x is None or y is None:
+            owner = self.parent().window() if self.parent() else None
+            base = owner.geometry() if owner else area.toRect()
+            x = base.right() - width - 40
+            y = base.top() + 120
+
+        # 允许放到窗口外，但不能整块跑到屏幕外看不见
+        x = max(area.left() - width + 60, min(x, area.right() - 60))
+        y = max(area.top(), min(y, area.bottom() - 60))
+        return QRectF(x, y, width, height).toRect()
+
+    def __saveGeometry(self):
+        rect = self.geometry()
+        cfg.set(cfg.reviewMapGeometry,
+                f'{rect.x()},{rect.y()},{rect.width()},{rect.height()}')
+
+    def hideEvent(self, event):
+        self.__saveGeometry()
+        super().hideEvent(event)
+
+    # ---- 拖动 ----
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.__dragOffset = event.globalPos() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.__dragOffset is not None and event.buttons() & Qt.LeftButton:
+            self.move(event.globalPos() - self.__dragOffset)
+            event.accept()
+            return
+
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.__dragOffset is not None:
+            self.__dragOffset = None
+            self.__saveGeometry()
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+
+
+class PlayerSwitchPopup(QFrame):
+    """「切换」弹出层：本局十人 + 关注列表 + 名字搜索
+
+    复盘时最常切的是这一局的九个人，其次才是关注列表，所以本局十人排在上面；
+    两个列表都限高滚动，关注几十个人的时候不会把浮层撑到屏幕外面去。
+    """
+
+    picked = pyqtSignal(dict)
+    searchRequested = pyqtSignal(str)
+
+    WIDTH = 320
+    LIST_HEIGHT = 260
+
+    def __init__(self, parent, rows, title='切换查看的人'):
+        super().__init__(parent, Qt.Popup)
+
+        self.setObjectName('switchPopup')
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedWidth(self.WIDTH)
+        self.setStyleSheet(
+            f"QFrame#switchPopup {{ background: {color('bgCard')};"
+            f" border: 1px solid {color('line')}; border-radius: 12px; }}")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        head = QLabel(title, self)
+        head.setStyleSheet(f"color: {color('text')}; " + font(12, bold=True))
+        layout.addWidget(head)
+
+        searchRow = QHBoxLayout()
+        searchRow.setContentsMargins(0, 0, 0, 0)
+        searchRow.setSpacing(8)
+
+        self.searchEdit = QLineEdit(self)
+        self.searchEdit.setPlaceholderText('名字#编号，回车搜索')
+        self.searchEdit.setFixedHeight(30)
+        self.searchEdit.setStyleSheet(
+            f"QLineEdit {{ color: {color('text')}; background: {color('bg1')};"
+            f" border: 1px solid {color('line')}; border-radius: 8px;"
+            f" padding: 0 10px; font-size: 12px; }}")
+        self.searchEdit.returnPressed.connect(self.__submitSearch)
+        searchRow.addWidget(self.searchEdit, 1)
+
+        searchButton = QPushButton('搜索', self)
+        searchButton.setCursor(Qt.PointingHandCursor)
+        searchButton.setFixedHeight(30)
+        searchButton.setStyleSheet(buttonStyle(12, 8, primary=True))
+        searchButton.clicked.connect(self.__submitSearch)
+        searchRow.addWidget(searchButton)
+        layout.addLayout(searchRow)
+
+        self.message = QLabel('', self)
+        self.message.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
+        self.message.hide()
+        layout.addWidget(self.message)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setFixedHeight(self.LIST_HEIGHT)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.viewport().setStyleSheet('background: transparent;')
+        scroll.setStyleSheet(
+            "QScrollBar:vertical { background: transparent; width: 8px;"
+            " margin: 0; border: none; }"
+            f"QScrollBar::handle:vertical {{ background: {color('borderStrong')};"
+            " min-height: 28px; border-radius: 4px; margin: 1px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical"
+            " { height: 0; border: none; background: transparent; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical"
+            " { background: transparent; }")
+
+        host = QWidget()
+        host.setStyleSheet('background: transparent;')
+        hostLayout = QVBoxLayout(host)
+        hostLayout.setContentsMargins(0, 0, 0, 0)
+        hostLayout.setSpacing(2)
+
+        self.__addSection(hostLayout, '本局十人', rows, host)
+        self.__addSection(hostLayout, '我的关注', self.__favorites(), host)
+        hostLayout.addStretch(1)
+
+        scroll.setWidget(host)
+        layout.addWidget(scroll)
+
+    @staticmethod
+    def __favorites():
+        from app.common import favorites
+
+        items = []
+
+        for item in (favorites.load() or [])[:60]:
+            name = item.get('name') or item.get('gameName') or ''
+            tag = item.get('tagLine') or ''
+            items.append({'puuid': item.get('puuid') or '',
+                          'name': name,
+                          'tagLine': tag,
+                          'championName': ''})
+
+        return [item for item in items if item['puuid']]
+
+    def __addSection(self, layout, title, rows, parent):
+        if not rows:
+            return
+
+        label = QLabel(title, parent)
+        label.setStyleSheet(
+            f"color: {color('textMuted')}; " + font(10, bold=True))
+        layout.addWidget(label)
+
+        for row in rows:
+            name = row.get('name') or ''
+            tag = row.get('tagLine') or ''
+            champion = row.get('championName') or ''
+            text = f'{name} #{tag}' if tag else name
+
+            if champion:
+                text = f'{text} · {champion}'
+
+            item = QPushButton(text, parent)
+            item.setCursor(Qt.PointingHandCursor)
+            item.setFixedHeight(30)
+            item.setStyleSheet(
+                f"QPushButton {{ color: {color('textSub')}; background: transparent;"
+                f" border: none; border-radius: 8px; padding: 0 8px;"
+                f" font-size: 12px; text-align: left; }}"
+                f"QPushButton:hover {{ color: {color('text')};"
+                f" background: {color('hover')}; }}")
+            item.clicked.connect(
+                lambda _checked=False, info=row: self.picked.emit(info))
+            layout.addWidget(item)
+
+    def __submitSearch(self):
+        text = self.searchEdit.text().strip()
+
+        if not text:
+            return
+
+        if '#' not in text:
+            self.message.setText('要带编号：名字#编号')
+            self.message.show()
+            return
+
+        self.message.hide()
+        self.searchRequested.emit(text)
+
+
 class ReviewInterface(SeraphineInterface):
     """赛后复盘页"""
 
@@ -156,6 +503,15 @@ class ReviewInterface(SeraphineInterface):
         self.__index = -1
         self.__pendingGameId = None
         self.__selfRetries = 0
+        # 过滤：只看某个人（puuid）或某几路对位（lane）。两者互斥，
+        # 同时开的话没人看得懂「既是我又是打野」之外的语义。
+        self.__focusPuuid = ''
+        self.__focusName = ''
+        self.__lanes = set()
+        self.__filterInstalled = False
+        self.__filteredEvents = []
+        self.__turnPending = False
+        self.__ownerWindow = None
 
         self.__buildUi()
 
@@ -186,8 +542,15 @@ class ReviewInterface(SeraphineInterface):
         titleRow.addWidget(self.title)
 
         self.playerLabel = QLabel('', head)
-        self.playerLabel.setStyleSheet(f"color: {color('textSub')}; " + font(11))
+        self.playerLabel.setStyleSheet(f"color: {color('textSub')}; " + font(13))
         titleRow.addWidget(self.playerLabel)
+
+        self.switchButton = QPushButton('切换', head)
+        self.switchButton.setCursor(Qt.PointingHandCursor)
+        self.switchButton.setFixedHeight(26)
+        self.switchButton.setStyleSheet(buttonStyle(12, 13))
+        self.switchButton.clicked.connect(self.__openSwitchPopup)
+        titleRow.addWidget(self.switchButton)
         titleRow.addStretch(1)
 
         self.resultLabel = QLabel('', head)
@@ -198,14 +561,12 @@ class ReviewInterface(SeraphineInterface):
         self.nextButton = QPushButton('下一场', head)
 
         for button in (self.prevButton, self.nextButton):
-            button.setFixedSize(72, 28)
+            # 只给下限、不写死宽度：72px 装不下「上一场」+ 内边距时 Qt 会
+            # 直接省略成「上一场…」，这也是之前那三条灰条的来源
+            button.setMinimumWidth(82)
+            button.setFixedHeight(30)
             button.setCursor(Qt.PointingHandCursor)
-            button.setStyleSheet(
-                f"QPushButton {{ color: {color('textSub')};"
-                f" background: {color('chipBg')}; border: 1px solid {color('line')};"
-                f" border-radius: 8px; }}"
-                f"QPushButton:hover {{ color: {color('text')}; }}"
-                f"QPushButton:disabled {{ color: {color('textMuted')}; }}")
+            button.setStyleSheet(buttonStyle(12, 9))
             titleRow.addWidget(button)
 
         self.prevButton.clicked.connect(lambda: self.__step(-1))
@@ -216,6 +577,7 @@ class ReviewInterface(SeraphineInterface):
         self.hint = QLabel('', head)
         self.hint.setStyleSheet(f"color: {color('textMuted')}; " + font(9))
         headLayout.addWidget(self.hint)
+
         root.addWidget(head)
 
         # ---- 主体：左列表 + 右图
@@ -292,11 +654,11 @@ class ReviewInterface(SeraphineInterface):
             button = QPushButton(text, chartBox)
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
-            button.setFixedHeight(22)
+            button.setFixedHeight(26)
             button.setStyleSheet(
                 f"QPushButton {{ color: {color('textMuted')};"
                 f" background: transparent; border: 1px solid transparent;"
-                f" border-radius: 11px; padding: 0 10px; }}"
+                f" border-radius: 13px; padding: 0 12px; font-size: 12px; }}"
                 f"QPushButton:hover {{ color: {color('textSub')}; }}"
                 f"QPushButton:checked {{ color: {color('brand')};"
                 f" background: {color('chipBg')};"
@@ -310,6 +672,34 @@ class ReviewInterface(SeraphineInterface):
             self.tabButtons[key] = button
 
         tabs.addStretch(1)
+
+        # ---- 过滤条：只看某人 / 对位（可多选）
+        filterRow = QHBoxLayout()
+        filterRow.setContentsMargins(0, 0, 0, 0)
+        filterRow.setSpacing(8)
+
+        self.focusButton = QToolButton(chartBox)
+        self.focusButton.setText('全部事件')
+        self.focusButton.setCursor(Qt.PointingHandCursor)
+        self.focusButton.setFixedHeight(26)
+        self.focusButton.setPopupMode(QToolButton.InstantPopup)
+        self.focusButton.setStyleSheet(toolButtonStyle())
+
+        self.laneButton = QToolButton(chartBox)
+        self.laneButton.setText('对位 · 全部')
+        self.laneButton.setCursor(Qt.PointingHandCursor)
+        self.laneButton.setFixedHeight(26)
+        self.laneButton.setPopupMode(QToolButton.InstantPopup)
+        self.laneButton.setStyleSheet(toolButtonStyle())
+
+        for button in (self.focusButton, self.laneButton):
+            filterRow.addWidget(button)
+
+        self.filterHint = QLabel('', chartBox)
+        self.filterHint.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
+        filterRow.addWidget(self.filterHint)
+        filterRow.addStretch(0)
+        tabs.addLayout(filterRow)
         chartLayout.addLayout(tabs)
 
         self.chart = ReviewChart(chartBox)
@@ -320,8 +710,9 @@ class ReviewInterface(SeraphineInterface):
         rightLayout.addWidget(chartBox, 1)
 
         self.strip = EventStrip(right)
-        self.strip.setMinimumHeight(74)
-        self.strip.setMaximumHeight(74)
+        # 卡片 78 高 + 描边：给 96 才不会把下沿切掉（之前给 74，卡片下半截被挡）
+        self.strip.setMinimumHeight(96)
+        self.strip.setMaximumHeight(96)
         self.strip.picked.connect(self.__onPickEvent)
         rightLayout.addWidget(self.strip)
 
@@ -342,34 +733,19 @@ class ReviewInterface(SeraphineInterface):
         self.setWidget(content)
         self.__onSeries('diff')
         self.__buildMinimap()
+        self.__buildFilterMenus()
 
     # ------------------------------------------------------------------ 地图浮窗
     def __buildMinimap(self):
-        """贴右边的小地图浮层：跟着选中事件聚焦，离开复盘就收起来"""
-        from app.view.dialogs.review import MinimapPanel
+        """小地图做成独立浮窗
 
-        self.minimapBox = QFrame(self)
-        self.minimapBox.setObjectName('minimapBox')
-        self.minimapBox.setFixedWidth(320)
-        self.minimapBox.setStyleSheet(
-            f"QFrame#minimapBox {{ background: {color('bgCard')};"
-            f" border: 1px solid {color('line')}; border-radius: 12px; }}")
-        self.minimapBox.hide()
-
-        layout = QVBoxLayout(self.minimapBox)
-        layout.setContentsMargins(2, 2, 2, 8)
-        layout.setSpacing(0)
-
-        self.minimap = MinimapPanel(self.minimapBox)
-        self.minimap.setMinimumSize(300, 300)
-        self.minimap.picked.connect(self.__onPickEvent)
-        layout.addWidget(self.minimap, 1)
-
-        self.minimapHint = QLabel('点地图上的点，也能定位事件', self.minimapBox)
-        self.minimapHint.setAlignment(Qt.AlignCenter)
-        self.minimapHint.setStyleSheet(
-            f"color: {color('textMuted')}; " + font(9))
-        layout.addWidget(self.minimapHint)
+        页内控件做不到「拖到主窗口外面」——只要它还是子控件，就被父窗口的
+        客户区裁掉。所以换成 `Qt.Tool` 顶层窗口：始终浮在主窗口之上，
+        可以拖到屏幕任何位置；进复盘显示、离开收起、主窗口最小化跟着藏。
+        """
+        self.minimapWindow = MapFloatWindow(self)
+        self.minimapWindow.picked.connect(self.__onPickEvent)
+        self.minimap = self.minimapWindow.panel
 
     def __buildTable(self, parent, title):
         box = QWidget(parent)
@@ -389,21 +765,274 @@ class ReviewInterface(SeraphineInterface):
         return box, rows
 
     # ------------------------------------------------------------------ 数据
-    def open(self, puuid: str = '', gameId=None):
-        """从生涯 / 战绩查询跳进来时带上看谁、看哪局"""
+    # ------------------------------------------------------------------ 过滤
+    def __buildFilterMenus(self):
+        from PyQt5.QtWidgets import QMenu
+
+        self.focusMenu = QMenu(self.focusButton)
+        self.focusMenu.setStyleSheet(menuStyle())
+        self.focusButton.setMenu(self.focusMenu)
+
+        self.laneMenu = QMenu(self.laneButton)
+        self.laneMenu.setStyleSheet(menuStyle())
+        self.laneButton.setMenu(self.laneMenu)
+
+        self.__refreshFilterMenus()
+
+    def __refreshFilterMenus(self):
+        from PyQt5.QtWidgets import QMenu
+
+        self.focusMenu.clear()
+        self.focusMenu.addAction('全部事件', lambda: self.__onFocusChosen('', ''))
+
+        me = (self.__review or {}).get('me') or {}
+
+        if me.get('puuid'):
+            self.focusMenu.addAction(
+                f"只看我（{me.get('name') or ''}）",
+                lambda: self.__onFocusChosen(me.get('puuid'), me.get('name') or '我'))
+
+        rows = ((self.__review or {}).get('blue') or []) + \
+               ((self.__review or {}).get('red') or [])
+
+        if rows:
+            self.focusMenu.addSeparator()
+
+            for row in rows:
+                puuid = row.get('puuid') or ''
+
+                if not puuid or puuid == me.get('puuid'):
+                    continue
+
+                name = row.get('name') or ''
+                champion = row.get('championName') or ''
+                text = f'{name} · {champion}' if champion else name
+                self.focusMenu.addAction(
+                    text, lambda _c=False, p=puuid, n=name: self.__onFocusChosen(p, n))
+
+        self.laneMenu.clear()
+
+        for title, lane in LANES:
+            action = self.laneMenu.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(lane in self.__lanes)
+            action.triggered.connect(
+                lambda checked, code=lane: self.__toggleLane(code, checked))
+
+        self.laneMenu.addSeparator()
+        self.laneMenu.addAction('清除对位', self.__clearLanes)
+
+    def __onFocusChosen(self, puuid, name):
+        self.__focusPuuid = puuid or ''
+        self.__focusName = name or ''
+        self.__lanes = set()
+        self.__syncFilterButtons()
+        self.__applyFilter()
+
+    def __toggleLane(self, lane, checked):
+        if checked:
+            self.__lanes.add(lane)
+        else:
+            self.__lanes.discard(lane)
+
+        if self.__lanes:
+            self.__focusPuuid = ''
+            self.__focusName = ''
+
+        self.__syncFilterButtons()
+        self.__applyFilter()
+
+    def __clearLanes(self):
+        self.__lanes = set()
+        self.__syncFilterButtons()
+        self.__applyFilter()
+
+    def __syncFilterButtons(self):
+        if self.__focusPuuid:
+            label = self.__focusName or '某人'
+            self.focusButton.setText(f'只看 {label}')
+        else:
+            self.focusButton.setText('全部事件')
+
+        if self.__lanes:
+            names = '、'.join(
+                title for title, lane in LANES if lane in self.__lanes)
+            self.laneButton.setText(f'对位 · {names}')
+        else:
+            self.laneButton.setText('对位 · 全部')
+
+        self.__refreshFilterMenus()
+
+    def __filterPuuids(self):
+        if self.__focusPuuid:
+            return {self.__focusPuuid}
+
+        if not self.__lanes:
+            return set()
+
+        rows = ((self.__review or {}).get('blue') or []) + \
+               ((self.__review or {}).get('red') or [])
+        return {row.get('puuid') for row in rows
+                if row.get('puuid') and (row.get('lane') or '') in self.__lanes}
+
+    @staticmethod
+    def __touched(event):
+        ids = {event.get('killer') or '', event.get('victim') or ''}
+        ids.update(event.get('participants') or [])
+        ids.discard('')
+        return ids
+
+    def __applyFilter(self):
+        review = self.__review or {}
+
+        if not review:
+            return
+
+        events = review.get('events') or []
+        players = {row.get('puuid'): row
+                   for row in (review.get('blue') or []) + (review.get('red') or [])}
+        targets = self.__filterPuuids()
+        hasMap = bool(review.get('timelineAvailable'))
+
+        if not targets:
+            self.chart.setFiltered()
+            self.strip.setData(events, players)
+            self.minimapWindow.setData(events, players)
+            self.filterHint.setText('')
+            self.__filteredEvents = events
+            return
+
+        filtered = [event for event in events
+                    if self.__touched(event) & targets]
+
+        # 目标点（龙/塔/水晶）没参与人字段，但 builder 里记了拿它的人，
+        # 所以只留「过滤后仍然出现的目标分钟」，胶囊才不会全亮着
+        objectiveMinutes = {event.get('minute') for event in filtered
+                            if event.get('kind') != 'kill'}
+        marks = [mark for mark in (review.get('marks') or [])
+                 if mark.get('minute') in objectiveMinutes]
+        kills = [{'minute': event.get('minute')}
+                 for event in filtered if event.get('kind') == 'kill']
+        fights = fightBands(kills) if kills else []
+
+        self.chart.setFiltered(filtered, marks, fights)
+        self.strip.setData(filtered, players)
+        self.minimapWindow.setData(filtered, players)
+        self.filterHint.setText(f'过滤后 {len(filtered)} 条事件')
+        self.__filteredEvents = filtered
+
+    # ------------------------------------------------------------------ 切换人
+    def __openSwitchPopup(self):
+        review = self.__review or {}
+        rows = []
+
+        for row in (review.get('blue') or []) + (review.get('red') or []):
+            if row.get('puuid'):
+                rows.append({'puuid': row.get('puuid'),
+                             'name': row.get('name') or '',
+                             'tagLine': row.get('tagLine') or '',
+                             'championName': row.get('championName') or ''})
+
+        popup = PlayerSwitchPopup(self, rows)
+        popup.picked.connect(self.__onSwitchPicked)
+        popup.searchRequested.connect(self.__onSwitchSearch)
+        popup.adjustSize()
+
+        point = self.switchButton.mapToGlobal(
+            QPoint(0, self.switchButton.height() + 6))
+        popup.move(point)
+        popup.show()
+        self.__switchPopup = popup
+
+    def __onSwitchPicked(self, info):
+        puuid = (info or {}).get('puuid') or ''
+
+        if getattr(self, '__switchPopup', None) is not None:
+            self.__switchPopup.close()
+
+        if not puuid or puuid == self.__puuid:
+            return
+
+        # 留在复盘页，直接换成这个人的对局列表
+        self.open(puuid)
+
+    @asyncSlot()
+    async def __onSwitchSearch(self, text):
+        """搜索名字：和战绩查询一个口径，查到就直接去生涯页
+
+        去生涯而不是在这里硬查，是因为生涯页本来就有「复盘」入口——
+        顺手还能看这个人的段位和最近 20 场，比只换一个复盘列表有用。
+        """
+        try:
+            summoner = await connector.getSummonerByName(text)
+        except Exception as error:                     # noqa: BLE001
+            logger.warning(f'review switch search failed: {error}')
+            summoner = None
+
+        message = getattr(getattr(self, '__switchPopup', None), 'message', None)
+
+        if not summoner or summoner.get('errorCode'):
+            if message is not None:
+                message.setText('没找到这个召唤师，检查一下编号')
+                message.show()
+
+            return
+
+        if getattr(self, '__switchPopup', None) is not None:
+            self.__switchPopup.close()
+
+        window = self.window()
+        career = getattr(window, 'careerInterface', None)
+        switch = getattr(window, 'checkAndSwitchTo', None)
+
+        if career is not None and callable(switch):
+            switch(career)
+            await career.updateInterface(summoner=summoner)
+            return
+
+        self.open(summoner.get('puuid') or '')
+
+    # ------------------------------------------------------------------ 数据
+    def open(self, puuid: str = '', gameId=None, turn: bool = False):
+        """从生涯 / 战绩查询跳进来时带上看谁、看哪局
+
+        turn=True 表示「先进这一页、再翻到这一局」：从列表里点某局复盘时用，
+        这样用户能看到左列表定位到那一行，而不是页面已经悄悄翻好了。
+        """
         if puuid and puuid != self.__puuid:
             self.__puuid = puuid
             self.__games = []
             self.__index = -1
             self.__clearList()
 
-        if self.__games:
-            self.__selectGame(gameId)
-        else:
-            # 列表还没拉：先记下来，等 __reload 拿到对局再定位
-            self.__pendingGameId = gameId
-
+        self.__pendingGameId = gameId
+        self.__turnPending = bool(turn)
         self.__reload()
+
+    def pageAt(self, index: int):
+        """外部（主窗口/生涯）让复盘页翻到第 index 局"""
+        if 0 <= index < len(self.__games):
+            self.__step(index - self.__index)
+
+    def __consumePendingGame(self) -> None:
+        """列表到齐后定位到 pending 的那一局"""
+        gameId = self.__pendingGameId
+        self.__pendingGameId = None
+
+        if not self.__games:
+            return
+
+        target = -1
+
+        for index, game in enumerate(self.__games):
+            if gameId and game.get('gameId') == gameId:
+                target = index
+                break
+
+        if target < 0:
+            target = 0
+
+        self.__step(target - self.__index)
 
     def showEvent(self, event):
         """用户自己点导航进来时也要拉数据
@@ -413,38 +1042,46 @@ class ReviewInterface(SeraphineInterface):
         """
         super().showEvent(event)
 
-        if getattr(self, 'minimapBox', None) is not None and self.__review:
-            self.minimapBox.setVisible(True)
-            self.__layoutMinimap()
+        if not self.__filterInstalled:
+            window = self.window()
+
+            if window is not None:
+                window.installEventFilter(self)
+                self.__ownerWindow = window
+                self.__filterInstalled = True
+
+        if getattr(self, 'minimapWindow', None) is not None and self.__review:
+            hasMap = bool(self.__review.get('timelineAvailable'))
+            self.minimapWindow.setVisible(hasMap)
 
         if not self.__games and not self.hint.text().startswith('正在'):
             self.__reload()
 
     def hideEvent(self, event):
         """离开复盘页就收起地图浮窗"""
-        if getattr(self, 'minimapBox', None) is not None:
-            self.minimapBox.hide()
+        if getattr(self, 'minimapWindow', None) is not None:
+            self.minimapWindow.hide()
 
         super().hideEvent(event)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.__layoutMinimap()
+    def eventFilter(self, obj, event):
+        """主窗口最小化时把浮窗一起收起来，恢复时再露出来
 
-    def __layoutMinimap(self):
-        box = getattr(self, 'minimapBox', None)
+        浮窗是顶层窗口，不会跟着父窗口自动最小化；不管的话主窗口收进任务栏，
+        屏幕上会孤零零留一张地图。
+        """
+        window = self.__ownerWindow
 
-        if box is None or box.isHidden():
-            return
+        # 页面切走以后 self.window() 会是 None，所以记住当初挂载的那个窗口
+        if window is not None and obj is window \
+                and event.type() == QEvent.WindowStateChange:
+            if window.isMinimized() or not window.isVisible():
+                self.minimapWindow.hide()
+            elif self.isVisible() and self.__review \
+                    and self.__review.get('timelineAvailable'):
+                self.minimapWindow.show()
 
-        # 贴在曲线区右上角：页面本身是滚动区，用 self.width() 算会跑偏
-        anchor = getattr(self, 'chartBox', None)
-        origin = anchor.mapTo(self, QPoint(0, 0)) if anchor else QPoint(0, 0)
-        width = box.width()
-        available = (anchor.width() if anchor else self.width())
-        height = min(360, max(240, (anchor.height() if anchor else 400) - 24))
-        box.setGeometry(origin.x() + available - width - 14, origin.y() + 12,
-                        width, height)
+        return super().eventFilter(obj, event)
 
     def setSelfSummoner(self, summoner: dict):
         """主窗口登录成功后把「我是谁」推过来；还没数据就顺手拉一轮"""
@@ -508,7 +1145,13 @@ class ReviewInterface(SeraphineInterface):
             self.hint.setText('这个人的最近对局没拉到，稍后再试')
             return
 
-        # 从生涯/详情跳进来时记着「要看哪一局」，列表到位之后才选得出来
+        # 从生涯/详情跳进来时记着「要看哪一局」，列表到位之后才选得出来；
+        # turn=True 的请求要先露出页面再翻，翻页动画才看得见
+        if self.__pendingGameId and self.__turnPending:
+            self.__turnPending = False
+            self.__consumePendingGame()
+            return
+
         if self.__pendingGameId:
             self.__selectGame(self.__pendingGameId)
             self.__pendingGameId = None
@@ -668,14 +1311,13 @@ class ReviewInterface(SeraphineInterface):
         self.strip.setData(review.get('events') or [], players)
 
         if getattr(self, 'minimap', None) is not None:
-            self.minimap.setData(review.get('events') or [], players)
             hasMap = bool(review.get('timelineAvailable'))
-            self.minimapBox.setVisible(hasMap and self.isVisible())
-            # 地图浮窗压在曲线区上会遮住后半段曲线：把曲线右内边距让出来
-            self.chartLayout.setContentsMargins(10, 8,
-                                                10 + (334 if hasMap else 0), 8)
-            # 布局此刻还没走完（刚 setWidget），下一轮事件循环再贴边
-            QTimer.singleShot(0, self.__layoutMinimap)
+            self.minimapWindow.setData(review.get('events') or [], players)
+
+            if hasMap and self.isVisible():
+                self.minimapWindow.showAtDefault()
+            elif not hasMap:
+                self.minimapWindow.hide()
 
         self.__rowWidgets = []
 
@@ -695,6 +1337,8 @@ class ReviewInterface(SeraphineInterface):
 
         self.__syncButtons()
         self.__syncRows()
+        self.__syncFilterButtons()
+        self.__applyFilter()
 
     # ------------------------------------------------------------------ 联动
     def __onSeries(self, key):
@@ -702,9 +1346,10 @@ class ReviewInterface(SeraphineInterface):
         self.__syncButtons()
 
     def __onPickEvent(self, eventId):
-        events = self.__review.get('events') or []
-        # 卡片自己也要亮起来：只动曲线的话，用户不知道点中的是哪张卡
-        self.strip.setSelection(eventId)
+        events = self.__filteredEvents or (self.__review.get('events') or [])
+        # 卡片自己也要亮起来；从曲线/地图过来的选中要把卡片滚到正中，
+        # 用户自己点卡片时则一动不动（否则点哪张哪张跑位）
+        self.strip.setSelection(eventId, center=False)
 
         for event in events:
             if event.get('id') == eventId:
@@ -712,6 +1357,17 @@ class ReviewInterface(SeraphineInterface):
                 self.__highlightParticipants(event)
                 self.__focusMap(event)
                 break
+
+    def __syncSelection(self, eventId):
+        """曲线/地图选中：卡片亮起来并滚到中间"""
+        for event in (self.__filteredEvents or []):
+            if event.get('id') == eventId:
+                self.chart.setSelection(int(event.get('minute') or 0))
+                self.__highlightParticipants(event)
+                self.__focusMap(event)
+                break
+
+        self.strip.setSelection(eventId, center=True)
 
     def __onPickMinute(self, minute):
         """在曲线上点一下：挑这一分钟里最值得看的一条事件，再走同一条联动"""
@@ -746,7 +1402,6 @@ class ReviewInterface(SeraphineInterface):
 
         if event and event.get('map'):
             panel.setSelection(event.get('id') or '')
-            panel.setVisible(True)
         else:
             panel.setSelection('')
 

@@ -1440,18 +1440,6 @@ class CareerInterface(SeraphineInterface):
 
         menu.exec_(QCursor.pos())
 
-    def __openReview(self, game: dict):
-        from app.view.dialogs.review import ReviewDialog
-
-        gameId = game.get('gameId')
-
-        if not gameId:
-            return
-
-        dialog = ReviewDialog(self.window())
-        dialog.load(gameId, self.puuid)
-        dialog.exec_()
-
     def __openReviewPage(self, game: dict):
         """行右侧「复盘」和右键菜单都走这里：开一级页而不是弹窗"""
         gameId = game.get('gameId')
@@ -1463,9 +1451,7 @@ class CareerInterface(SeraphineInterface):
         show = getattr(window, 'showReview', None)
 
         if callable(show):
-            show(self.puuid, gameId)
-        else:
-            self.__openReview(game)
+            show(self.puuid, gameId, turn=True)
 
     def __openReplay(self, game: dict):
         from app.common.qfluentwidgets import InfoBar, InfoBarPosition

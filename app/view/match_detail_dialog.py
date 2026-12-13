@@ -332,9 +332,8 @@ class MatchDetailDialog(QDialog):
     def __openReview(self):
         """跳到一级页的复盘：同一个 gameId，不再多要一次详情请求
 
-        以前这里弹的是旧版浮层（时间树 / 人头分布那一套）。现在复盘
-        有了独立页面，详情里的按钮就该把人送过去，而不是再开一个窗口
-        让他自己找 —— 两套界面同时存在只会让人以为功能重复。
+        以前这里弹的是旧版浮层（时间树 / 人头分布那一套）。现在复盘有了
+        独立页面，详情里的按钮就该把人送过去，而不是再开一个窗口让他自己找。
         """
         if not self.__rawDetail:
             return
@@ -347,16 +346,12 @@ class MatchDetailDialog(QDialog):
         window = self.window()
         show = getattr(window, 'showReview', None)
 
-        if callable(show):
-            self.close()
-            show(self.__puuid, gameId)
+        if not callable(show):
             return
 
-        from app.view.dialogs.review import ReviewDialog
-
-        dialog = ReviewDialog(window)
-        dialog.load(gameId, self.__puuid, detail=self.__rawDetail)
-        dialog.exec_()
+        # 详情弹窗自己是模态的，先关掉再跳，否则新页面被压在弹窗下面
+        self.close()
+        show(self.__puuid, gameId)
 
     def __openReplay(self):
         """回放：客户端下载完会自己开观战端

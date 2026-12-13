@@ -93,6 +93,8 @@ class ReviewChart(QWidget):
         super().__init__(parent)
 
         self.review = {}
+        # 过滤后的数据（只看某人 / 某一组对位）：None 表示看全量
+        self.filtered = None
         self.series = 'diff'
         self.selected = -1
         self.hover = -1
@@ -103,10 +105,44 @@ class ReviewChart(QWidget):
     # ------------------------------------------------------------------ 数据
     def setReview(self, review):
         self.review = review or {}
+        self.filtered = None
         rows = self.review.get('series') or []
         # 默认不选中：一进页面就把第 0 分钟标亮，胶囊会压住 y 轴最下面那个刻度
         self.selected = -1
         self.update()
+
+    def setFiltered(self, events=None, marks=None, fights=None):
+        """切换「只看谁」：传 None 恢复全量
+
+        曲线本身（经济差/总经济）是整局的，不随人变；变的是标记、刻度、
+        团战带这些跟「事件」走的图层。
+        """
+        if events is None and marks is None and fights is None:
+            self.filtered = None
+        else:
+            self.filtered = {'events': events or [],
+                             'marks': marks or [],
+                             'fights': fights or []}
+
+        self.update()
+
+    def __events(self):
+        if self.filtered is not None:
+            return self.filtered.get('events') or []
+
+        return self.review.get('events') or []
+
+    def __marks(self):
+        if self.filtered is not None:
+            return self.filtered.get('marks') or []
+
+        return self.review.get('marks') or []
+
+    def __fights(self):
+        if self.filtered is not None:
+            return self.filtered.get('fights') or []
+
+        return self.review.get('fights') or []
 
     def setSeries(self, key):
         if key not in [item[0] for item in SERIES]:
@@ -312,7 +348,7 @@ class ReviewChart(QWidget):
             painter.drawLine(p1, p2)
 
     def __drawMarks(self, painter, plot):
-        marks = self.review.get('marks') or []
+        marks = self.__marks()
 
         if not marks:
             return
@@ -346,7 +382,7 @@ class ReviewChart(QWidget):
             painter.drawLine(QPointF(x, plot.top() - 8), QPointF(x, plot.bottom()))
 
     def __drawFights(self, painter, plot):
-        fights = self.review.get('fights') or []
+        fights = self.__fights()
         tone = color('brand')
 
         for fight in fights:
@@ -366,7 +402,7 @@ class ReviewChart(QWidget):
         顶部胶囊只放目标级别的节点，但用户想知道「这一分钟到底打没打」，
         所以把全部击杀按阵营画成贴底的短刻度，密的地方自然连成一条。
         """
-        kills = self.review.get('events') or []
+        kills = self.__events()
         base = plot.bottom() - 2
 
         for event in kills:

@@ -85,11 +85,53 @@ def testEntryPoints():
     check('连接器没起来时不硬问', "getattr(connector, 'session', None)" in page)
     check('登录后主动推 puuid', 'def setSelfSummoner' in page)
 
+    check('详情弹窗不再开旧浮层', 'ReviewDialog' not in page
+          and 'ReviewDialog' not in io.open(
+              os.path.join(ROOT, 'app', 'view', 'match_detail_dialog.py'),
+              encoding='utf-8').read())
+    check('旧浮层文件已搬走', not os.path.exists(
+        os.path.join(ROOT, 'app', 'view', 'dialogs', 'review.py')))
+    check('控件搬到 components', os.path.exists(
+        os.path.join(ROOT, 'app', 'components', 'review_widgets.py')))
+
+
+def testFilterAndFloat():
+    print('[4] 过滤与浮窗')
+    import io
+
+    page = io.open(os.path.join(ROOT, 'app', 'view', 'review_interface.py'),
+                   encoding='utf-8').read()
+    check('对位过滤是五路', "('打野', 'JUNGLE')" in page)
+    check('只看人/对位互斥', 'self.__lanes = set()' in page and '__focusPuuid' in page)
+    check('浮窗是独立窗口', 'Qt.Tool' in page and 'FramelessWindowHint' in page)
+    check('位置记进配置', 'reviewMapGeometry' in page)
+    check('最小化跟着收', 'WindowStateChange' in page)
+
+    chart = io.open(os.path.join(ROOT, 'app', 'components', 'review_chart.py'),
+                    encoding='utf-8').read()
+    check('曲线支持过滤', 'def setFiltered' in chart)
+
+    strip = io.open(os.path.join(ROOT, 'app', 'components', 'review_widgets.py'),
+                    encoding='utf-8').read()
+    check('滚轮转横向', 'def wheelEvent' in strip)
+    check('选中才滚到中间', 'def setSelection(self, eventId: str, center: bool = False)'
+          in strip)
+
+    config = io.open(os.path.join(ROOT, 'app', 'common', 'config.py'),
+                     encoding='utf-8').read()
+    check('配置项已声明', 'reviewMapGeometry' in config)
+
+    popup = io.open(os.path.join(ROOT, 'app', 'view', 'review_interface.py'),
+                    encoding='utf-8').read()
+    check('切换弹层有搜索', 'searchRequested' in popup and '要带编号' in popup)
+    check('弹层限高滚动', 'LIST_HEIGHT' in popup)
+
 
 def main():
     testFightBands()
     testSeries()
     testEntryPoints()
+    testFilterAndFloat()
 
     print()
 
