@@ -157,6 +157,14 @@ def testFilterAndFloat():
           and 'setVisible(hasMap)' not in popup)
     check('不再引用已删除的页内小地图',
           "getattr(self, 'minimap', None)" not in popup)
+    # 位置记「相对主窗口的偏移」，主窗口自己换位置时地图跟着走
+    config_src = io.open(os.path.join(ROOT, 'app', 'common', 'config.py'),
+                         encoding='utf-8').read()
+    check('位置存相对偏移',
+          'reviewMapOffset' in config_src
+          and 'cfg.reviewMapOffset' in popup
+          and 'base.x() + dx' in popup
+          and "rect.x() - base.x()" in popup)
 
 
 def main():

@@ -302,6 +302,9 @@ class Config(QConfig):
 
     # 复盘页的小地图浮窗：几何存成 "x,y,w,h"（屏幕坐标），可以拖到主窗口外面
     reviewMapGeometry = ConfigItem("Functions", "ReviewMapGeometry", "")
+    # 主窗口拖动时小地图要跟着走，所以真正记的是「相对主窗口的偏移」：
+    # dx,dy,w,h。老版本只存了绝对坐标，读不到偏移时回落到上面那项。
+    reviewMapOffset = ConfigItem("Functions", "ReviewMapOffset", "")
 
     enableReserveGameinfo = ConfigItem(
         "Functions", "EnableReserveGameinfo", False, BoolValidator())

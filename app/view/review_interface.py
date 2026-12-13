@@ -220,6 +220,14 @@ class MapFloatWindow(QWidget):
 
         self.__dragOffset = None
 
+        # 拖动结束后立刻写盘：万一用户直接结束进程（任务管理器 / Alt+F4），
+        # 也还有 hideEvent 兜着；但拖动中途就被强杀时，这 500ms 的防抖
+        # 能让最后停留的位置先落盘
+        self.__saveTimer = QTimer(self)
+        self.__saveTimer.setSingleShot(True)
+        self.__saveTimer.setInterval(500)
+        self.__saveTimer.timeout.connect(self.__saveGeometry)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
@@ -271,65 +279,87 @@ class MapFloatWindow(QWidget):
         self.show()
         self.raise_()
 
-    def __targetGeometry(self):
-        """优先还原上次的位置；越界（比如换了分辨率）就落回主窗口右侧"""
-        width, height = self.DEFAULT_SIZE
-        raw = str(cfg.get(cfg.reviewMapGeometry) or '')
+    def __ownerWidget(self):
+        owner = self.parent()
 
-        if raw:
+        return owner.window() if owner is not None else None
+
+    def __targetGeometry(self):
+        """还原上次位置
+
+        坐标记的是「相对主窗口的偏移」（dx,dy,w,h）：主窗口自己会恢复上次
+        的位置/尺寸，如果记绝对坐标，主窗口一挪小地图就跟不上，看起来像
+        没记住。老的绝对坐标（ReviewMapGeometry）还在，读不到偏移时兜底。
+        """
+        width, height = self.DEFAULT_SIZE
+        owner = self.__ownerWidget()
+        base = owner.pos() if owner is not None else QPoint(0, 0)
+
+        saved = str(cfg.get(cfg.reviewMapOffset) or '')
+        legacy = str(cfg.get(cfg.reviewMapGeometry) or '')
+        x = y = None
+
+        if saved:
             try:
-                x, y, width, height = [int(part) for part in raw.split(',')]
+                dx, dy, width, height = [int(part) for part in saved.split(',')]
+                x = base.x() + dx
+                y = base.y() + dy
             except (TypeError, ValueError):
-                width, height = self.DEFAULT_SIZE
                 x = y = None
-        else:
-            x = y = None
+
+        if x is None and legacy:
+            try:
+                x, y, width, height = [int(part)
+                                       for part in legacy.split(',')]
+            except (TypeError, ValueError):
+                x = y = None
 
         width = max(self.MIN_SIZE[0], width)
         height = max(self.MIN_SIZE[1], height)
 
-        screen = QApplication.primaryScreen()
-        area = screen.availableGeometry() if screen else QRectF(0, 0, 1920, 1080)
+        if x is not None and y is not None:
+            rect = QRectF(x, y, width, height).toRect()
+            # 只要还能在任意一块屏幕上露出足够一片就原样放回；
+            # 整块出屏（拔了副屏、换了分辨率）才落到主窗口右侧
+            visible = any(
+                screen.availableGeometry().intersected(rect).width() >= 80
+                and screen.availableGeometry().intersected(rect).height() >= 80
+                for screen in QApplication.screens())
 
-        if x is None or y is None:
-            owner = self.parent().window() if self.parent() else None
-            base = owner.geometry() if owner else area.toRect()
-            x = base.right() - width - 40
-            y = base.top() + 120
+            if visible:
+                return rect
 
-            # 只有「没有记忆」时才夹到主屏；有记忆就照着放，见下
-            x = max(area.left() - width + 60, min(x, area.right() - 60))
-            y = max(area.top(), min(y, area.bottom() - 60))
-            return QRectF(x, y, width, height).toRect()
-
-        # 有记忆时：只要这块矩形还能在**任意一块屏幕**上露出足够一片，
-        # 就原样还原 —— 以前夹到主屏右边缘，用户放在副屏或贴着右边
-        # 拖出去的位置，重开就被"挪"回主屏，看起来像没记住。
-        rect = QRectF(x, y, width, height).toRect()
-        visible = any(
-            screen.availableGeometry().intersected(rect).width() >= 80
-            and screen.availableGeometry().intersected(rect).height() >= 80
-            for screen in QApplication.screens())
-
-        if visible:
-            return rect
-
-        # 整块跑到屏幕外（拔了副屏、改了分辨率）：落回主窗口右侧
-        owner = self.parent().window() if self.parent() else None
-        base = owner.geometry() if owner else area.toRect()
+        area = QApplication.primaryScreen().availableGeometry() \
+            if QApplication.primaryScreen() else QRectF(0, 0, 1920, 1080)
+        baseRect = owner.geometry() if owner is not None else area.toRect()
         x = max(area.left() - width + 60,
-                min(base.right() - width - 40, area.right() - 60))
-        y = max(area.top(), min(base.top() + 120, area.bottom() - 60))
+                min(baseRect.right() - width - 40, area.right() - 60))
+        y = max(area.top(),
+                min(baseRect.top() + 120, area.bottom() - 60))
         return QRectF(x, y, width, height).toRect()
 
     def __saveGeometry(self):
         rect = self.geometry()
+        owner = self.__ownerWidget()
+        base = owner.pos() if owner is not None else QPoint(0, 0)
+        cfg.set(cfg.reviewMapOffset,
+                f'{rect.x() - base.x()},{rect.y() - base.y()},'
+                f'{rect.width()},{rect.height()}')
+
+        # 老字段继续写，方便回滚旧版本时至少还有个绝对坐标
         cfg.set(cfg.reviewMapGeometry,
                 f'{rect.x()},{rect.y()},{rect.width()},{rect.height()}')
 
     def hideEvent(self, event):
         self.__saveGeometry()
         super().hideEvent(event)
+
+    def moveEvent(self, event):
+        """自己拖动、或被主窗口带着平移，都算位置变化 —— 防抖 500ms 落盘"""
+        super().moveEvent(event)
+
+        if self.isVisible():
+            self.__saveTimer.start()
 
     # ---- 拖动 ----
     def mousePressEvent(self, event):
