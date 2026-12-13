@@ -197,7 +197,8 @@ class MapFloatWindow(QWidget):
     """可拖到主窗口外面的小地图浮窗
 
     做成顶层工具窗口（Qt.Tool）：父窗口之上的浮层、可以移出客户区，
-    跟着主窗口一起最小化/关闭。位置记在 cfg 里，下次进来还原。
+    跟着主窗口一起最小化/关闭、一起平移（主窗口拖到哪它跟到哪，
+    相对位置由用户自己拖出来的偏移量决定）。位置记在 cfg 里，下次进来还原。
     """
 
     picked = pyqtSignal(str)
@@ -1143,6 +1144,7 @@ class ReviewInterface(SeraphineInterface):
             if window is not None:
                 window.installEventFilter(self)
                 self.__ownerWindow = window
+                self.__ownerPos = window.pos()
                 self.__filterInstalled = True
 
         if getattr(self, 'minimapWindow', None) is not None and self.__review:
@@ -1167,9 +1169,27 @@ class ReviewInterface(SeraphineInterface):
         """
         window = self.__ownerWindow
 
+        # 主窗口拖动时把小地图带着走：浮窗是独立顶层窗口，不会自动跟随。
+        # 用位移量而不是绝对坐标，用户自己把地图拖到旁边时那份偏移量也保留着。
+        if obj is window and event.type() == QEvent.Move:
+            pos = window.pos()
+            last = getattr(self, '_ReviewInterface__ownerPos', None)
+
+            if last is not None and pos != last:
+                delta = pos - last
+                floater = getattr(self, 'minimapWindow', None)
+
+                if floater is not None and floater.isVisible():
+                    floater.move(floater.pos() + delta)
+
+            self.__ownerPos = pos
+
+            return super().eventFilter(obj, event)
+
         # 页面切走以后 self.window() 会是 None，所以记住当初挂载的那个窗口
         if window is not None and obj is window \
                 and event.type() == QEvent.WindowStateChange:
+            self.__ownerPos = window.pos()
             if window.isMinimized() or not window.isVisible():
                 self.minimapWindow.hide()
             elif self.isVisible() and self.__review \

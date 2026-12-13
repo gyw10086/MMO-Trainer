@@ -137,6 +137,11 @@ def testFilterAndFloat():
     check('地图选中走居中同步',
           'minimapWindow.picked.connect(self.__syncSelection)' in popup)
     check('卡片自身点击不滚', 'strip.picked.connect(self.__onPickEvent)' in popup)
+    # 拖动主窗口时小地图跟着平移（相对偏移量不变）
+    check('主窗口移动带动浮窗',
+          'event.type() == QEvent.Move' in popup
+          and 'floater.move(floater.pos() + delta)' in popup
+          and '__ownerPos' in popup)
 
 
 def main():
