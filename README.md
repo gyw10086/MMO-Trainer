@@ -73,7 +73,7 @@ League of Legends desktop companion — 基于 LCU API 的 Windows 桌面应用
 选人阶段自动浮在客户端上方：**敌方一个英雄一张卡**，卡片列出这个英雄最怕谁、最好打谁，胜率就写在英雄头像旁边。
 
 <div align="center">
-<img src="docs/screenshots/bp-overlay.png" alt="BP 对位浮窗：五个敌人各一张卡，左列「他打不过」、右列「他压制」" width="920">
+<img src="docs/screenshots/bp-overlay.png" alt="BP 对位浮窗：敌方一人一卡，左列「他打不过」、右列「他压制」（图为五张卡中的三张）" width="920">
 </div>
 
 - **两列对照**：左列「他打不过」（对手克制它）、右列「他压制」（它能打的），每行一个英雄 + 胜率，可按需翻页看第 6 名以后
