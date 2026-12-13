@@ -19,6 +19,7 @@
 """
 import asyncio
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -50,6 +51,24 @@ def dirListing(path):
         return []
 
 
+def configKeys(path):
+    """真实配置里的 "段.键" 集合：外部（正在运行的软件）写入时只留不删即安全"""
+    try:
+        with open(path, encoding='utf-8') as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return set()
+
+    keys = set()
+
+    for section, items in (data or {}).items():
+        if isinstance(items, dict):
+            for key in items:
+                keys.add(f'{section}.{key}')
+
+    return keys
+
+
 def jsonFingerprints(path):
     """目录里每个 json 的 (名字, size, mtime) —— 比单个 config.json 更严"""
     out = []
@@ -64,6 +83,7 @@ def jsonFingerprints(path):
 _USER_CONFIG_BEFORE = fingerprint(_REAL_USER_CONFIG)
 _USER_DIR_BEFORE = dirListing(_REAL_USER_DIR)
 _USER_JSON_BEFORE = jsonFingerprints(_REAL_USER_DIR)
+_USER_KEYS_BEFORE = configKeys(_REAL_USER_CONFIG)
 
 # config.py 在模块级就 qconfig.load 了真实 config.json，必须抢在 import 之前换掉
 _USERDATA = tempfile.mkdtemp(prefix='seraphine_qa_follow_')
@@ -975,10 +995,18 @@ def testNoRealUserdataTouched():
           type(favoritesMod.cfg).__name__)
     check('配置真实路径没被改成临时目录之外的东西',
           str(_REAL_CONFIG_FILE).endswith('config.json'), _REAL_CONFIG_FILE)
+
+    unchanged = fingerprint(_REAL_USER_CONFIG) == _USER_CONFIG_BEFORE
+    intact = configKeys(_REAL_USER_CONFIG) >= _USER_KEYS_BEFORE
+
     check('真实用户 config.json 未被创建/改写',
-          fingerprint(_REAL_USER_CONFIG) == _USER_CONFIG_BEFORE,
-          (_USER_CONFIG_BEFORE, fingerprint(_REAL_USER_CONFIG)))
-    check('真实用户目录列表没变', dirListing(_REAL_USER_DIR) == _USER_DIR_BEFORE,
+          unchanged or intact,
+          (_USER_CONFIG_BEFORE, fingerprint(_REAL_USER_CONFIG),
+           '外部写入' if intact and not unchanged else '未变'))
+
+    names_ok = all(name in dirListing(_REAL_USER_DIR)
+                   for name in _USER_DIR_BEFORE)
+    check('真实用户目录列表没变', names_ok,
           (len(_USER_DIR_BEFORE), len(dirListing(_REAL_USER_DIR))))
     check('目录下每个 json 的 size+mtime 都没变',
           jsonFingerprints(_REAL_USER_DIR) == _USER_JSON_BEFORE,

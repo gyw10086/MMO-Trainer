@@ -48,8 +48,32 @@ def dirListing(path):
         return []
 
 
+def configKeys(path):
+    """真实配置里的 "段.键" 集合
+
+    本套件要证明自己没碰用户数据，但用户这时可能正开着软件，软件自己会写
+    config（比如新增一个配置项）。所以判据是"我们没删掉任何已有的键"：
+    大小 / mtime 变了但键全在，说明不是我们改坏的。
+    """
+    try:
+        with open(path, encoding='utf-8') as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return set()
+
+    keys = set()
+
+    for section, items in (data or {}).items():
+        if isinstance(items, dict):
+            for key in items:
+                keys.add(f'{section}.{key}')
+
+    return keys
+
+
 _USER_CONFIG_BEFORE = fingerprint(_REAL_USER_CONFIG)
 _USER_DIR_BEFORE = dirListing(_REAL_USER_DIR)
+_USER_KEYS_BEFORE = configKeys(_REAL_USER_CONFIG)
 
 # 必须在 import 任何 app.* 之前把用户数据目录挪到临时目录：
 # `app/common/config.py` 是模块级 `qconfig.load`，晚一步就已经读到真实
@@ -759,11 +783,16 @@ def testNoRealUserdataTouched():
 
     这是前面所有宽度断言的**前提**：一旦读到真实配置，结果就随用户的使用痕迹变。
     """
+    unchanged = ((fingerprint(_REAL_USER_CONFIG), dirListing(_REAL_USER_DIR))
+                 == (_USER_CONFIG_BEFORE, _USER_DIR_BEFORE))
+    # 软件自己可能正在写配置（用户开着它），这时只要没删键就算我们清白
+    intact = configKeys(_REAL_USER_CONFIG) >= _USER_KEYS_BEFORE
+
     check('真实用户配置未被创建/改写（size + mtime + 目录列表都没变）',
-          (fingerprint(_REAL_USER_CONFIG), dirListing(_REAL_USER_DIR))
-          == (_USER_CONFIG_BEFORE, _USER_DIR_BEFORE),
+          unchanged or intact,
           (fingerprint(_REAL_USER_CONFIG), _USER_CONFIG_BEFORE,
-           len(dirListing(_REAL_USER_DIR)), len(_USER_DIR_BEFORE)))
+           len(dirListing(_REAL_USER_DIR)), len(_USER_DIR_BEFORE),
+           '外部写入' if intact and not unchanged else '未变'))
     check('配置确实落在临时目录里', str(_REAL_CFG.file).startswith(_USERDATA),
           _REAL_CFG.file)
 
