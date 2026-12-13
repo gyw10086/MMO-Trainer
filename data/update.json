@@ -1,15 +1,16 @@
 {
-  "version": "2.5.0",
-  "published": "2026-12-13",
-  "notes": "## 本次更新\n\n- [新增] **复盘改成一屏四区联动**：左边官方小地图（击杀点 + 龙 / 先锋 / 塔 / 水晶落点）、右上经济曲线、右中事件条、底部十人表。点地图上的点、点事件卡、点曲线的分钟、点表格里某个人，另外三处会跟着定位；点空白处取消。看一局从「翻三页」变成「点一下」\n- [新增] **事件卡带参与者头像**：每张事件卡下面一行头像，蓝 / 红描边区分阵营，鼠标停上去给完整文案和人名\n- [新增] **小地图底图用官方 map11**：底图是运行时素材（游戏资源不入库），第一次看复盘时自动下载一份缓存在本地，之后离线可用；取不到就退化成纯色底，点位照画\n- [优化] **曲线上的事件竖线按分钟去重**：一局上百个事件原本会糊成栅栏，现在一分钟一条，目标事件优先\n- [优化] **选中事件时说明钉在左下角**：不再挡住正在看的地图，悬停时仍然跟着点走",
+  "version": "2.5.2",
+  "published": "2026-12-14",
+  "notes": "## 本次更新\n\n- [修复] **对局详情里的「复盘」点了没反应**：弹窗自己是顶层窗口，找宿主窗口时拿到的是它自己，取不到跳转方法就静默返回了。改成沿父链往上找主窗口，点完先关弹窗再跳复盘页并定位到这一局\n- [修复] **自动更新的第三条来源**：更新清单里除了 jsDelivr 和 raw，再加一条 GitHub Release 资产直链 —— jsDelivr 有时把整包 302 到 raw，而 raw 在部分网络下解析不了，两个都挂时还有它可用\n- [优化] 回归用例补两条：详情弹窗必须能沿父链找到宿主窗口；候选下载地址里必须含 Release 直链",
   "url": "https://github.com/gyw10086/MMO-Trainer",
   "assets": [
     {
-      "name": "MMO-Trainer-2.5.0.zip",
-      "size": 9611131,
-      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.5.0.zip",
+      "name": "MMO-Trainer-2.5.2.zip",
+      "size": 9634014,
+      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.5.2.zip",
       "mirrors": [
-        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.5.0.zip"
+        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.5.2.zip",
+        "https://github.com/gyw10086/MMO-Trainer/releases/download/v2.5.2/MMO-Trainer-2.5.2.zip"
       ]
     }
   ]
