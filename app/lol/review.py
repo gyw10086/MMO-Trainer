@@ -327,6 +327,8 @@ def parseTimeline(timeline) -> dict:
 
         blue = 0
         red = 0
+        xpBlue = 0
+        xpRed = 0
 
         for pid, state in (frame.get('participantFrames') or {}).items():
             try:
@@ -335,15 +337,19 @@ def parseTimeline(timeline) -> dict:
                 participantId = int(state.get('participantId') or 0)
 
             gold = state.get('totalGold') or 0
+            xp = state.get('xp') or 0
 
             if 1 <= participantId <= 5:
                 blue += gold
+                xpBlue += xp
             elif 6 <= participantId <= 10:
                 red += gold
+                xpRed += xp
 
         minute = int(round((frame.get('timestamp') or 0) / 60_000))
         series.append({'minute': minute, 'blue': blue, 'red': red,
-                       'delta': blue - red})
+                       'delta': blue - red, 'xpBlue': xpBlue, 'xpRed': xpRed,
+                       'xpDelta': xpBlue - xpRed})
 
     events.sort(key=lambda event: event.get('timestamp') or 0)
 
@@ -595,6 +601,7 @@ def buildReview(detail, timeline, puuid='') -> dict:
         'timelineAvailable': parsed['available'],
         'phases': phaseBuckets(parsed, parsed['series']),
         'killMap': killDistribution(parsed.get('kills') or []),
+        'fights': fightBands(parsed.get('kills') or []),
         'events': events,
         'byPlayer': byPlayer,
         'firstBlood': bool(me.get('firstBloodKill')) if me else False,
@@ -697,3 +704,42 @@ def killDistribution(kills) -> dict:
         cell[_sideOf(kill.get('teamId'))] += 1
 
     return {'cells': cells, 'total': len(kills), 'unknown': unknown}
+
+
+def fightBands(kills, window: int = 2, threshold: int = 4) -> list:
+    """团战窗口：每 window 分钟内掉的人头明显多于平时，就算一波
+
+    一开始用「≥3 就算」，30 分钟 59 人头的局几乎每个窗口都过线，
+    曲线底下会连成一条实线，反而看不出哪几波才是真的打团。
+    现在按「均值 + 半倍标准差」抬门槛，至少 4 个、最多留 6 波。
+    """
+    kills = kills or []
+
+    if not kills:
+        return []
+
+    buckets = {}
+
+    for kill in kills:
+        minute = int(kill.get('minute') or 0)
+        start = minute - minute % window
+        buckets[start] = buckets.get(start, 0) + 1
+
+    counts = list(buckets.values())
+    mean = sum(counts) / len(counts)
+    spread = (sum((count - mean) ** 2 for count in counts) / len(counts)) ** 0.5
+    cut = max(threshold, mean + spread * 0.5)
+
+    picked = [(start, count) for start, count in sorted(buckets.items())
+              if count >= cut]
+
+    if not picked:
+        # 一场打完都没打出「比平时更密」的窗口就别硬凑：宁可空着，
+        # 也别把两分钟 2 个人的对拼说成团战
+        start, count = max(buckets.items(), key=lambda item: item[1])
+
+        if count >= threshold:
+            picked = [(start, count)]
+
+    return [{'minute': start, 'count': count}
+            for start, count in picked[:6]]

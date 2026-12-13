@@ -341,6 +341,17 @@ class MinimapPanel(QWidget):
         self.__player = player or ''
         self.update()
 
+    def setHighlight(self, eventId: str):
+        """悬停点亮：只换圈，不动已选中的那一笔"""
+        eventId = eventId or ''
+
+        if eventId == self.__hover:
+            return
+
+        self.__hover = eventId
+        self.setCursor(Qt.PointingHandCursor)
+        self.update()
+
     def __mapRect(self) -> QRectF:
         size = max(40, min(self.width(), self.height()) - self.PAD * 2)
         return QRectF((self.width() - size) / 2, (self.height() - size) / 2,
@@ -576,13 +587,30 @@ class EventCard(QFrame):
         self.__selected = selected
         self.__applyStyle()
 
+    def setHighlight(self, on: bool):
+        """悬停点亮：比选中弱一档，只换底和边，不加左侧色条"""
+        if on == self.__highlight:
+            return
+
+        self.__highlight = on
+        self.__applyStyle()
+
     __selected = False
+    __highlight = False
 
     def __applyStyle(self):
-        border = (f"border: 1px solid {color('brand')};" if self.__selected
-                  else f"border: 1px solid {color('line')};")
+        if self.__selected:
+            border = f"border: 1px solid {color('brand')};"
+            background = color('chipBg')
+        elif self.__highlight:
+            border = f"border: 1px solid {color('borderStrong')};"
+            background = color('hover')
+        else:
+            border = f"border: 1px solid {color('line')};"
+            background = color('chipBg')
+
         self.setStyleSheet(
-            f"QFrame#eventCard {{ background: {color('chipBg')};"
+            f"QFrame#eventCard {{ background: {background};"
             f" border-radius: 8px; {border} }}")
 
     def enterEvent(self, event):
@@ -675,7 +703,12 @@ class EventStrip(QScrollArea):
         card = self.__cards.get(eventId)
 
         if card:
-            self.ensureWidgetVisible(card, 40, 0)
+            self.ensureWidgetVisible(card)
+
+    def setHighlight(self, eventId: str):
+        """悬停点亮：地图上悬停的那一笔，在事件条里也亮一下"""
+        for key, card in self.__cards.items():
+            card.setHighlight(key == eventId)
 
 
 class ReviewRow(QFrame):

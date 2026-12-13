@@ -22,6 +22,7 @@ from app.common.qfluentwidgets import (NavigationItemPosition, InfoBar, InfoBarP
 from app.view.start_interface import StartInterface
 from app.view.setting_interface import SettingInterface
 from app.view.career_interface import CareerInterface
+from app.view.review_interface import ReviewInterface
 from app.view.overview_interface import OverviewInterface
 from app.view.match_detail_dialog import MatchDetailDialog
 from app.view.search_interface import SearchInterface
@@ -109,6 +110,7 @@ class MainWindow(FluentWindow):
         self.overviewInterface = OverviewInterface(self)
         self.careerInterface = CareerInterface(self)
         self.searchInterface = SearchInterface(self)
+        self.reviewInterface = ReviewInterface(self)
         self.gameInfoInterface = GameInfoInterface(self)
         # 页头切「按队列过滤」后要按新规则重拉一次当前对局。
         # 过滤发生在数据层（拉战绩时就按队列筛，凑不够 11 场会往前翻页），
@@ -123,6 +125,8 @@ class MainWindow(FluentWindow):
 
         # create listener
         self.isClientProcessRunning = False
+        # 首次连上客户端才自动切回总览；之后重连不抢焦点
+        self.__connectSwitched = False
         # 单场详情浮层：同一时间只留一个，切页前要能收起来
         self.__matchDetailDialog = None
         self.processListener = LolProcessExistenceListener(self)
@@ -388,6 +392,8 @@ class MainWindow(FluentWindow):
             self.careerInterface, Icon.PERSON, self.tr("生涯"), pos)
         self.addSubInterface(
             self.searchInterface, Icon.SEARCH, self.tr("战绩查询"), pos)
+        self.addSubInterface(
+            self.reviewInterface, Icon.TROPHY, self.tr("复盘"), pos)
         self.addSubInterface(
             self.auxiliaryFuncInterface, Icon.WRENCH,
             self.tr("其他功能"), pos)
@@ -1030,6 +1036,10 @@ class MainWindow(FluentWindow):
         name = summoner.get("gameName") or summoner['displayName']
         self.careerInterface.setLoginSummonerPuuid(summoner['puuid'])
 
+        # 复盘页要自己的 puuid 才能拉对局列表：登录信息比页面构造晚，
+        # 拿到了就告诉它一声，别让页面干等
+        self.reviewInterface.setSelfSummoner(summoner)
+
         asyncio.create_task(self.careerInterface.updateInterface(
             summoner=summoner))
 
@@ -1042,8 +1052,12 @@ class MainWindow(FluentWindow):
 
         await opgg.start()
         await cnStrategy.start()
-        # 连上之后落在总览: 首屏先回答「我是谁 / 什么状态 / 有什么改动」
-        self.checkAndSwitchTo(self.overviewInterface)
+        # 连上之后落在总览: 首屏先回答「我是谁 / 什么状态 / 有什么改动」。
+        # 只在第一次连上时抢焦点 —— 之后断线重连跑到复盘/战绩页的人
+        # 不该被拽回总览
+        if not self.__connectSwitched:
+            self.__connectSwitched = True
+            self.checkAndSwitchTo(self.overviewInterface)
         self.isClientProcessRunning = True
 
         await self.__changeCareerToCurrentSummoner()
@@ -1956,6 +1970,13 @@ class MainWindow(FluentWindow):
         self.opggWindow.showNormal()
 
         self.opggWindow.raise_()
+
+    def showReview(self, puuid: str = '', gameId=None):
+        """打开复盘页：生涯 / 战绩查询里有「复盘」入口，都从这里进"""
+        # 用户已经自己选了页面，之后客户端连上就别再抢回总览
+        self.__connectSwitched = True
+        self.reviewInterface.open(puuid, gameId)
+        self.checkAndSwitchTo(self.reviewInterface)
 
     def __refreshCareerInterface(self):
         """设置页改了「生涯对局数」之后：按新数量重拉自己的数据

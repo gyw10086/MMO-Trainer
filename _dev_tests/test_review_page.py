@@ -1,0 +1,108 @@
+# coding:utf-8
+"""赛后复盘一级页的回归：团战窗口、序列定义、入口接线
+
+不建窗口（窗口在 `_dev_tests/test_review_load.py` 里覆盖），这里只钉
+「数据判定」和「接线有没有漏」，跑得飞快。
+
+运行: python _dev_tests/test_review_page.py
+"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
+PASSED = 0
+FAILED = []
+
+
+def check(label, ok, detail=''):
+    global PASSED
+
+    if ok:
+        PASSED += 1
+        print(f'  ok    {label}')
+    else:
+        FAILED.append(f'{label} {detail}')
+        print(f'  FAIL  {label} {detail}')
+
+
+def testFightBands():
+    print('[1] 团战窗口')
+    from app.lol.review import fightBands
+
+    # 均匀分布（每分钟 1 个人头，也就是每 2 分钟 2 个）：一波都不该亮
+    even = [{'minute': minute} for minute in range(0, 30)]
+    check('均匀分布不误报', fightBands(even) == [], fightBands(even))
+
+    # 15 分钟一口气 6 个人头：只有那一窗过线
+    mixed = [{'minute': minute} for minute in range(0, 30)] + \
+            [{'minute': 15} for _ in range(5)]
+    bands = fightBands(mixed)
+    check('爆发窗被挑出来', any(band['minute'] == 14 for band in bands), bands)
+    check('窗口数有上限', len(bands) <= 6, len(bands))
+
+    # 一场屠杀：到处都在打，最多给 6 波，不能铺满整条轴
+    bloody = [{'minute': minute} for minute in range(0, 30) for _ in range(5)]
+    check('大屠杀也只留 6 波', len(fightBands(bloody)) <= 6,
+          len(fightBands(bloody)))
+
+    check('空输入不炸', fightBands([]) == [])
+
+
+def testSeries():
+    print('[2] 序列定义')
+    from app.components.review_chart import SERIES
+
+    keys = [key for key, _ in SERIES]
+    check('三序列齐全', keys == ['diff', 'gold', 'xp'], keys)
+
+
+def testEntryPoints():
+    print('[3] 入口接线')
+    import io
+
+    main = io.open(os.path.join(ROOT, 'app', 'view', 'main_window.py'),
+                   encoding='utf-8').read()
+    check('主窗口注册了复盘页', 'ReviewInterface(self)' in main)
+    check('导航项带图标', 'Icon.TROPHY' in main)
+    check('有 showReview 入口', 'def showReview' in main)
+    check('首连才抢焦点', '__connectSwitched' in main)
+
+    career = io.open(os.path.join(ROOT, 'app', 'view', 'career_interface.py'),
+                     encoding='utf-8').read()
+    check('生涯右键走一级页', '__openReviewPage' in career)
+
+    row = io.open(os.path.join(ROOT, 'app', 'components', 'career_row.py'),
+                  encoding='utf-8').read()
+    check('生涯行有复盘信号', 'reviewRequested' in row)
+    check('悬停才显示按钮', 'self.__review.hide()' in row)
+
+    page = io.open(os.path.join(ROOT, 'app', 'view', 'review_interface.py'),
+                   encoding='utf-8').read()
+    check('页面用 SGP 同源的解析', 'parseGameRows' in page)
+    check('连接器没起来时不硬问', "getattr(connector, 'session', None)" in page)
+    check('登录后主动推 puuid', 'def setSelfSummoner' in page)
+
+
+def main():
+    testFightBands()
+    testSeries()
+    testEntryPoints()
+
+    print()
+
+    if FAILED:
+        print(f'断言 {PASSED} 条，失败 {len(FAILED)} 条')
+
+        for item in FAILED:
+            print('  -', item)
+
+        sys.exit(1)
+
+    print(f'断言 {PASSED} 条，失败 0 条，复盘页回归全部通过')
+
+
+if __name__ == '__main__':
+    main()

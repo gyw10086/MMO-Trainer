@@ -18,10 +18,10 @@
 """
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
-from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
-                             QWidget)
+from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+                             QSizePolicy, QWidget)
 
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.motion import HoverFade
 from app.components.patch_news import ElidedLabel
 from app.lol.lp_tracker import deltaText, toInt
@@ -168,6 +168,8 @@ class CareerRow(QFrame):
     clicked = pyqtSignal(dict)
     # 右键菜单由页面来弹：行自己不知道该提供哪些动作（复盘/回放要页面的 puuid）
     menuRequested = pyqtSignal(dict)
+    # 悬停时右侧浮出的「复盘」快捷：路由同样归页面
+    reviewRequested = pyqtSignal(dict)
 
     HEIGHT = 40
 
@@ -237,6 +239,23 @@ class CareerRow(QFrame):
         self.__fold.setAlignment(Qt.AlignCenter)
         self.__fold.setStyleSheet(f"color: {color('textMuted')}; " + mono(11))
         layout.addWidget(self.__fold)
+
+        # 悬停才出现的「复盘」：常驻会跟「展开」抢注意力，
+        # 但藏在右键里又太深 —— 打完一局想复盘的路径应该只有一步
+        self.__review = QPushButton('复盘', self)
+        self.__review.setFixedSize(46, 20)
+        self.__review.setCursor(Qt.PointingHandCursor)
+        self.__review.setFocusPolicy(Qt.NoFocus)
+        self.__review.setStyleSheet(
+            f"QPushButton {{ color: {color('brand')};"
+            f" background: {withAlpha(color('brand'), 0x22)};"
+            f" border: 1px solid {withAlpha(color('brand'), 0x77)};"
+            f" border-radius: 10px; }}"
+            f"QPushButton:hover {{ background: {withAlpha(color('brand'), 0x33)}; }}")
+        self.__review.clicked.connect(
+            lambda: self.reviewRequested.emit(self.game))
+        self.__review.hide()
+        layout.addWidget(self.__review)
 
         self.__apply()
 
@@ -337,6 +356,14 @@ class CareerRow(QFrame):
     def paintEvent(self, event):
         super().paintEvent(event)
         self.hover.paint()
+
+    def enterEvent(self, event):
+        self.__review.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.__review.hide()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
