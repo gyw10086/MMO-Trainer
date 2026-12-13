@@ -330,9 +330,12 @@ class MatchDetailDialog(QDialog):
         self.__next.setEnabled(has and self.__index < len(self.__context) - 1)
 
     def __openReview(self):
-        """复盘用浮层接在详情之上：同一个 gameId，不再多要一次详情请求"""
-        from app.view.dialogs.review import ReviewDialog
+        """跳到一级页的复盘：同一个 gameId，不再多要一次详情请求
 
+        以前这里弹的是旧版浮层（时间树 / 人头分布那一套）。现在复盘
+        有了独立页面，详情里的按钮就该把人送过去，而不是再开一个窗口
+        让他自己找 —— 两套界面同时存在只会让人以为功能重复。
+        """
         if not self.__rawDetail:
             return
 
@@ -341,7 +344,17 @@ class MatchDetailDialog(QDialog):
         if not gameId:
             return
 
-        dialog = ReviewDialog(self.window())
+        window = self.window()
+        show = getattr(window, 'showReview', None)
+
+        if callable(show):
+            self.close()
+            show(self.__puuid, gameId)
+            return
+
+        from app.view.dialogs.review import ReviewDialog
+
+        dialog = ReviewDialog(window)
         dialog.load(gameId, self.__puuid, detail=self.__rawDetail)
         dialog.exec_()
 

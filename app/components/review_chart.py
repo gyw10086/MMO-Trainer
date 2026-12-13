@@ -194,6 +194,7 @@ class ReviewChart(QWidget):
 
         self.__drawGrid(painter, plot, low, high)
         self.__drawSeries(painter, plot, low, high)
+        self.__drawKillTicks(painter, plot)
         self.__drawMarks(painter, plot)
         self.__drawFights(painter, plot)
         self.__drawSelection(painter, plot, low, high)
@@ -358,6 +359,25 @@ class ReviewChart(QWidget):
             painter.setBrush(QColor(withAlpha(tone, alpha)))
             painter.drawRoundedRect(
                 QRectF(x + 2, plot.bottom() + 22, width, 6), 3, 3)
+
+    def __drawKillTicks(self, painter, plot):
+        """每一次击杀都画一根细刻度
+
+        顶部胶囊只放目标级别的节点，但用户想知道「这一分钟到底打没打」，
+        所以把全部击杀按阵营画成贴底的短刻度，密的地方自然连成一条。
+        """
+        kills = self.review.get('events') or []
+        base = plot.bottom() - 2
+
+        for event in kills:
+            if event.get('kind') != 'kill':
+                continue
+
+            x = self.__toX(event.get('minute') or 0)
+            tone = sideColor(event.get('side') or 'blue')
+            painter.setPen(QPen(QColor(withAlpha(tone, 0xB0)), 2,
+                                Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(QPointF(x, base), QPointF(x, base - 9))
 
     def __drawSelection(self, painter, plot, low, high):
         minute = self.selected

@@ -501,8 +501,8 @@ class MinimapPanel(QWidget):
 class EventCard(QFrame):
     """事件条上的一张卡：分钟 + 事件名 + 一句话"""
 
-    WIDTH = 176
-    HEIGHT = 62
+    WIDTH = 188
+    HEIGHT = 78
 
     hovered = pyqtSignal(str)
     picked = pyqtSignal(str)
@@ -524,18 +524,19 @@ class EventCard(QFrame):
         top.setSpacing(6)
 
         minute = QLabel(f"{self.event.get('minute', 0)}′", self)
-        minute.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
+        minute.setStyleSheet(f"color: {color('textMuted')}; " + mono(10))
         top.addWidget(minute)
 
         kindText, kindTone = _eventKind(self.event)
         kind = QLabel(kindText, self)
-        kind.setStyleSheet(f"color: {kindTone}; " + font(10, bold=True))
+        kind.setStyleSheet(f"color: {kindTone}; " + font(11, bold=True))
         top.addWidget(kind)
         top.addStretch(1)
         layout.addLayout(top)
 
         detail = QLabel(self.event.get('text') or '', self)
-        detail.setStyleSheet(f"color: {color('textSub')}; " + font(10))
+        # 卡片里这行原来是 10 号，放在 1511 宽的窗口里几乎读不清
+        detail.setStyleSheet(f"color: {color('textSub')}; " + font(11))
         metrics = detail.fontMetrics()
         detail.setText(metrics.elidedText(self.event.get('text') or '',
                                           Qt.ElideRight, self.WIDTH - 22))
@@ -546,11 +547,11 @@ class EventCard(QFrame):
         crew.setContentsMargins(0, 0, 0, 0)
         crew.setSpacing(3)
 
-        for puuid in (self.event.get('participants') or [])[:5]:
+        for puuid in (self.event.get('participants') or [])[:6]:
             row = (players or {}).get(puuid) or {}
-            icon = _icon(row.get('championId') or 0, 14)
+            icon = _icon(row.get('championId') or 0, 16)
             avatar = QLabel(self)
-            avatar.setFixedSize(14, 14)
+            avatar.setFixedSize(16, 16)
             avatar.setToolTip(row.get('name') or '')
 
             if icon is not None:
@@ -650,6 +651,22 @@ class EventStrip(QScrollArea):
         self.__cards = {}
         self.__message = ''
 
+    def wheelEvent(self, event):
+        """竖直滚轮转横向滚动
+
+        这是一条横条：用户几乎不会去拖底下的细滚动条，顺手滚一下轮子
+        却发现页面不动是最难受的。竖着滚就横向走，到头了再交回父控件。
+        """
+        bar = self.horizontalScrollBar()
+        delta = event.angleDelta().y() or event.angleDelta().x()
+
+        if delta and bar.maximum() > 0:
+            bar.setValue(bar.value() - delta)
+            event.accept()
+            return
+
+        super().wheelEvent(event)
+
     @staticmethod
     def __scrollStyle() -> str:
         return (
@@ -703,7 +720,9 @@ class EventStrip(QScrollArea):
         card = self.__cards.get(eventId)
 
         if card:
-            self.ensureWidgetVisible(card)
+            # 直接按卡片位置滚，别用 ensureWidgetVisible：它会把卡片对到
+            # 视口里"刚好露出"，第一张卡看起来就像被裁了一半
+            self.horizontalScrollBar().setValue(max(0, card.x() - 8))
 
     def setHighlight(self, eventId: str):
         """悬停点亮：地图上悬停的那一笔，在事件条里也亮一下"""

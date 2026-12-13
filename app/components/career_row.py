@@ -243,14 +243,15 @@ class CareerRow(QFrame):
         # 悬停才出现的「复盘」：常驻会跟「展开」抢注意力，
         # 但藏在右键里又太深 —— 打完一局想复盘的路径应该只有一步
         self.__review = QPushButton('复盘', self)
-        self.__review.setFixedSize(46, 20)
+        self.__review.setFixedSize(54, 22)
         self.__review.setCursor(Qt.PointingHandCursor)
         self.__review.setFocusPolicy(Qt.NoFocus)
+        # 字号必须写死：行内其它格子是 10 号字，按钮继承了就只有指甲盖大
         self.__review.setStyleSheet(
             f"QPushButton {{ color: {color('brand')};"
             f" background: {withAlpha(color('brand'), 0x22)};"
             f" border: 1px solid {withAlpha(color('brand'), 0x77)};"
-            f" border-radius: 10px; }}"
+            f" border-radius: 11px; font-size: 11px; padding: 0; }}"
             f"QPushButton:hover {{ background: {withAlpha(color('brand'), 0x33)}; }}")
         self.__review.clicked.connect(
             lambda: self.reviewRequested.emit(self.game))

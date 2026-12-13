@@ -1227,6 +1227,9 @@ class CareerInterface(SeraphineInterface):
             row = CareerRow(game, showLp=showLp)
             row.setCompact(self.__compact)
             row.clicked.connect(self.__onGameClicked)
+            # 行右侧那个「复盘」按钮自己只发信号，路由归页面：
+            # 页面才知道「现在看的是谁」，要连 puuid 一起带过去
+            row.reviewRequested.connect(self.__openReviewPage)
             row.menuRequested.connect(
                 lambda g=game, r=row: self.__onRowMenu(g, r))
             self.gamesBox.addWidget(row)

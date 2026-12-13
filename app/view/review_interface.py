@@ -9,13 +9,13 @@
 """
 import asyncio
 
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPixmap
+from PyQt5.QtCore import QPoint, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter, QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                              QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 from qasync import asyncSlot
 
-from app.common.design_tokens import color, font, mono
+from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.logger import logger
 from app.common.motion import HoverFade
 from app.components.review_chart import SERIES, ReviewChart
@@ -47,6 +47,9 @@ class _MatchRow(QFrame):
         self.setFixedHeight(ROW_H)
         self.setCursor(Qt.PointingHandCursor)
         self.hover = HoverFade(self, color_name='hover', radius=8)
+        # 选中态自己画（见 paintEvent）：写进 QSS 的话 `QFrame` 选择器会
+        # 连子控件一起套一遍，看起来就是「两层边框」
+        self.setObjectName('matchRow')
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 0, 8, 0)
@@ -88,11 +91,7 @@ class _MatchRow(QFrame):
         accent = (color('textMuted') if remake
                   else (color('win') if win else color('red')))
 
-        self.setStyleSheet(
-            f'QFrame {{ background: {color("chipBg") if self.selected else "transparent"};'
-            f' border: none;'
-            f' border-left: 2px solid {color("brand") if self.selected else "transparent"};'
-            f' border-radius: 8px; }}')
+        self.setStyleSheet('')
         self.accent.setStyleSheet(f'background: {accent}; border: none;')
 
         pix = QPixmap(game.get('championIcon') or '')
@@ -102,7 +101,7 @@ class _MatchRow(QFrame):
 
         self.name.setText(game.get('championName') or '--')
         self.name.setStyleSheet(
-            f"color: {color('text' if self.selected else 'textSub')}; " + font(11))
+            f"color: {color('text' if self.selected else 'textSub')}; " + font(12))
         # 解析层给的是 'duration'（"30:11"）和 'name'（"排位赛 灵活排位"），
         # 不是原始 LCU 的 gameDuration 秒数
         parts = [part for part in (game.get('duration'),
@@ -110,16 +109,28 @@ class _MatchRow(QFrame):
                  if part]
         self.sub.setText(' · '.join(parts))
         self.setToolTip(f"{game.get('time') or ''}　{game.get('name') or ''}")
-        self.sub.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
+        self.sub.setStyleSheet(f"color: {color('textMuted')}; " + mono(10))
 
         self.kda.setText(f"{game.get('kills') or 0}/"
                          f"{game.get('deaths') or 0}/{game.get('assists') or 0}")
         self.kda.setStyleSheet(
-            f"color: {color('win') if win else color('red')}; " + mono(10))
+            f"color: {color('win') if win else color('red')}; " + mono(11))
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        self.hover.paint()
+
+        if self.selected:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(withAlpha(color('brand'), 0x1C)))
+            painter.drawRoundedRect(QRectF(0, 1, self.width(), self.height() - 2),
+                                    8, 8)
+            painter.setBrush(QColor(color('brand')))
+            painter.drawRoundedRect(QRectF(0, 8, 2, self.height() - 16), 1, 1)
+            painter.end()
+        else:
+            self.hover.paint()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -143,6 +154,7 @@ class ReviewInterface(SeraphineInterface):
         self.__rowWidgets = []
         self.__review = {}
         self.__index = -1
+        self.__pendingGameId = None
         self.__selfRetries = 0
 
         self.__buildUi()
@@ -261,6 +273,7 @@ class ReviewInterface(SeraphineInterface):
         rightLayout.setSpacing(10)
 
         chartBox = QFrame(right)
+        self.chartBox = chartBox
         chartBox.setObjectName('reviewChartBox')
         chartBox.setStyleSheet(
             f"QFrame#reviewChartBox {{ background: {color('bgCard')};"
@@ -268,6 +281,7 @@ class ReviewInterface(SeraphineInterface):
         chartLayout = QVBoxLayout(chartBox)
         chartLayout.setContentsMargins(10, 8, 10, 8)
         chartLayout.setSpacing(4)
+        self.chartLayout = chartLayout
 
         tabs = QHBoxLayout()
         tabs.setContentsMargins(6, 0, 6, 0)
@@ -301,6 +315,7 @@ class ReviewInterface(SeraphineInterface):
         self.chart = ReviewChart(chartBox)
         self.chart.setMinimumHeight(320)
         self.chart.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.chart.picked.connect(self.__onPickMinute)
         chartLayout.addWidget(self.chart, 1)
         rightLayout.addWidget(chartBox, 1)
 
@@ -326,6 +341,35 @@ class ReviewInterface(SeraphineInterface):
 
         self.setWidget(content)
         self.__onSeries('diff')
+        self.__buildMinimap()
+
+    # ------------------------------------------------------------------ 地图浮窗
+    def __buildMinimap(self):
+        """贴右边的小地图浮层：跟着选中事件聚焦，离开复盘就收起来"""
+        from app.view.dialogs.review import MinimapPanel
+
+        self.minimapBox = QFrame(self)
+        self.minimapBox.setObjectName('minimapBox')
+        self.minimapBox.setFixedWidth(320)
+        self.minimapBox.setStyleSheet(
+            f"QFrame#minimapBox {{ background: {color('bgCard')};"
+            f" border: 1px solid {color('line')}; border-radius: 12px; }}")
+        self.minimapBox.hide()
+
+        layout = QVBoxLayout(self.minimapBox)
+        layout.setContentsMargins(2, 2, 2, 8)
+        layout.setSpacing(0)
+
+        self.minimap = MinimapPanel(self.minimapBox)
+        self.minimap.setMinimumSize(300, 300)
+        self.minimap.picked.connect(self.__onPickEvent)
+        layout.addWidget(self.minimap, 1)
+
+        self.minimapHint = QLabel('点地图上的点，也能定位事件', self.minimapBox)
+        self.minimapHint.setAlignment(Qt.AlignCenter)
+        self.minimapHint.setStyleSheet(
+            f"color: {color('textMuted')}; " + font(9))
+        layout.addWidget(self.minimapHint)
 
     def __buildTable(self, parent, title):
         box = QWidget(parent)
@@ -350,10 +394,14 @@ class ReviewInterface(SeraphineInterface):
         if puuid and puuid != self.__puuid:
             self.__puuid = puuid
             self.__games = []
+            self.__index = -1
             self.__clearList()
 
         if self.__games:
             self.__selectGame(gameId)
+        else:
+            # 列表还没拉：先记下来，等 __reload 拿到对局再定位
+            self.__pendingGameId = gameId
 
         self.__reload()
 
@@ -365,8 +413,38 @@ class ReviewInterface(SeraphineInterface):
         """
         super().showEvent(event)
 
+        if getattr(self, 'minimapBox', None) is not None and self.__review:
+            self.minimapBox.setVisible(True)
+            self.__layoutMinimap()
+
         if not self.__games and not self.hint.text().startswith('正在'):
             self.__reload()
+
+    def hideEvent(self, event):
+        """离开复盘页就收起地图浮窗"""
+        if getattr(self, 'minimapBox', None) is not None:
+            self.minimapBox.hide()
+
+        super().hideEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.__layoutMinimap()
+
+    def __layoutMinimap(self):
+        box = getattr(self, 'minimapBox', None)
+
+        if box is None or box.isHidden():
+            return
+
+        # 贴在曲线区右上角：页面本身是滚动区，用 self.width() 算会跑偏
+        anchor = getattr(self, 'chartBox', None)
+        origin = anchor.mapTo(self, QPoint(0, 0)) if anchor else QPoint(0, 0)
+        width = box.width()
+        available = (anchor.width() if anchor else self.width())
+        height = min(360, max(240, (anchor.height() if anchor else 400) - 24))
+        box.setGeometry(origin.x() + available - width - 14, origin.y() + 12,
+                        width, height)
 
     def setSelfSummoner(self, summoner: dict):
         """主窗口登录成功后把「我是谁」推过来；还没数据就顺手拉一轮"""
@@ -429,6 +507,11 @@ class ReviewInterface(SeraphineInterface):
         if not self.__games:
             self.hint.setText('这个人的最近对局没拉到，稍后再试')
             return
+
+        # 从生涯/详情跳进来时记着「要看哪一局」，列表到位之后才选得出来
+        if self.__pendingGameId:
+            self.__selectGame(self.__pendingGameId)
+            self.__pendingGameId = None
 
         if self.__index < 0:
             self.__index = 0
@@ -583,6 +666,17 @@ class ReviewInterface(SeraphineInterface):
         players = {row.get('puuid'): row
                    for row in (review.get('blue') or []) + (review.get('red') or [])}
         self.strip.setData(review.get('events') or [], players)
+
+        if getattr(self, 'minimap', None) is not None:
+            self.minimap.setData(review.get('events') or [], players)
+            hasMap = bool(review.get('timelineAvailable'))
+            self.minimapBox.setVisible(hasMap and self.isVisible())
+            # 地图浮窗压在曲线区上会遮住后半段曲线：把曲线右内边距让出来
+            self.chartLayout.setContentsMargins(10, 8,
+                                                10 + (334 if hasMap else 0), 8)
+            # 布局此刻还没走完（刚 setWidget），下一轮事件循环再贴边
+            QTimer.singleShot(0, self.__layoutMinimap)
+
         self.__rowWidgets = []
 
         for layout, rows in ((self.blueRows, review.get('blue') or []),
@@ -616,7 +710,49 @@ class ReviewInterface(SeraphineInterface):
             if event.get('id') == eventId:
                 self.chart.setSelection(int(event.get('minute') or 0))
                 self.__highlightParticipants(event)
+                self.__focusMap(event)
                 break
+
+    def __onPickMinute(self, minute):
+        """在曲线上点一下：挑这一分钟里最值得看的一条事件，再走同一条联动"""
+        if minute < 0:
+            return
+
+        events = self.__review.get('events') or []
+        same = [e for e in events if int(e.get('minute') or 0) == minute]
+
+        if not same:
+            # 该分钟没有事件：找最近的一条（±3 分钟），总比什么都不动强
+            near = [(abs(int(e.get('minute') or 0) - minute), e)
+                    for e in events if abs(int(e.get('minute') or 0) - minute) <= 3]
+
+            if not near:
+                self.strip.setSelection('')
+                self.__clearRowHighlight()
+                self.__focusMap(None)
+                return
+
+            same = [min(near, key=lambda item: item[0])[1]]
+
+        # 同一分钟里优先给击杀：用户点时间轴大多是想看「这一下谁死了」
+        same.sort(key=lambda e: 0 if e.get('kind') == 'kill' else 1)
+        self.__onPickEvent(same[0].get('id') or '')
+
+    def __focusMap(self, event):
+        panel = getattr(self, 'minimap', None)
+
+        if panel is None:
+            return
+
+        if event and event.get('map'):
+            panel.setSelection(event.get('id') or '')
+            panel.setVisible(True)
+        else:
+            panel.setSelection('')
+
+    def __clearRowHighlight(self):
+        for row in self.__rowWidgets:
+            row.setSelected(False)
 
     def __highlightParticipants(self, event):
         """把这次事件的参与者标在十人表上：击杀 = 动手的那几个
