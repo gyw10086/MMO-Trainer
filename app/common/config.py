@@ -235,6 +235,12 @@ class Config(QConfig):
 
     lastNoticeSha = ConfigItem("Other", "LastNoticeSha", "")
 
+    # 公告小红点已经点开过的版本号。
+    # 和 lastNoticeSha 分工：公告看内容是不是新的（sha 变了），
+    # 版本看「这个远端版本我有没有点开过」—— 用户看过但没更新，
+    # 下次启动不该再亮一个新版本红点。
+    lastSeenUpdate = ConfigItem("Other", "LastSeenUpdate", "")
+
     # 首启安全说明已经弹到第几版（和 SAFETY_NOTICE_VERSION 比大小决定要不要弹）。
     # 不加 validator：老配置里没这个键时读出来是 0，正好等于「从没弹过」
     safetyNoticeVersion = ConfigItem("Other", "SafetyNoticeVersion", 0)

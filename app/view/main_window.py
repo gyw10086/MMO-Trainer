@@ -41,6 +41,7 @@ from app.common import autostart
 from app.common import offline_update
 from app.common import theme
 from app.common import nav_skin
+from app.common import notice_state
 from app.common import titlebar_skin
 from app.common.update import runUpdater
 from app.common.logger import logger
@@ -87,6 +88,10 @@ class MainWindow(FluentWindow):
     # 启动时的自动检查不发 —— 那时设置页没有「检查中」状态要收。
     checkUpdateFinished = pyqtSignal()
     fetchNoticeFailed = pyqtSignal()
+    # 公告小红点的刷新请求：检查线程里只 emit，绘制留在主线程
+    refreshNoticeDot = pyqtSignal()
+    # 拉完公告再去主线程开弹窗（在检查线程里 new QDialog 会崩）
+    showNoticeCenter = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -151,6 +156,12 @@ class MainWindow(FluentWindow):
 
         self.lastTipsTime = time.time()
         self.lastTipsType = None
+
+        # 公告小红点的三个输入：公告内容 / 远端版本 / 导航项
+        self.__noticeSha = ''
+        self.__noticeContent = ''
+        self.__updateInfo = {}
+        self.__noticeItem = None
 
         self.__initInterface()
         self.__initNavigation()
@@ -403,7 +414,8 @@ class MainWindow(FluentWindow):
             tooltip=self.tr("回到房间"),
         )
 
-        self.navigationInterface.addItem(
+        # 这一项要能被 __refreshNoticeDot() 点亮，所以要留住 widget
+        self.__noticeItem = self.navigationInterface.addItem(
             routeKey='Notice',
             icon=Icon.ALERT,
             text=self.tr("公告"),
@@ -584,6 +596,8 @@ class MainWindow(FluentWindow):
         self.checkUpdateFailed.connect(self.__onCheckUpdateFailed)
         self.checkUpdateNoUpdate.connect(self.__onCheckUpdateNoUpdate)
         self.fetchNoticeFailed.connect(self.__onFetchNoticeFailed)
+        self.refreshNoticeDot.connect(self.__refreshNoticeDot)
+        self.showNoticeCenter.connect(self.__openNoticeCenter)
         self.stackedWidget.currentChanged.connect(
             self.__onCurrentStackedChanged)
         self.mainWindowHide.connect(self.__onWindowHide)
@@ -756,9 +770,18 @@ class MainWindow(FluentWindow):
             return
 
         if releasesInfo:
-            self.showUpdateMessageBox.emit(releasesInfo)
+            self.__updateInfo = dict(releasesInfo or {})
+            self.refreshNoticeDot.emit()
+
+            # 启动时那条自动检查只点亮小红点，不弹模态框：这时候用户可能
+            # 正在选人，一个遮罩弹窗比一个红点更烦。手动点「立即检查」
+            # （force）才弹框 —— 那是他主动要结果的场景
+            if force:
+                self.showUpdateMessageBox.emit(releasesInfo)
         elif force:
             # 只有用户主动点了才提示"已是最新", 启动时自动检查保持安静
+            self.__updateInfo = {}
+            self.refreshNoticeDot.emit()
             self.checkUpdateNoUpdate.emit()
 
     def requestCheckUpdate(self) -> bool:
@@ -799,26 +822,86 @@ class MainWindow(FluentWindow):
 
         return True
 
-    def checkNotice(self, triggerByUser):
+    def checkNotice(self, triggerByUser=False):
+        """拉一次公告
+
+        启动时（triggerByUser=False）只更新「有没有新公告」这个状态，
+        由 `__refreshNoticeDot()` 点亮左下角的小红点 —— 不再弹模态框打断。
+        用户自己点「公告」时才打开公告中心。
+        """
         try:
             noticeInfo = github.getNotice()
 
-            # 仓库没有公告文件: 静默跳过, 不弹"获取公告失败"
+            # 仓库没有公告文件: 静默跳过。用户主动点的时候还是要给个界面，
+            # 否则点了没反应，而那时候多半是有更新可看的
             if not noticeInfo:
+                # 仓库里没放公告文件，但可能正好有新版本 —— 用户点了就要有界面
+                if triggerByUser:
+                    self.showNoticeCenter.emit()
+
                 return
 
-            sha = noticeInfo['sha']
-            content = noticeInfo['content']
-        except:
-            self.fetchNoticeFailed.emit()
+            self.__noticeSha = noticeInfo['sha']
+            self.__noticeContent = noticeInfo['content']
+        except Exception:
+            if triggerByUser:
+                # 网络挂了也别让点击石沉大海：提示失败，同时把公告中心
+                # 打开（里面还有上次记住的公告和这次的更新信息）
+                self.fetchNoticeFailed.emit()
+                self.showNoticeCenter.emit()
+
             return
 
-        # 如果是开启软件时，并且该公告曾经已经展示过，就直接 return 了
-        if not triggerByUser and sha == cfg.get(cfg.lastNoticeSha):
+        if triggerByUser:
+            self.showNoticeCenter.emit()
+        else:
+            self.refreshNoticeDot.emit()
+
+    def __openNoticeCenter(self):
+        """公告中心：新版本 + 公告一次说完，关掉就算已读"""
+        from app.view.dialogs.notice import NoticeCenterDialog
+
+        dialog = NoticeCenterDialog(self.__noticeContent, self.__updateInfo,
+                                    self.window())
+        dialog.updateRequested.connect(self.__onShowUpdateMessageBox)
+        dialog.exec_()
+        self.__markNoticeSeen()
+
+    def __markNoticeSeen(self):
+        """记下「这个公告 / 这个版本我看过了」，红点随之熄灭"""
+        if self.__noticeSha:
+            cfg.set(cfg.lastNoticeSha, self.__noticeSha)
+
+        remote = str((self.__updateInfo or {}).get('tag_name') or '').lstrip('vV')
+
+        if remote:
+            cfg.set(cfg.lastSeenUpdate, remote)
+
+        self.refreshNoticeDot.emit()
+
+    def __refreshNoticeDot(self):
+        """按「有新公告 / 有新版本」决定导航上那颗点亮不亮"""
+        item = self.__noticeItem
+
+        if item is None:
             return
 
-        cfg.set(cfg.lastNoticeSha, sha)
-        self.showNoticeMessageBox.emit(content)
+        remote = str((self.__updateInfo or {}).get('tag_name') or '').lstrip('vV')
+        noticeSha = self.__noticeSha
+        seenSha = cfg.get(cfg.lastNoticeSha)
+        seenVersion = cfg.get(cfg.lastSeenUpdate)
+
+        dot = notice_state.dotVisible(noticeSha, seenSha, remote, seenVersion)
+        tip = notice_state.dotTip(noticeSha, seenSha, remote, seenVersion)
+
+        # 真正自绘的是子控件 `itemWidget`（NavigationTreeItem 继承
+        # NavigationPushButton，`nav_skin._paint_button` 挂在后者上）；
+        # 只标外层 TreeWidget 的话红点不会出现（实测：两颗点都画不出来）
+        target = getattr(item, 'itemWidget', None) or item
+
+        target.notifyDot = dot
+        target.setToolTip(tip or self.tr("公告"))
+        target.update()
 
     def __onCheckUpdateFailed(self):
         InfoBar.warning(

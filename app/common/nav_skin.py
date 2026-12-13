@@ -42,7 +42,7 @@ B2 起的样子（设计稿的「选中胶囊」）：
 """
 import weakref
 
-from PyQt5.QtCore import QPoint, QRect, QRectF, Qt
+from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PyQt5.QtGui import QColor, QCursor, QPainter, QPalette, QPen
 
 from app.common.design_tokens import color
@@ -127,6 +127,16 @@ def _paint_button(self, e):
     iconX = (self.width() - 16) / 2 if self.isCompacted else 19.5
     drawIcon(self._icon, painter,
              QRectF(iconX, (self.height() - 16) / 2, 16, 16))
+
+    # 未读小红点：压在图标右上角，外面垫一圈侧栏底色，压在图标描边上才不糊
+    if getattr(self, 'notifyDot', False):
+        cx = iconX + 12.5
+        cy = (self.height() - 16) / 2 + 3.5
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color('bgSidebar')))
+        painter.drawEllipse(QPointF(cx, cy), 4.4, 4.4)
+        painter.setBrush(QColor(color('red')))
+        painter.drawEllipse(QPointF(cx, cy), 3.0, 3.0)
 
     if self.isCompacted:
         return
