@@ -125,6 +125,13 @@ def testFilterAndFloat():
                     encoding='utf-8').read()
     check('切换弹层有搜索', 'searchRequested' in popup and '要带编号' in popup)
     check('弹层限高滚动', 'LIST_HEIGHT' in popup)
+    check('弹层能回到我', '回到我（' in popup and 'selfIsCurrent' in popup)
+    check('本局十人可折叠且默认收起',
+          'collapsible=True' in popup and 'body.hide()' in popup
+          and '本局十人' in popup)
+    check('页头有刷新', 'def refresh(self)' in popup
+          and 'self.refreshButton' in popup)
+    check('刷新不动当前曲线', '只清列表不动曲线' in popup)
 
 
 def main():

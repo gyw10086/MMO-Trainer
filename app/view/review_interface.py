@@ -338,10 +338,10 @@ class MapFloatWindow(QWidget):
 
 
 class PlayerSwitchPopup(QFrame):
-    """「切换」弹出层：本局十人 + 关注列表 + 名字搜索
+    """「切换」弹出层：回到我 + 本局十人（可折叠）+ 关注列表 + 名字搜索
 
-    复盘时最常切的是这一局的九个人，其次才是关注列表，所以本局十人排在上面；
-    两个列表都限高滚动，关注几十个人的时候不会把浮层撑到屏幕外面去。
+    复盘时最常切的是这一局的九个人，所以本局十人排在关注列表上面，但默认
+    收起 —— 十个人一展开就把关注列表挤出可视区。想看就点开，标题里写着人数。
     """
 
     picked = pyqtSignal(dict)
@@ -350,7 +350,8 @@ class PlayerSwitchPopup(QFrame):
     WIDTH = 320
     LIST_HEIGHT = 260
 
-    def __init__(self, parent, rows, title='切换查看的人'):
+    def __init__(self, parent, rows, title='切换查看的人', selfInfo=None,
+                 selfIsCurrent=False):
         super().__init__(parent, Qt.Popup)
 
         self.setObjectName('switchPopup')
@@ -367,6 +368,27 @@ class PlayerSwitchPopup(QFrame):
         head = QLabel(title, self)
         head.setStyleSheet(f"color: {color('text')}; " + font(12, bold=True))
         layout.addWidget(head)
+
+        # 「回到我」放在最上面：切到别人之后就靠它，不能让人翻列表找自己
+        selfInfo = selfInfo or {}
+
+        if selfInfo.get('puuid'):
+            backText = selfInfo.get('name') or '我'
+            back = QPushButton(f'回到我（{backText}）', self)
+            back.setCursor(Qt.PointingHandCursor)
+            back.setFixedHeight(30)
+            back.setEnabled(not selfIsCurrent)
+            back.setStyleSheet(
+                f"QPushButton {{ color: {color('text')};"
+                f" background: {color('chipBg')}; border: none;"
+                f" border-radius: 8px; padding: 0 10px; font-size: 12px;"
+                f" text-align: left; }}"
+                f"QPushButton:hover {{ background: {color('hover')}; }}"
+                f"QPushButton:disabled {{ color: {color('textMuted')};"
+                f" background: transparent; }}")
+            back.clicked.connect(
+                lambda _checked=False, info=selfInfo: self.picked.emit(info))
+            layout.addWidget(back)
 
         searchRow = QHBoxLayout()
         searchRow.setContentsMargins(0, 0, 0, 0)
@@ -417,12 +439,13 @@ class PlayerSwitchPopup(QFrame):
         hostLayout.setContentsMargins(0, 0, 0, 0)
         hostLayout.setSpacing(2)
 
-        self.__addSection(hostLayout, '本局十人', rows, host)
+        self.__addSection(hostLayout, '本局十人', rows, host, collapsible=True)
         self.__addSection(hostLayout, '我的关注', self.__favorites(), host)
         hostLayout.addStretch(1)
 
         scroll.setWidget(host)
         layout.addWidget(scroll)
+        self.adjustSize()
 
     @staticmethod
     def __favorites():
@@ -440,14 +463,34 @@ class PlayerSwitchPopup(QFrame):
 
         return [item for item in items if item['puuid']]
 
-    def __addSection(self, layout, title, rows, parent):
+    def __addSection(self, layout, title, rows, parent, collapsible=False):
         if not rows:
             return
 
-        label = QLabel(title, parent)
-        label.setStyleSheet(
-            f"color: {color('textMuted')}; " + font(10, bold=True))
+        # 可折叠的段：标题做成按钮（右侧带 ▸/▾），身体默认收起
+        if collapsible:
+            arrow = '▸'
+            label = QPushButton(f'{arrow} {title} · {len(rows)} 人', parent)
+            label.setCursor(Qt.PointingHandCursor)
+            label.setFixedHeight(26)
+            label.setStyleSheet(
+                f"QPushButton {{ color: {color('textSub')}; background: transparent;"
+                f" border: none; padding: 0 4px; font-size: 11px;"
+                f" font-weight: 600; text-align: left; }}"
+                f"QPushButton:hover {{ color: {color('text')}; }}")
+        else:
+            arrow = ''
+            label = QLabel(title, parent)
+            label.setStyleSheet(
+                f"color: {color('textMuted')}; " + font(10, bold=True))
+
         layout.addWidget(label)
+
+        body = QWidget(parent)
+        body.setStyleSheet('background: transparent;')
+        bodyLayout = QVBoxLayout(body)
+        bodyLayout.setContentsMargins(0, 0, 0, 0)
+        bodyLayout.setSpacing(2)
 
         for row in rows:
             name = row.get('name') or ''
@@ -458,7 +501,7 @@ class PlayerSwitchPopup(QFrame):
             if champion:
                 text = f'{text} · {champion}'
 
-            item = QPushButton(text, parent)
+            item = QPushButton(text, body)
             item.setCursor(Qt.PointingHandCursor)
             item.setFixedHeight(30)
             item.setStyleSheet(
@@ -469,7 +512,21 @@ class PlayerSwitchPopup(QFrame):
                 f" background: {color('hover')}; }}")
             item.clicked.connect(
                 lambda _checked=False, info=row: self.picked.emit(info))
-            layout.addWidget(item)
+            bodyLayout.addWidget(item)
+
+        layout.addWidget(body)
+
+        if collapsible:
+            body.hide()
+
+            def toggle(checked=False, body=body, label=label, arrow=arrow,
+                       title=title, count=len(rows)):
+                shown = not body.isVisible()
+                body.setVisible(shown)
+                label.setText(
+                    f"{'▾' if shown else arrow} {title} · {count} 人")
+
+            label.clicked.connect(toggle)
 
     def __submitSearch(self):
         text = self.searchEdit.text().strip()
@@ -512,6 +569,9 @@ class ReviewInterface(SeraphineInterface):
         self.__filteredEvents = []
         self.__turnPending = False
         self.__ownerWindow = None
+        # 「我是谁」单独存：切换查看别人时 __puuid 会变，回到我必须还认得出
+        self.__selfPuuid = ''
+        self.__selfName = ''
 
         self.__buildUi()
 
@@ -551,6 +611,15 @@ class ReviewInterface(SeraphineInterface):
         self.switchButton.setStyleSheet(buttonStyle(12, 13))
         self.switchButton.clicked.connect(self.__openSwitchPopup)
         titleRow.addWidget(self.switchButton)
+
+        self.refreshButton = QPushButton('刷新', head)
+        self.refreshButton.setCursor(Qt.PointingHandCursor)
+        self.refreshButton.setFixedHeight(26)
+        self.refreshButton.setStyleSheet(buttonStyle(12, 13))
+        self.refreshButton.setToolTip('重新拉当前这个人的最近对局')
+        self.refreshButton.clicked.connect(self.refresh)
+        titleRow.addWidget(self.refreshButton)
+
         titleRow.addStretch(1)
 
         self.resultLabel = QLabel('', head)
@@ -933,7 +1002,13 @@ class ReviewInterface(SeraphineInterface):
                              'tagLine': row.get('tagLine') or '',
                              'championName': row.get('championName') or ''})
 
-        popup = PlayerSwitchPopup(self, rows)
+        popup = PlayerSwitchPopup(
+            self, rows, selfInfo={
+                'puuid': self.__selfPuuid,
+                'name': self.__selfName or '我',
+                'tagLine': '',
+                'championName': ''},
+            selfIsCurrent=(self.__puuid == self.__selfPuuid))
         popup.picked.connect(self.__onSwitchPicked)
         popup.searchRequested.connect(self.__onSwitchSearch)
         popup.adjustSize()
@@ -950,7 +1025,11 @@ class ReviewInterface(SeraphineInterface):
         if getattr(self, '__switchPopup', None) is not None:
             self.__switchPopup.close()
 
-        if not puuid or puuid == self.__puuid:
+        if not puuid:
+            return
+
+        if puuid == self.__puuid:
+            # 已经是这个人了：不重新拉，免得点「回到我」也转圈
             return
 
         # 留在复盘页，直接换成这个人的对局列表
@@ -1013,6 +1092,21 @@ class ReviewInterface(SeraphineInterface):
         """外部（主窗口/生涯）让复盘页翻到第 index 局"""
         if 0 <= index < len(self.__games):
             self.__step(index - self.__index)
+
+    def refresh(self):
+        """重新拉当前这个人的最近对局，并停在最新一局
+
+        刚打完一局就进来看到的还是旧列表 —— 这个按钮就是给那一刻用的。
+        只清列表不动曲线：拉取期间旧的图还在，不会闪成一片空白。
+        """
+        self.__games = []
+        self.__index = -1
+        self.__clearList()
+        self.__pendingGameId = None
+        self.__turnPending = False
+        self.countLabel.setText('正在刷新…')
+        self.hint.setText('正在刷新对局列表…')
+        self.__reload()
 
     def __consumePendingGame(self) -> None:
         """列表到齐后定位到 pending 的那一局"""
@@ -1085,7 +1179,13 @@ class ReviewInterface(SeraphineInterface):
 
     def setSelfSummoner(self, summoner: dict):
         """主窗口登录成功后把「我是谁」推过来；还没数据就顺手拉一轮"""
-        puuid = (summoner or {}).get('puuid')
+        summoner = summoner or {}
+        puuid = summoner.get('puuid')
+
+        if puuid:
+            self.__selfPuuid = puuid
+            self.__selfName = (summoner.get('gameName')
+                               or summoner.get('displayName') or '')
 
         if not puuid or puuid == self.__puuid:
             return
@@ -1187,9 +1287,12 @@ class ReviewInterface(SeraphineInterface):
         if not (summoner and summoner.get('puuid')):
             return
 
-        self.__puuid = summoner.get('puuid')
         name = summoner.get('gameName') or summoner.get('displayName') or ''
         tag = summoner.get('tagLine') or ''
+        # 记住「我」是谁：切换看别人之后「回到我」靠它
+        self.__selfPuuid = summoner.get('puuid')
+        self.__selfName = name
+        self.__puuid = self.__selfPuuid
         self.playerLabel.setText(f'{name} #{tag}'.strip() if tag else name)
 
     def __clearList(self):
