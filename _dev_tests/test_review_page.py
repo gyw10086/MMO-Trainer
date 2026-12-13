@@ -142,6 +142,14 @@ def testFilterAndFloat():
           'event.type() == QEvent.Move' in popup
           and 'floater.move(floater.pos() + delta)' in popup
           and '__ownerPos' in popup)
+    # 事件卡里名字与头像边框按阵营分红蓝
+    widgets = io.open(os.path.join(ROOT, 'app', 'components',
+                                   'review_widgets.py'), encoding='utf-8').read()
+    check('卡片按阵营给名字上色',
+          'def _sideColor' in widgets
+          and "color(row.get('name')" not in widgets
+          and '_sideColor(row)' in widgets)
+    check('头像边框 2px 阵营色', 'border: 2px solid' in widgets)
 
 
 def main():

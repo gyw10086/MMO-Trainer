@@ -960,8 +960,14 @@ class ReviewInterface(SeraphineInterface):
             return
 
         events = review.get('events') or []
-        players = {row.get('puuid'): row
-                   for row in (review.get('blue') or []) + (review.get('red') or [])}
+        # 队伍色要跟着人走：blue/red 两份列表里的行本身没写 side，
+        # 这里补上，卡片才能按阵营给名字和头像上色
+        players = {}
+        for team, rows in (('blue', review.get('blue') or []),
+                           ('red', review.get('red') or [])):
+            for row in rows:
+                if row.get('puuid'):
+                    players[row['puuid']] = dict(row, side=team)
         targets = self.__filterPuuids()
         hasMap = bool(review.get('timelineAvailable'))
 
@@ -1430,8 +1436,14 @@ class ReviewInterface(SeraphineInterface):
         self.chart.setReview(review)
         self.chart.setVisible(True)
 
-        players = {row.get('puuid'): row
-                   for row in (review.get('blue') or []) + (review.get('red') or [])}
+        # 队伍色要跟着人走：blue/red 两份列表里的行本身没写 side，
+        # 这里补上，卡片才能按阵营给名字和头像上色
+        players = {}
+        for team, rows in (('blue', review.get('blue') or []),
+                           ('red', review.get('red') or [])):
+            for row in rows:
+                if row.get('puuid'):
+                    players[row['puuid']] = dict(row, side=team)
         self.strip.setData(review.get('events') or [], players)
 
         if getattr(self, 'minimap', None) is not None:

@@ -493,6 +493,17 @@ class MinimapPanel(QWidget):
         self.picked.emit(hit[1].get('id') if hit else '')
 
 
+def _sideColor(row, soft: bool = False) -> str:
+    """阵营色：蓝方走品牌蓝、红方走红
+
+    行数据里的 side 可能是 'blue'/'red' 也可能是 100/200，这里都认。
+    """
+    side = (row or {}).get('side')
+    blue = side in (100, 'blue')
+
+    return color('brand' if blue else 'red')
+
+
 class EventCard(QFrame):
     """事件条上的一张卡：分钟 + 事件名 + 一句话"""
 
@@ -529,13 +540,52 @@ class EventCard(QFrame):
         top.addStretch(1)
         layout.addLayout(top)
 
-        detail = QLabel(self.event.get('text') or '', self)
-        # 卡片里这行原来是 10 号，放在 1511 宽的窗口里几乎读不清
-        detail.setStyleSheet(f"color: {color('textSub')}; " + font(11))
-        metrics = detail.fontMetrics()
-        detail.setText(metrics.elidedText(self.event.get('text') or '',
-                                          Qt.ElideRight, self.WIDTH - 22))
-        layout.addWidget(detail)
+        # 击杀类事件把「谁杀谁」拆成两个标签：杀人者跟自己队友同色、被杀者
+        # 跟对面同色。原来整行一个灰标签，一眼分不出谁是哪边的。
+        killer = (players or {}).get(self.event.get('killer')) or {}
+        victim = (players or {}).get(self.event.get('victim')) or {}
+
+        if killer.get('name') and victim.get('name'):
+            detail = QHBoxLayout()
+            detail.setContentsMargins(0, 0, 0, 0)
+            detail.setSpacing(4)
+            budget = self.WIDTH - 34
+
+            # 谁杀谁：A → B 紧凑排一行，多出来的空放在最右边。
+            # 先量出杀人者占多宽，剩下的宽度再给被害者，长名字各自省略，
+            # 不让箭头或名字顶出卡外。
+            for row, prefix in ((killer, ''), (victim, '→')):
+                if prefix:
+                    arrow = QLabel(prefix, self)
+                    arrow.setStyleSheet(
+                        f"color: {color('textMuted')}; " + font(11))
+                    detail.addWidget(arrow)
+                    budget -= arrow.sizeHint().width() + 4
+
+                name = QLabel(row.get('name') or '', self)
+                name.setStyleSheet(
+                    f"color: {_sideColor(row)}; " + font(11, bold=True))
+                name.setToolTip(row.get('name') or '')
+                name.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                metrics = name.fontMetrics()
+                limit = budget if prefix else budget // 2
+                text = metrics.elidedText(
+                    row.get('name') or '', Qt.ElideRight, max(24, limit))
+                name.setText(text)
+                budget -= metrics.horizontalAdvance(text)
+                detail.addWidget(name)
+
+            detail.addStretch(1)
+            layout.addLayout(detail)
+        else:
+            detailText = QLabel(self.event.get('text') or '', self)
+            detailText.setStyleSheet(
+                f"color: {color('textSub')}; " + font(11))
+            metrics = detailText.fontMetrics()
+            detailText.setText(metrics.elidedText(
+                self.event.get('text') or '', Qt.ElideRight,
+                self.WIDTH - 22))
+            layout.addWidget(detailText)
 
         # 参与者头像行：谁死了、谁拿的人头，一眼看出来
         crew = QHBoxLayout()
@@ -552,9 +602,9 @@ class EventCard(QFrame):
             if icon is not None:
                 avatar.setPixmap(icon)
 
-            side = 'brand' if row.get('side') in (100, 'blue') else 'red'
+            # 1px 边在深色底上几乎看不出阵营，加粗到 2px
             avatar.setStyleSheet(
-                f"border: 1px solid {color(side)}; border-radius: 4px;")
+                f"border: 2px solid {_sideColor(row)}; border-radius: 5px;")
             crew.addWidget(avatar)
 
         crew.addStretch(1)
