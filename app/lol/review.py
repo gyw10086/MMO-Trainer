@@ -57,6 +57,25 @@ def _sideOf(teamId) -> str:
     return 'blue' if teamId == BLUE_TEAM else 'red'
 
 
+# 地图空间的边长：LCU 的 position 是 0–15000 的方形坐标
+MAP_SPAN = 15000.0
+
+
+def mapPoint(x, y):
+    """游戏坐标 -> 图上的归一化坐标（u 向右、v 向下）
+
+    蓝方基地在左下、红方在右上，所以 y 要翻过来；越界一律返回 None，
+    让调用方把人头记进 unknown，而不是钉到边角上。
+    """
+    if x is None or y is None:
+        return None
+
+    if not (0 <= x < MAP_SPAN and 0 <= y < MAP_SPAN):
+        return None
+
+    return {'u': x / MAP_SPAN, 'v': 1.0 - y / MAP_SPAN}
+
+
 def flattenParticipants(detail, durationSec: int = 0) -> list:
     """把 LCU 的结算 detail 摊平成「一行一个玩家」
 
@@ -379,6 +398,8 @@ def parseTimeline(timeline) -> dict:
             assists = list(event.get('assistingParticipantIds') or [])
 
             kills.append({
+                'id': f'k{len(kills)}',
+                't': event.get('timestamp') or 0,
                 'minute': minute,
                 'x': position.get('x') or 0,
                 'y': position.get('y') or 0,
@@ -391,22 +412,39 @@ def parseTimeline(timeline) -> dict:
             })
         elif etype == 'ELITE_MONSTER_KILL':
             teamId = event.get('killerTeamId') or event.get('teamId') or BLUE_TEAM
+            position = event.get('position') or {}
 
             objectives.append({
+                'id': f'o{len(objectives)}',
+                't': event.get('timestamp') or 0,
                 'minute': minute,
                 'kind': 'monster',
                 'side': _sideOf(teamId),
                 'text': _monsterText(event),
                 'monster': event.get('monsterType') or '',
                 'subType': event.get('monsterSubType') or '',
+                'x': position.get('x') or 0,
+                'y': position.get('y') or 0,
+                'killerId': event.get('killerId') or 0,
             })
         elif etype == 'BUILDING_KILL':
             # teamId 是「被推的一方」，所以归属是它的反面
+            position = event.get('position') or {}
+
             objectives.append({
+                'id': f'o{len(objectives)}',
+                't': event.get('timestamp') or 0,
                 'minute': minute,
                 'kind': 'building',
                 'side': _sideOf(_opposite(event.get('teamId'))),
                 'text': _buildingText(event),
+                'building': event.get('buildingType') or '',
+                'tower': event.get('towerType') or '',
+                'lane': event.get('laneType') or '',
+                'x': position.get('x') or 0,
+                'y': position.get('y') or 0,
+                'killerId': event.get('killerId') or 0,
+                'victimTeamId': event.get('teamId') or 0,
             })
 
     return {
@@ -416,6 +454,72 @@ def parseTimeline(timeline) -> dict:
         'objectives': objectives,
         'available': True,
     }
+
+
+def buildEvents(parsed, rows) -> tuple:
+    """时间轴 -> 一条条「可点的事件」+ 按玩家反查的索引
+
+    UI 那边是四处联动（小地图 / 曲线 / 事件条 / 表格），所以事件必须带上
+    三样东西：归一化坐标、参与者的 puuid、以及稳定的 id。
+    """
+    players = {row.get('participantId'): row for row in rows}
+    events = []
+
+    for kill in parsed.get('kills') or []:
+        killer = players.get(kill.get('killerId')) or {}
+        victim = players.get(kill.get('victimId')) or {}
+        participants = []
+
+        for pid in [kill.get('killerId'), kill.get('victimId')] + list(
+                kill.get('assists') or []):
+            row = players.get(pid) or {}
+            puuid = row.get('puuid')
+
+            if puuid and puuid not in participants:
+                participants.append(puuid)
+
+        events.append({
+            'id': kill.get('id'),
+            'kind': 'kill',
+            'minute': kill.get('minute') or 0,
+            't': kill.get('t') or 0,
+            'side': _sideOf(kill.get('teamId')),
+            'text': f"{killer.get('name') or '?'} → {victim.get('name') or '?'}",
+            'solo': bool(kill.get('solo')),
+            'map': mapPoint(kill.get('x'), kill.get('y')),
+            'participants': participants,
+            'killer': killer.get('puuid') or '',
+            'victim': victim.get('puuid') or '',
+        })
+
+    for objective in parsed.get('objectives') or []:
+        killer = players.get(objective.get('killerId')) or {}
+        participants = [killer['puuid']] if killer.get('puuid') else []
+
+        events.append({
+            'id': objective.get('id'),
+            'kind': 'objective',
+            'sub': 'monster' if objective.get('kind') == 'monster' else 'building',
+            'minute': objective.get('minute') or 0,
+            't': objective.get('t') or 0,
+            'side': objective.get('side'),
+            'text': objective.get('text') or '',
+            'solo': False,
+            'map': mapPoint(objective.get('x'), objective.get('y')),
+            'participants': participants,
+            'killer': killer.get('puuid') or '',
+            'victim': '',
+        })
+
+    events.sort(key=lambda item: (item['t'], item['kind'] != 'objective'))
+
+    byPlayer = {}
+
+    for event in events:
+        for puuid in event['participants']:
+            byPlayer.setdefault(puuid, []).append(event['id'])
+
+    return events, byPlayer
 
 
 def buildReview(detail, timeline, puuid='') -> dict:
@@ -453,6 +557,8 @@ def buildReview(detail, timeline, puuid='') -> dict:
                                         item.get('kills') or 0), reverse=True)
     mvp = everyone[0].get('puuid') if everyone else ''
 
+    events, byPlayer = buildEvents(parsed, rows)
+
     return {
         'gameId': (detail or {}).get('gameId'),
         'queueId': (detail or {}).get('queueId'),
@@ -489,6 +595,8 @@ def buildReview(detail, timeline, puuid='') -> dict:
         'timelineAvailable': parsed['available'],
         'phases': phaseBuckets(parsed, parsed['series']),
         'killMap': killDistribution(parsed.get('kills') or []),
+        'events': events,
+        'byPlayer': byPlayer,
         'firstBlood': bool(me.get('firstBloodKill')) if me else False,
     }
 

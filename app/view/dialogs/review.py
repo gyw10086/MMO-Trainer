@@ -16,7 +16,7 @@
 import asyncio
 import os
 
-from PyQt5.QtCore import QPointF, QRectF, Qt
+from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                              QScrollArea, QSizePolicy, QStackedWidget,
@@ -26,6 +26,7 @@ from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.logger import logger
 from app.common.qfluentwidgets import IndeterminateProgressRing
 from app.lol.connector import connector
+from app.lol.map_asset import ensureMinimap, minimapPath
 from app.lol.review import buildReview
 from app.view.dialogs.base import ModalShell
 
@@ -37,6 +38,9 @@ SHELL_H = 720
 ICON_DIR = 'app/resource/game/champion icons'
 
 SIDE_TONES = {'blue': 'brand', 'red': 'red'}
+
+# 官方小地图（Data Dragon 的 map11），蓝方基地在左下、红方在右上
+MAP_PATH = minimapPath()
 
 
 def _icon(cid: int, size: int = 28):
@@ -67,35 +71,62 @@ class GoldChart(QWidget):
     那正好是两条线交叉的位置，画出来比读数字快。
     """
 
+    hovered = pyqtSignal(int)
+    picked = pyqtSignal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumHeight(148)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
 
         self.series = []
         self.marks = []
+        self.events = []
+        self.selectedMinute = None
 
     def setData(self, series, marks):
         self.series = series or []
         self.marks = marks or []
         self.update()
 
+    def setEvents(self, events):
+        self.events = [item for item in (events or []) if item.get('map')]
+        self.update()
+
+    def setSelectedMinute(self, minute):
+        self.selectedMinute = minute
+        self.update()
+
+    def __geometry(self):
+        """曲线区的坐标换算：给绘制和命中测试共用"""
+        rect = QRectF(self.rect()).adjusted(0, 16, -2, -20)
+        lastMinute = max(1, max([point['minute'] for point in self.series] or [1]))
+        values = [point['blue'] for point in self.series]
+        values += [point['red'] for point in self.series]
+        maxValue = max(1, max(values or [1]))
+
+        return rect, lastMinute, maxValue
+
+    def __minuteAt(self, x) -> int:
+        rect, lastMinute, _ = self.__geometry()
+
+        if rect.width() <= 1:
+            return 0
+
+        ratio = (x - rect.left()) / rect.width()
+        return max(0, min(lastMinute, int(round(ratio * lastMinute))))
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
-        rect = QRectF(self.rect()).adjusted(0, 16, -2, -20)
+        rect, lastMinute, maxValue = self.__geometry()
 
         if len(self.series) < 2:
             # 空态交给下面那条「时间轴还没备好 + 重试」，这里再画一遍就重复了
             return
-
-        minutes = [point['minute'] for point in self.series]
-        values = [point['blue'] for point in self.series]
-        values += [point['red'] for point in self.series]
-
-        lastMinute = max(1, max(minutes))
-        maxValue = max(1, max(values))
 
         def toX(minute):
             return rect.left() + rect.width() * (minute / lastMinute)
@@ -154,6 +185,24 @@ class GoldChart(QWidget):
         painter.setPen(redPen)
         painter.drawPath(pathFor('red'))
 
+        # 事件：先铺一层很淡的竖线（资源点稍微实一点），再单独画选中的那条
+        for item in self.events:
+            tone = color('brand') if item.get('side') == 'blue' else color('red')
+            alpha = 0x3C if item.get('kind') == 'objective' else 0x1E
+            pen = QPen(QColor(withAlpha(tone, alpha)))
+            pen.setWidth(1)
+            painter.setPen(pen)
+            x = toX(item.get('minute') or 0)
+            painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+
+        if self.selectedMinute is not None:
+            x = toX(self.selectedMinute)
+            pen = QPen(QColor(withAlpha(color('text'), 0x99)))
+            pen.setWidth(1)
+            pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+
         # 关键节点：竖虚线，颜色跟队伍走，标签只写「几 分」
         for mark in self.marks:
             if mark.get('label') not in ('团灭', '首男爵', '首水晶'):
@@ -185,6 +234,22 @@ class GoldChart(QWidget):
     @staticmethod
     def _point(x, y):
         return QPointF(x, y)
+
+    # ------------------------------------------------------------------ 交互
+
+    def mouseMoveEvent(self, event):
+        if self.series:
+            self.hovered.emit(self.__minuteAt(event.pos().x()))
+
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered.emit(-1)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if self.series:
+            self.picked.emit(self.__minuteAt(event.pos().x()))
 
 
 class MarkPill(QFrame):
@@ -218,6 +283,401 @@ class MarkPill(QFrame):
             f" border-radius: 11px; }}")
 
 
+def _eventKind(event) -> tuple:
+    """事件的短标题与颜色：击杀 / 资源分成两套词"""
+    if event.get('kind') == 'kill':
+        if event.get('solo'):
+            return '单杀', color('gold')
+
+        return '击杀', color('brand') if event.get('side') == 'blue' \
+            else color('red')
+
+    return event.get('text') or '资源', (
+        color('brand') if event.get('side') == 'blue' else color('red'))
+
+
+class MinimapPanel(QWidget):
+    """官方小地图 + 击杀/资源落点
+
+    点位是时间轴里的原始坐标（0–15000 的方形空间），底图用 Data Dragon 的
+    官方 map11；坐标映射在 `app/lol/review.py:mapPoint`，和九宫格共用一套，
+    避免两处算出相反的上下方向。
+    """
+
+    PAD = 10
+    KILL_RADIUS = 4.0
+    OBJECTIVE_RADIUS = 8.0
+
+    hovered = pyqtSignal(str)
+    picked = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(300, 300)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+        self.__pixmap = QPixmap(MAP_PATH) if os.path.exists(MAP_PATH) else QPixmap()
+        self.__events = []
+        self.__players = {}
+        self.__selected = ''
+        self.__hover = ''
+        self.__player = ''
+
+    def setData(self, events, players):
+        self.__events = [item for item in (events or []) if item.get('map')]
+        self.__players = players or {}
+        self.update()
+
+    def reloadMap(self):
+        """底图刚下载好时补一次：第一次打开复盘会走这条路"""
+        path = minimapPath()
+        self.__pixmap = QPixmap(path) if os.path.exists(path) else QPixmap()
+        self.update()
+
+    def setSelection(self, eventId='', player=''):
+        self.__selected = eventId or ''
+        self.__player = player or ''
+        self.update()
+
+    def __mapRect(self) -> QRectF:
+        size = max(40, min(self.width(), self.height()) - self.PAD * 2)
+        return QRectF((self.width() - size) / 2, (self.height() - size) / 2,
+                      size, size)
+
+    @staticmethod
+    def __pointOf(event, rect: QRectF) -> QPointF:
+        point = event['map']
+        return QPointF(rect.left() + point['u'] * rect.width(),
+                       rect.top() + point['v'] * rect.height())
+
+    def __dim(self, event) -> bool:
+        """按玩家过滤时，跟这个人无关的点压暗"""
+        if not self.__player:
+            return False
+
+        return self.__player not in (event.get('participants') or [])
+
+    def __nearest(self, pos) -> tuple:
+        rect = self.__mapRect()
+        best = None
+
+        for event in self.__events:
+            point = self.__pointOf(event, rect)
+            distance = ((point.x() - pos.x()) ** 2
+                        + (point.y() - pos.y()) ** 2) ** 0.5
+            limit = 12.0
+
+            if distance <= limit and (best is None or distance < best[0]):
+                best = (distance, event, point)
+
+        return best
+
+    # ------------------------------------------------------------------ 绘制
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.__mapRect()
+
+        if not self.__pixmap.isNull():
+            painter.drawPixmap(rect.toRect(), self.__pixmap)
+            # 压一层暗色：官方底图偏亮，点位和它抢视线
+            painter.fillRect(rect, QColor(withAlpha(color('bgWindow'), 0x66)))
+        else:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color('bgCard')))
+            painter.drawRoundedRect(rect, 8, 8)
+
+        painter.setPen(QPen(QColor(withAlpha(color('text'), 0x1A)), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(rect.adjusted(-4, -4, 4, 4), 10, 10)
+
+        # 先画击杀（小点），再画资源（大圈），最后画选中/悬停，层级不会打架
+        for wanted in ('kill', 'objective'):
+            for item in self.__events:
+                if item.get('kind') != wanted:
+                    continue
+
+                point = self.__pointOf(item, rect)
+                tone = color('brand') if item.get('side') == 'blue' else color('red')
+                dim = self.__dim(item)
+
+                if item.get('kind') == 'objective':
+                    painter.setPen(QPen(QColor(withAlpha(tone, 0x55 if dim else 0xEE)), 1.6))
+                    painter.setBrush(QColor(withAlpha(color('bgWindow'), 0xAA)))
+                    painter.drawEllipse(point, self.OBJECTIVE_RADIUS,
+                                        self.OBJECTIVE_RADIUS)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(withAlpha(tone, 0x66 if dim else 0xFF)))
+                    painter.drawEllipse(point, 3.2, 3.2)
+                else:
+                    # 击杀点很密：小一点、去掉描边，图才看得清
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(withAlpha(tone, 0x22 if dim else 0xC8)))
+                    painter.drawEllipse(point, self.KILL_RADIUS - 1.2,
+                                        self.KILL_RADIUS - 1.2)
+
+        focus = self.__hover or self.__selected
+
+        if focus:
+            for item in self.__events:
+                if item.get('id') != focus:
+                    continue
+
+                point = self.__pointOf(item, rect)
+                tone = color('brand') if item.get('side') == 'blue' else color('red')
+                radius = (self.OBJECTIVE_RADIUS if item.get('kind') == 'objective'
+                          else self.KILL_RADIUS) + 5
+                painter.setPen(QPen(QColor(tone), 1.8))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(point, radius, radius)
+                self.__drawTooltip(painter, item, point, rect)
+                break
+
+    def __drawTooltip(self, painter, item, point, rect):
+        text = f"{item.get('minute', 0)}′ {item.get('text') or ''}"
+        fontObj = QFont(self.font().family(), 9)
+        painter.setFont(fontObj)
+        metrics = painter.fontMetrics()
+        width = min(rect.width(), metrics.width(text) + 16)
+        box = QRectF(0, 0, width, 22)
+
+        if self.__hover == item.get('id'):
+            # 悬停：跟着点走，才知道说的是哪一个
+            box.moveLeft(min(max(point.x() - width / 2, rect.left()),
+                             rect.right() - width))
+            box.moveTop(point.y() - 34 if point.y() - 34 > rect.top()
+                        else point.y() + 12)
+        else:
+            # 选中：钉在左下角，别挡住正在看的地图
+            box.moveLeft(rect.left() + 8)
+            box.moveTop(rect.bottom() - box.height() - 8)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(withAlpha(color('bgWindow'), 0xF0)))
+        painter.drawRoundedRect(box, 6, 6)
+        painter.setPen(QColor(color('text')))
+        painter.drawText(box, Qt.AlignCenter, text)
+
+    # ------------------------------------------------------------------ 交互
+
+    def mouseMoveEvent(self, event):
+        hit = self.__nearest(event.pos())
+        hover = hit[1].get('id') if hit else ''
+
+        if hover != self.__hover:
+            self.__hover = hover
+            self.hovered.emit(hover or '')
+            self.update()
+
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self.__hover:
+            self.__hover = ''
+            self.hovered.emit('')
+            self.update()
+
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        hit = self.__nearest(event.pos())
+        self.picked.emit(hit[1].get('id') if hit else '')
+
+
+class EventCard(QFrame):
+    """事件条上的一张卡：分钟 + 事件名 + 一句话"""
+
+    WIDTH = 176
+    HEIGHT = 62
+
+    hovered = pyqtSignal(str)
+    picked = pyqtSignal(str)
+
+    def __init__(self, event, players, parent=None):
+        super().__init__(parent)
+        self.event = event or {}
+        self.setObjectName('eventCard')
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(self.__tooltip(players))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(2)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+
+        minute = QLabel(f"{self.event.get('minute', 0)}′", self)
+        minute.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
+        top.addWidget(minute)
+
+        kindText, kindTone = _eventKind(self.event)
+        kind = QLabel(kindText, self)
+        kind.setStyleSheet(f"color: {kindTone}; " + font(10, bold=True))
+        top.addWidget(kind)
+        top.addStretch(1)
+        layout.addLayout(top)
+
+        detail = QLabel(self.event.get('text') or '', self)
+        detail.setStyleSheet(f"color: {color('textSub')}; " + font(10))
+        metrics = detail.fontMetrics()
+        detail.setText(metrics.elidedText(self.event.get('text') or '',
+                                          Qt.ElideRight, self.WIDTH - 22))
+        layout.addWidget(detail)
+
+        # 参与者头像行：谁死了、谁拿的人头，一眼看出来
+        crew = QHBoxLayout()
+        crew.setContentsMargins(0, 0, 0, 0)
+        crew.setSpacing(3)
+
+        for puuid in (self.event.get('participants') or [])[:5]:
+            row = (players or {}).get(puuid) or {}
+            icon = _icon(row.get('championId') or 0, 14)
+            avatar = QLabel(self)
+            avatar.setFixedSize(14, 14)
+            avatar.setToolTip(row.get('name') or '')
+
+            if icon is not None:
+                avatar.setPixmap(icon)
+
+            side = 'brand' if row.get('side') in (100, 'blue') else 'red'
+            avatar.setStyleSheet(
+                f"border: 1px solid {color(side)}; border-radius: 4px;")
+            crew.addWidget(avatar)
+
+        crew.addStretch(1)
+        layout.addLayout(crew)
+
+        self.__applyStyle()
+
+    def __tooltip(self, players) -> str:
+        event = self.event
+        names = []
+
+        for puuid in event.get('participants') or []:
+            row = (players or {}).get(puuid) or {}
+
+            if row.get('name'):
+                names.append(row['name'])
+
+        lines = [f"{event.get('minute', 0)}′ {event.get('text') or ''}"]
+
+        if names:
+            lines.append('参与者：' + '、'.join(names[:4]))
+
+        return '\n'.join(lines)
+
+    def setSelected(self, selected: bool):
+        self.__selected = selected
+        self.__applyStyle()
+
+    __selected = False
+
+    def __applyStyle(self):
+        border = (f"border: 1px solid {color('brand')};" if self.__selected
+                  else f"border: 1px solid {color('line')};")
+        self.setStyleSheet(
+            f"QFrame#eventCard {{ background: {color('chipBg')};"
+            f" border-radius: 8px; {border} }}")
+
+    def enterEvent(self, event):
+        self.hovered.emit(self.event.get('id') or '')
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered.emit('')
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        self.picked.emit(self.event.get('id') or '')
+
+
+class EventStrip(QScrollArea):
+    """横向事件条：只放「值得点」的事件，滚不完就横向滚"""
+
+    hovered = pyqtSignal(str)
+    picked = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setStyleSheet(self.__scrollStyle())
+        self.viewport().setStyleSheet('background: transparent;')
+
+        self.__body = QWidget()
+        self.__layout = QHBoxLayout(self.__body)
+        self.__layout.setContentsMargins(0, 0, 0, 0)
+        self.__layout.setSpacing(8)
+        self.__layout.addStretch(1)
+        self.setWidget(self.__body)
+
+        self.__cards = {}
+        self.__message = ''
+
+    @staticmethod
+    def __scrollStyle() -> str:
+        return (
+            "QScrollBar:horizontal { background: transparent; height: 8px;"
+            " margin: 0; border: none; }"
+            f"QScrollBar::handle:horizontal {{ background: {color('borderStrong')};"
+            " min-width: 40px; border-radius: 4px; margin: 1px; }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal"
+            " { width: 0; border: none; background: transparent; }"
+            "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal"
+            " { background: transparent; }"
+        )
+
+    def setMessage(self, message: str):
+        self.__message = message or ''
+        self.__clear()
+
+        if self.__message:
+            label = QLabel(self.__message, self.__body)
+            label.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
+            self.__layout.addWidget(label)
+
+        self.__layout.addStretch(1)
+
+    def __clear(self):
+        self.__cards = {}
+
+        while self.__layout.count():
+            item = self.__layout.takeAt(0)
+            widget = item.widget()
+
+            if widget:
+                widget.deleteLater()
+
+    def setData(self, events, players):
+        self.__clear()
+
+        for event in events or []:
+            card = EventCard(event, players, self.__body)
+            card.hovered.connect(self.hovered.emit)
+            card.picked.connect(self.picked.emit)
+            self.__layout.addWidget(card)
+            self.__cards[event.get('id')] = card
+
+        self.__layout.addStretch(1)
+
+    def setSelection(self, eventId: str):
+        for key, card in self.__cards.items():
+            card.setSelected(key == eventId)
+
+        card = self.__cards.get(eventId)
+
+        if card:
+            self.ensureWidgetVisible(card, 40, 0)
+
+
 class ReviewRow(QFrame):
     """一行玩家：图标、名字、KDA、三列占比、评分
 
@@ -227,10 +687,16 @@ class ReviewRow(QFrame):
 
     HEIGHT = 44
 
+    picked = pyqtSignal(str)
+
     def __init__(self, row: dict, isMe: bool = False, parent=None):
         super().__init__(parent)
         self.setObjectName('reviewRow')
         self.row = row or {}
+        self.puuid = row.get('puuid') or ''
+        self.__isMe = isMe
+        self.__selected = False
+        self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(self.HEIGHT)
 
         layout = QHBoxLayout(self)
@@ -294,10 +760,30 @@ class ReviewRow(QFrame):
         rank.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
         layout.addWidget(rank)
 
-        if isMe:
-            self.setStyleSheet(
-                f"QFrame#reviewRow {{ background: {color('chipBg')};"
-                f" border-radius: 8px; }}")
+        self.__applyBackground()
+
+    def setSelected(self, selected: bool):
+        self.__selected = bool(selected)
+        self.__applyBackground()
+
+    def __applyBackground(self):
+        """选中 > 我自己 > 普通，三层优先级"""
+        if self.__selected:
+            background = withAlpha(color('brand'), 0x22)
+            border = f"1px solid {withAlpha(color('brand'), 0x88)}"
+        elif self.__isMe:
+            background = color('chipBg')
+            border = '1px solid transparent'
+        else:
+            background = 'transparent'
+            border = '1px solid transparent'
+
+        self.setStyleSheet(
+            f"QFrame#reviewRow {{ background: {background};"
+            f" border-radius: 8px; border: {border}; }}")
+
+    def mousePressEvent(self, event):
+        self.picked.emit(self.puuid)
 
 
 class TimelineTree(QWidget):
@@ -540,6 +1026,11 @@ class ReviewDialog(ModalShell):
 
         headLayout.addStretch(1)
 
+        # 加载状态放在头部右侧：点开就有反应，不用盯着转圈猜
+        self.__status = QLabel('', self.__head)
+        self.__status.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
+        headLayout.addWidget(self.__status)
+
         self.__objectives = QLabel('', self.__head)
         self.__objectives.setStyleSheet(f"color: {color('textSub')}; " + mono(10))
         self.__objectives.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -547,43 +1038,50 @@ class ReviewDialog(ModalShell):
 
         contentLayout.addWidget(self.__head)
 
-        # ---- 中段三视图：经济曲线 / 时间树 / 人头分布 ----
-        self.__tabs = QWidget(self.__content)
-        tabLayout = QHBoxLayout(self.__tabs)
-        tabLayout.setContentsMargins(0, 0, 0, 0)
-        tabLayout.setSpacing(4)
+        # ---- 中段：左小地图 + 右侧曲线与事件条 ----
+        self.__stage = QWidget(self.__content)
+        stageLayout = QHBoxLayout(self.__stage)
+        stageLayout.setContentsMargins(0, 0, 0, 0)
+        stageLayout.setSpacing(14)
 
-        self.__tabButtons = []
+        mapBox = QWidget(self.__stage)
+        mapBox.setFixedWidth(342)
+        mapLayout = QVBoxLayout(mapBox)
+        mapLayout.setContentsMargins(0, 0, 0, 0)
+        mapLayout.setSpacing(4)
 
-        for index, text in enumerate(('经济曲线', '时间树', '人头分布')):
-            button = QPushButton(text, self.__tabs)
-            button.setCheckable(True)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setFixedHeight(24)
-            button.clicked.connect(
-                lambda _=False, page=index: self.__setTab(page))
-            tabLayout.addWidget(button)
-            self.__tabButtons.append(button)
+        mapHead = QLabel('小地图 · 击杀与资源落点', mapBox)
+        mapHead.setStyleSheet(f"color: {color('textSub')}; " + font(10, bold=True))
+        mapLayout.addWidget(mapHead)
 
-        tabLayout.addStretch(1)
-        contentLayout.addWidget(self.__tabs)
+        self.__minimap = MinimapPanel(mapBox)
+        mapLayout.addWidget(self.__minimap, 1)
 
-        self.__stack = QStackedWidget(self.__content)
-        self.__chromeHeight = 300
-        self.__stack.setMinimumHeight(self.__chromeHeight)
+        stageLayout.addWidget(mapBox, 0)
 
-        self.__chart = GoldChart(self.__stack)
-        self.__tree = TimelineTree(self.__stack)
-        self.__heat = KillHeat(self.__stack)
+        rightBox = QWidget(self.__stage)
+        rightLayout = QVBoxLayout(rightBox)
+        rightLayout.setContentsMargins(0, 0, 0, 0)
+        rightLayout.setSpacing(8)
 
-        for page in (self.__chart, self.__tree, self.__heat):
-            self.__stack.addWidget(page)
+        # 三段小结：哪一段开始崩，比逐条读事件快
+        self.__phaseRow = QWidget(rightBox)
+        phaseLayout = QHBoxLayout(self.__phaseRow)
+        phaseLayout.setContentsMargins(0, 0, 0, 0)
+        phaseLayout.setSpacing(18)
+        self.__phaseLayout = phaseLayout
+        rightLayout.addWidget(self.__phaseRow)
 
-        contentLayout.addWidget(self.__stack, 1)
-        self.__setTab(0)
+        self.__chart = GoldChart(rightBox)
+        rightLayout.addWidget(self.__chart)
+
+        self.__strip = EventStrip(rightBox)
+        self.__strip.setFixedHeight(68)
+        self.__strip.setMessage('正在读这局的时间轴…')
+        rightLayout.addWidget(self.__strip)
 
         # ---- 时间轴缺席时的补救：说清楚原因，给一个重试 ----
-        self.__retryRow = QWidget(self.__content)
+        self.__retryRow = QWidget(rightBox)
         retryLayout = QHBoxLayout(self.__retryRow)
         retryLayout.setContentsMargins(0, 0, 0, 0)
         retryLayout.setSpacing(8)
@@ -606,7 +1104,11 @@ class ReviewDialog(ModalShell):
         retryLayout.addWidget(self.__retryButton)
 
         self.__retryRow.hide()
-        contentLayout.addWidget(self.__retryRow)
+        rightLayout.addWidget(self.__retryRow)
+        rightLayout.addStretch(1)
+
+        stageLayout.addWidget(rightBox, 1)
+        contentLayout.addWidget(self.__stage, 1)
 
         # ---- 关键节点 ----
         self.__markRow = QWidget(self.__content)
@@ -653,19 +1155,19 @@ class ReviewDialog(ModalShell):
 
         self.body.addWidget(self.__content, 1)
 
-        # ---- 加载遮罩 ----
-        self.__loading = QWidget(self.__content)
-        loadingLayout = QVBoxLayout(self.__loading)
-        loadingLayout.addStretch(1)
-        ring = IndeterminateProgressRing()
-        ring.setFixedSize(36, 36)
-        loadingLayout.addWidget(ring, 0, Qt.AlignHCenter)
-        tip = QLabel('正在读取这局的时间轴…', self.__loading)
-        tip.setAlignment(Qt.AlignCenter)
-        tip.setStyleSheet(f"color: {color('textSub')}; " + font(11))
-        loadingLayout.addWidget(tip)
-        loadingLayout.addStretch(1)
-        self.__loading.hide()
+        # ---- 四位联动：地图 / 曲线 / 事件条 / 表格 ----
+        self.__rows = []
+        self.__players = {}
+        self.__events = {}
+        self.__selectedId = ''
+        self.__selectedPlayer = ''
+        self.__me = ''
+
+        self.__minimap.hovered.connect(self.__onHoverEvent)
+        self.__minimap.picked.connect(self.__onPickEvent)
+        self.__strip.hovered.connect(self.__onHoverEvent)
+        self.__strip.picked.connect(self.__onPickEvent)
+        self.__chart.picked.connect(self.__onPickMinute)
 
         self.footNote('占比按本队计算；评分是本地自算，不是官方评分')
 
@@ -678,9 +1180,12 @@ class ReviewDialog(ModalShell):
         self.__detail = detail
         self.titleBar.subtitleLabel.setText(f"#{gameId}")
 
-        self.__loading.setGeometry(self.__content.rect())
-        self.__loading.show()
-        self.__loading.raise_()
+        # 先给骨架和状态，别让人盯着空白猜「是不是没拿到」
+        self.__status.setText('正在读客户端缓存…')
+        self.__strip.setMessage('正在读这局的时间轴…')
+        self.__chart.setData([], [])
+        self.__chart.setEvents([])
+        self.__minimap.setData([], {})
 
         if self.__task and not self.__task.done():
             self.__task.cancel()
@@ -739,12 +1244,18 @@ class ReviewDialog(ModalShell):
 
             self.__review = buildReview(detail, timeline, puuid)
             self.__render()
+
+            # 底图是运行时素材（游戏资源不入库）：先按纯色底把点位画出来，
+            # 下载在渲染之后补，不挡第一帧
+            if await ensureMinimap():
+                self.__minimap.reloadMap()
         except Exception as e:
             logger.exception(f'review failed {self.__gameId}', e, TAG)
             self.__result.setText('复盘读取失败')
             self.__meta.setText('客户端可能没响应，或这场记录已过期')
+            self.__strip.setMessage('这局读不出来，可以退出再试一次')
         finally:
-            self.__loading.hide()
+            self.__status.setText('')
 
     def __retryTimeline(self):
         """只补时间轴：详情已经在手，重跑一遍整条加载最省事"""
@@ -752,22 +1263,6 @@ class ReviewDialog(ModalShell):
             return
 
         self.load(self.__gameId, self.__puuid, detail=self.__detail)
-
-    def __setTab(self, index):
-        if not 0 <= index < len(self.__tabButtons):
-            return
-
-        self.__stack.setCurrentIndex(index)
-
-        for position, button in enumerate(self.__tabButtons):
-            active = position == index
-            button.setChecked(active)
-            button.setStyleSheet(
-                f"QPushButton {{ "
-                f"color: {color('text') if active else color('textMuted')}; "
-                f"background: {color('chipBg') if active else 'transparent'}; "
-                f"border: none; border-radius: 6px; padding: 0 10px; }}"
-                + font(10, bold=active))
 
     # ------------------------------------------------------------------ 渲染
 
@@ -812,17 +1307,58 @@ class ReviewDialog(ModalShell):
             names[row.get('participantId')] = (
                 row.get('name') or f"#{row.get('championId')}")
 
-        self.__tree.setData(review.get('phases') or [], names)
-        self.__heat.setData(review.get('killMap') or {})
+        events = review.get('events') or []
+        players = {}
 
-        # 时间树 / 人头分布都靠 timeline；没有就把这两个页签禁掉，别点进去空
-        timelineOk = bool(review.get('timelineAvailable'))
+        for row in (review.get('blue') or []) + (review.get('red') or []):
+            players[row.get('puuid') or ''] = {
+                'name': names.get(row.get('participantId'), ''),
+                'championId': row.get('championId'),
+                'side': row.get('teamId'),
+            }
 
-        for index, button in enumerate(self.__tabButtons):
-            button.setEnabled(index == 0 or timelineOk)
+        self.__players = players
+        self.__events = {event['id']: event for event in events}
+        self.__selectedId = ''
 
-        if not timelineOk and self.__stack.currentIndex() != 0:
-            self.__setTab(0)
+        self.__minimap.setData(events, players)
+        self.__minimap.setSelection('', self.__me or '')
+
+        # 一局上百个事件，一分钟一条竖线才不至于把曲线糊成栅栏
+        seen = set()
+        marks = []
+        for event in events:
+            minute = event.get('minute', 0)
+            if minute in seen:
+                continue
+            seen.add(minute)
+            marks.append(event)
+        self.__chart.setEvents(marks)
+        self.__chart.setSelectedMinute(None)
+
+        hasEvents = bool(events)
+        timelineOk = bool(review.get('timelineAvailable')) and hasSeries
+
+        if hasEvents:
+            self.__strip.setData(events, players)
+        elif timelineOk:
+            self.__strip.setMessage('这一局没有单杀、团战或资源事件可列')
+        else:
+            self.__strip.setMessage('没有这局的分钟数据，只显示经济曲线与战绩总览')
+
+        # 三段小结：哪一段开始崩，比逐条读事件快
+        while self.__phaseLayout.count():
+            item = self.__phaseLayout.takeAt(0)
+            widget = item.widget()
+
+            if widget:
+                widget.deleteLater()
+
+        for phase in (review.get('phases') or []):
+            self.__phaseLayout.addWidget(PhaseHeader(phase, self.__phaseRow))
+
+        self.__phaseLayout.addStretch(1)
+        self.__phaseRow.setVisible(bool(review.get('phases')))
 
         while self.__markLayout.count():
             item = self.__markLayout.takeAt(0)
@@ -836,7 +1372,15 @@ class ReviewDialog(ModalShell):
 
         self.__markLayout.addStretch(1)
 
+        # 交互提示放最右，不占小地图的高度
+        self.__mapHint = QLabel('点地图或事件卡看这一条，点空白处取消', self.__markRow)
+        self.__mapHint.setStyleSheet(
+            f"color: {color('textMuted')}; " + font(9))
+        self.__markLayout.addWidget(self.__mapHint)
+
         mePuuid = (review.get('me') or {}).get('puuid') or ''
+        self.__me = mePuuid
+        self.__rows = []
 
         for box, rows in ((self.__blueBox, review.get('blue') or []),
                           (self.__redBox, review.get('red') or [])):
@@ -848,10 +1392,93 @@ class ReviewDialog(ModalShell):
                     widget.deleteLater()
 
             for row in rows:
-                box.addWidget(ReviewRow(row, row.get('puuid') == mePuuid,
-                                        self.__content))
+                widget = ReviewRow(row, row.get('puuid') == mePuuid,
+                                   self.__content)
+                widget.picked.connect(self.__selectPlayer)
+                box.addWidget(widget)
+                self.__rows.append(widget)
 
         self.__content.adjustSize()
+
+    # ------------------------------------------------------------ 四处联动
+
+    def __onHoverEvent(self, eventId: str):
+        """悬停：地图上的点和事件条互相点亮，不改变已选中的那一笔"""
+        self.__minimap.setHighlight(eventId)
+        self.__strip.setHighlight(eventId)
+
+    def __onPickEvent(self, eventId: str):
+        if not eventId:
+            self.__clearSelection()
+
+            return
+
+        self.__selectEvent(eventId)
+
+    def __onPickMinute(self, minute):
+        """曲线上的点击：把这一分钟的事件挑出来，多个就轮着选"""
+        if minute is None:
+            self.__clearSelection()
+
+            return
+
+        candidates = [
+            event for event in self.__events.values()
+            if event.get('minute') == minute
+        ]
+
+        if not candidates:
+            self.__minimap.setSelection('', self.__selectedPlayer)
+            self.__chart.setSelectedMinute(minute)
+
+            return
+
+        current = self.__selectedId
+        ids = [event['id'] for event in candidates]
+        index = ids.index(current) + 1 if current in ids else 0
+        self.__selectEvent(ids[index % len(ids)])
+
+    def __selectEvent(self, eventId: str):
+        event = self.__events.get(eventId)
+
+        if not event:
+            return
+
+        self.__selectedId = eventId
+        self.__chart.setSelectedMinute(event.get('minute'))
+        self.__minimap.setSelection(eventId, '')
+        self.__strip.setSelection(eventId)
+
+        targets = set(event.get('participants') or [])
+
+        for widget in self.__rows:
+            widget.setSelected(widget.puuid in targets)
+
+    def __selectPlayer(self, puuid: str):
+        """点表格里某个人：地图只留他的事件，曲线上标出他的每一笔"""
+        if not puuid:
+            self.__clearSelection()
+
+            return
+
+        self.__selectedPlayer = puuid
+        self.__selectedId = ''
+        self.__minimap.setSelection('', puuid)
+        self.__chart.setSelectedMinute(None)
+        self.__strip.setSelection('')
+
+        for widget in self.__rows:
+            widget.setSelected(widget.puuid == puuid)
+
+    def __clearSelection(self):
+        self.__selectedId = ''
+        self.__selectedPlayer = ''
+        self.__chart.setSelectedMinute(None)
+        self.__minimap.setSelection('', '')
+        self.__strip.setSelection('')
+
+        for widget in self.__rows:
+            widget.setSelected(False)
 
     def closeEvent(self, e):
         if self.__task and not self.__task.done():
