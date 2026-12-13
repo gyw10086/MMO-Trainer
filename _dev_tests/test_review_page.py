@@ -132,6 +132,11 @@ def testFilterAndFloat():
     check('页头有刷新', 'def refresh(self)' in popup
           and 'self.refreshButton' in popup)
     check('刷新不动当前曲线', '只清列表不动曲线' in popup)
+    # 曲线/地图选中要把卡片滚到正中；只有自己点卡片才不滚
+    check('曲线选中走居中同步', 'self.__syncSelection(same[0].get' in popup)
+    check('地图选中走居中同步',
+          'minimapWindow.picked.connect(self.__syncSelection)' in popup)
+    check('卡片自身点击不滚', 'strip.picked.connect(self.__onPickEvent)' in popup)
 
 
 def main():

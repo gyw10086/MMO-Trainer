@@ -813,7 +813,8 @@ class ReviewInterface(SeraphineInterface):
         可以拖到屏幕任何位置；进复盘显示、离开收起、主窗口最小化跟着藏。
         """
         self.minimapWindow = MapFloatWindow(self)
-        self.minimapWindow.picked.connect(self.__onPickEvent)
+        # 从地图/曲线选过来的：卡片要滚到正中（用户自己点卡片时不滚）
+        self.minimapWindow.picked.connect(self.__syncSelection)
         self.minimap = self.minimapWindow.panel
 
     def __buildTable(self, parent, title):
@@ -1495,7 +1496,8 @@ class ReviewInterface(SeraphineInterface):
 
         # 同一分钟里优先给击杀：用户点时间轴大多是想看「这一下谁死了」
         same.sort(key=lambda e: 0 if e.get('kind') == 'kill' else 1)
-        self.__onPickEvent(same[0].get('id') or '')
+        # 曲线是「外部选择」：卡片要滚到正中，才看得见点的是哪一条
+        self.__syncSelection(same[0].get('id') or '')
 
     def __focusMap(self, event):
         panel = getattr(self, 'minimap', None)
