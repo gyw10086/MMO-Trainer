@@ -569,26 +569,19 @@ class ReviewChart(QWidget):
     SNAP_RADIUS_Y = 22.0
     SNAP_MINUTES = 1.6
 
-    def __eventAt(self, pos):
-        """吸到离光标最近的可点节点
-
-        以前是「压在点上才算中」（横向 10px、纵向 12px），得像素级对准；
-        现在是磁吸：横向按时间轴缩放约 1.6 分钟（窄图至少 24px）、
-        纵向一个指头宽（22px）内自动吸最近的那个点。
-        归一化距离比较，目标点同距离略优先；离所有点都远才返回 None。
-        """
+    def __eventCandidates(self, pos):
+        """光标吸附圈内的所有节点，按归一化距离从近到远"""
         rows = self.__rows()
 
         if not rows:
-            return None
+            return []
 
         low, high = self.__bounds()
         plot = self.__plot()
         duration = max(1, self.__duration())
         radiusX = max(24.0, plot.width() / duration * self.SNAP_MINUTES)
         radiusY = self.SNAP_RADIUS_Y
-        best = None
-        bestScore = 1e9
+        found = []
 
         for event in self.__events():
             if event.get('kind') not in ('kill', 'objective'):
@@ -605,12 +598,50 @@ class ReviewChart(QWidget):
 
             # 目标点比击杀点更大、更值得点：同距离下优先目标
             score = dist + (0.12 if event.get('kind') == 'kill' else 0)
+            found.append((score, event))
 
-            if score < bestScore:
-                bestScore = score
-                best = event
+        found.sort(key=lambda item: item[0])
+        return [event for _score, event in found]
 
-        return best
+    def __eventAt(self, pos):
+        """吸到离光标最近的可点节点
+
+        以前是「压在点上才算中」（横向 10px、纵向 12px），得像素级对准；
+        现在是磁吸：横向按时间轴缩放约 1.6 分钟（窄图至少 24px）、
+        纵向一个指头宽（22px）内自动吸最近的那个点。
+        归一化距离比较，目标点同距离略优先；离所有点都远才返回 None。
+        """
+        found = self.__eventCandidates(pos)
+        return found[0] if found else None
+
+    def __stepEvent(self, pos, step):
+        """同一处叠了好几条事件（像 02:23 / 02:24 连着几个人头）时换下一条
+
+        锚点优先用已选中的事件，其次用正悬停的；都没有就从最近的一条开始。
+        换完同步 hover / 选中 / 事件卡 / 地图，返回换到的那个事件。
+        """
+        found = self.__eventCandidates(pos)
+
+        if len(found) <= 1:
+            return None
+
+        ids = [event.get('id') or '' for event in found]
+        anchor = self.selectedEvent if self.selectedEvent in ids else ''
+
+        if anchor:
+            chosen = found[(ids.index(anchor) + step) % len(found)]
+        else:
+            chosen = found[0] if step > 0 else found[-1]
+
+        eventId = chosen.get('id') or ''
+        self.hoverEvent = eventId
+        self.__hoverExternal = False
+        self.hover = int(chosen.get('minute') or 0)
+        self.selectEvent(eventId)
+        self.eventHovered.emit(eventId)
+        self.eventPicked.emit(eventId)
+        self.update()
+        return chosen
 
     def __drawSelection(self, painter, plot, low, high):
         minute = self.selected
@@ -823,11 +854,42 @@ class ReviewChart(QWidget):
         hit = self.__eventAt(event.pos())
 
         if hit:
-            # 点中节点 -> 定位到这条事件（卡片/表格/地图一起跟）
-            self.setSelection(int(hit.get('minute') or 0))
-            self.eventPicked.emit(hit.get('id') or '')
+            found = self.__eventCandidates(event.pos())
+            ids = [item.get('id') or '' for item in found]
+
+            # 同一处叠了多条：再点一下就轮到下一条（02:23 / 02:24 连着几个人头）
+            if len(found) > 1 and self.selectedEvent in ids:
+                self.__stepEvent(event.pos(), 1)
+                return
+
+            eventId = hit.get('id') or ''
+            changed = eventId != self.hoverEvent
+            self.hoverEvent = eventId
+            self.__hoverExternal = False
+            self.hover = int(hit.get('minute') or 0)
+            self.selectEvent(eventId)
+
+            if changed:
+                self.eventHovered.emit(eventId)
+
+            self.eventPicked.emit(eventId)
+            self.update()
             return
 
         minute = self.__minuteAt(event.pos().x())
         self.setSelection(minute)
         self.picked.emit(minute)
+
+    def wheelEvent(self, event):
+        """光标停在叠了多条事件的节点上：滚轮换下一条，不让页面跟着滚"""
+        if event.angleDelta().y():
+            found = self.__eventCandidates(event.pos())
+
+            if len(found) > 1:
+                step = 1 if event.angleDelta().y() < 0 else -1
+
+                if self.__stepEvent(event.pos(), step) is not None:
+                    event.accept()
+                    return
+
+        super().wheelEvent(event)

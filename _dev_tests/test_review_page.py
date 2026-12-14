@@ -489,6 +489,81 @@ def testChartEventAnchor():
               'app/view/review_interface.py', encoding='utf-8').read())
 
 
+def testChartOverlapCycle():
+    print('[10] 同一处叠了多条事件：点一下/滚轮轮着选下一条')
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent, QWheelEvent
+
+    from app.components.review_chart import ReviewChart
+
+    rows = [{'minute': m, 't': m * 60000 + 3000,
+             'blue': 1000 + m * 300, 'red': 1000 + m * 200,
+             'delta': m * 100, 'xpBlue': m * 200, 'xpRed': m * 100,
+             'xpDelta': m * 100} for m in range(0, 11)]
+    events = [
+        {'id': 'k1', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        {'id': 'k2', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 16000,
+         'side': 'blue', 'text': 'C → D', 'participants': []},
+        {'id': 'k3', 'kind': 'objective', 'minute': 9, 't': 9 * 60000 + 15000,
+         'side': 'red', 'text': '火龙', 'participants': []},
+    ]
+    review = {'series': rows, 'events': events, 'marks': [], 'fights': [],
+              'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+
+    picked = []
+    chart.eventPicked.connect(picked.append)
+
+    low, high = chart._ReviewChart__bounds()
+    first = events[0]
+    x = chart._ReviewChart__toX(chart._ReviewChart__minuteOf(first))
+    y = chart._ReviewChart__eventY(first, chart._ReviewChart__rows(),
+                                   low, high)
+    pos = QPoint(int(round(x)), int(round(y)))
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+
+    def press():
+        QApplication.sendEvent(chart, QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(pos), Qt.LeftButton,
+            Qt.LeftButton, Qt.NoModifier))
+
+    press()
+    check('第一下点中最近的一条', chart.selectedEvent == 'k1',
+          chart.selectedEvent)
+    press()
+    check('同一处再点一下换下一条', chart.selectedEvent == 'k2',
+          chart.selectedEvent)
+    press()
+    check('轮到下一条后循环回第一条', chart.selectedEvent == 'k1',
+          chart.selectedEvent)
+
+    # 滚轮：光标在节点上时换事件，且不让页面跟着滚
+    chart.selectEvent('k1')
+    wheel = QWheelEvent(QPointF(pos), QPointF(pos), QPoint(0, 0),
+                        QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                        Qt.NoScrollPhase, False)
+    QApplication.sendEvent(chart, wheel)
+    check('滚轮向下轮下一条', chart.selectedEvent == 'k2',
+          chart.selectedEvent)
+    check('节点上滚轮被图表消费', wheel.isAccepted(), wheel.isAccepted())
+    check('轮换会发出选中通知', picked[-1] == chart.selectedEvent, picked)
+    check('轮换后卡片/地图跟着换', chart.hoverEvent == chart.selectedEvent,
+          chart.hoverEvent)
+
+    import io
+
+    source = io.open('app/components/review_chart.py', encoding='utf-8').read()
+    check('有重叠轮换实现', 'def __stepEvent(self, pos, step):' in source)
+    check('滚轮换事件被消费', 'def wheelEvent(self, event):' in source)
+
+
 def main():
     testFightBands()
     testSeries()
@@ -497,6 +572,7 @@ def main():
     testComparisonSeries()
     testChartNodesAndStrip()
     testChartEventAnchor()
+    testChartOverlapCycle()
     testDetailDialogHost()
 
     print()
