@@ -85,6 +85,8 @@ League of Legends desktop companion — 基于 LCU API 的 Windows 桌面应用
 
 ## 其他模块
 
+<img src="docs/screenshots/career.png" alt="生涯页：段位卡、近 20 场胜负序列、逐场记录、常用英雄与最近队友" width="920">
+
 | 模块 | 能做什么 |
 | --- | --- |
 | **总览** | 自己的段位、近 20 场胜率、场均 KDA、平均评分；**好友动态**看关注对象最近在干什么，点人进生涯、点某一局看详情 |
