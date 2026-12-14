@@ -198,7 +198,7 @@ class ReviewChart(QWidget):
         self.selected = minute
         self.update()
 
-    def setHoverMinute(self, minute: int):
+    def setHoverMinute(self, minute):
         if minute != self.hover:
             self.hover = minute
             self.update()
@@ -243,10 +243,19 @@ class ReviewChart(QWidget):
 
         return self.review.get('series') or []
 
-    def __duration(self) -> int:
+    def __duration(self) -> float:
         rows = self.__rows()
-        last = rows[-1]['minute'] if rows else 0
-        return max(int(last or 0), int(self.review.get('minutes') or 0), 1)
+        span = self.__minuteOf(rows[-1]) if rows else 0.0
+
+        # 事件偶尔比最后一帧还晚一两秒：把横轴放到最早放完的时刻，
+        # 否则末尾那几个人头会落到绘图区外面，点都点不到
+        for event in self.__events():
+            minute = self.__minuteOf(event)
+
+            if minute > span:
+                span = minute
+
+        return max(span, float(self.review.get('minutes') or 0), 1.0)
 
     def __plot(self) -> QRectF:
         return QRectF(self.MARGIN_LEFT, self.MARGIN_TOP,
@@ -269,14 +278,17 @@ class ReviewChart(QWidget):
         plot = self.__plot()
         return plot.left() + minute / self.__duration() * plot.width()
 
-    def __minuteAt(self, x) -> int:
+    def __minuteFloatAt(self, x) -> float:
         plot = self.__plot()
 
         if plot.width() <= 0:
-            return 0
+            return 0.0
 
-        minute = round((x - plot.left()) / plot.width() * self.__duration())
-        return max(0, min(self.__duration(), int(minute)))
+        minute = (x - plot.left()) / plot.width() * self.__duration()
+        return max(0.0, min(float(self.__duration()), minute))
+
+    def __minuteAt(self, x) -> int:
+        return int(round(self.__minuteFloatAt(x)))
 
     def __bounds(self) -> tuple:
         """(下界, 上界)：差值序列取对称，总量序列取 0 到峰值"""
@@ -363,7 +375,7 @@ class ReviewChart(QWidget):
 
         step = 5 if self.__duration() <= 40 else 10
 
-        for minute in range(0, self.__duration() + 1, step):
+        for minute in range(0, int(self.__duration()) + 1, step):
             x = self.__toX(minute)
             painter.setPen(QPen(QColor(color('line')), 1))
             painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
@@ -566,11 +578,14 @@ class ReviewChart(QWidget):
                                     4.2 if not active else 5.6)
 
     # 吸附半径：不是命中才响应，鼠标靠近就吸到最近的事件点
-    SNAP_RADIUS_Y = 22.0
     SNAP_MINUTES = 1.6
 
     def __eventCandidates(self, pos):
-        """光标吸附圈内的所有节点，按归一化距离从近到远"""
+        """光标吸附到的节点，按离光标的远近（先横向时间、再纵向）排序
+
+        横向扫过时 y 不该让中间那个事件被跳过：纵向不再卡 22px，
+        整个绘图区都算数；纵向只用来在同一时刻的多条事件里分远近。
+        """
         rows = self.__rows()
 
         if not rows:
@@ -578,9 +593,14 @@ class ReviewChart(QWidget):
 
         low, high = self.__bounds()
         plot = self.__plot()
+
+        if not plot.adjusted(-4.0, -4.0, 4.0, 4.0).contains(
+                QPointF(pos.x(), pos.y())):
+            return []
+
         duration = max(1, self.__duration())
         radiusX = max(24.0, plot.width() / duration * self.SNAP_MINUTES)
-        radiusY = self.SNAP_RADIUS_Y
+        spanY = max(1.0, plot.height() / 2.0)
         found = []
 
         for event in self.__events():
@@ -590,14 +610,16 @@ class ReviewChart(QWidget):
             x = self.__toX(self.__minuteOf(event))
             y = self.__eventY(event, rows, low, high)
             nx = (pos.x() - x) / radiusX
-            ny = (pos.y() - y) / radiusY
-            dist = nx * nx + ny * ny
 
-            if dist > 1.0:
+            if abs(nx) > 1.0:
                 continue
 
+            ny = (pos.y() - y) / spanY
+            # 横向严格主导：左右扫过时按时间顺序每个事件都轮得到；
+            # 纵向只在同一时刻多条事件里用来分远近
+            score = abs(nx) + 0.005 * abs(ny)
             # 目标点比击杀点更大、更值得点：同距离下优先目标
-            score = dist + (0.12 if event.get('kind') == 'kill' else 0)
+            score += (0.01 if event.get('kind') == 'kill' else 0)
             found.append((score, event))
 
         found.sort(key=lambda item: item[0])
@@ -608,8 +630,8 @@ class ReviewChart(QWidget):
 
         以前是「压在点上才算中」（横向 10px、纵向 12px），得像素级对准；
         现在是磁吸：横向按时间轴缩放约 1.6 分钟（窄图至少 24px）、
-        纵向一个指头宽（22px）内自动吸最近的那个点。
-        归一化距离比较，目标点同距离略优先；离所有点都远才返回 None。
+        纵向整块绘图区都算数（扫过时不会因离曲线远而漏掉事件）。
+        同一时刻叠了好几条时纵向才用来分上下，目标点同距离略优先。
         """
         found = self.__eventCandidates(pos)
         return found[0] if found else None
@@ -717,8 +739,8 @@ class ReviewChart(QWidget):
 
     def __drawHover(self, painter, plot, low, high):
         event = self.__eventById(self.hoverEvent) if self.hoverEvent else None
-        # 吸附到事件时，十字线也要站到事件真实时刻上（小数分钟），
-        # 和节点对齐；空白处还是整分钟断点
+        # 吸附到事件时，十字线站到事件真实时刻上（小数分钟）与节点对齐；
+        # 空白处跟光标走（连续小数分钟），不再取整到分钟刻度
         minute = self.__minuteOf(event) if event is not None else self.hover
 
         if minute < 0:
@@ -748,13 +770,16 @@ class ReviewChart(QWidget):
         painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
 
         if event is None:
-            # 空白处沿用老版的整分钟断点；吸附时节点已由 __drawEventNodes
-            # 放大成环，不再叠一个旧断点圆
+            # 空白处：实心圆跟着光标时间走；吸附时节点已由 __drawEventNodes
+            # 放大成环，不再叠旧的断点圆
             painter.setBrush(QColor(color('brand')))
             painter.drawEllipse(QPointF(x, y), 4, 4)
 
-        clock = (formatClock(event.get('t')) if event and event.get('t')
-                 else self.__clock(minute))
+        if event is not None:
+            clock = (formatClock(event.get('t')) if event.get('t')
+                     else self.__clock(int(event.get('minute') or 0)))
+        else:
+            clock = formatClock(int(round(float(minute) * 60_000)))
         lead = sideColor('blue') if delta >= 0 else sideColor('red')
         lines = []
 
@@ -815,7 +840,6 @@ class ReviewChart(QWidget):
 
     # ------------------------------------------------------------------ 交互
     def mouseMoveEvent(self, event):
-        minute = self.__minuteAt(event.pos().x())
         hit = self.__eventAt(event.pos())
         eventId = hit.get('id') if hit else ''
         hoverChanged = eventId != self.hoverEvent
@@ -825,8 +849,12 @@ class ReviewChart(QWidget):
 
         if hit:
             minute = int(hit.get('minute') or 0)
+            self.setHoverMinute(minute)
+        else:
+            # 空白处跟着光标走（带小数分钟），十字线不再跳到整分钟刻度上
+            self.setHoverMinute(self.__minuteFloatAt(event.pos().x()))
+            minute = self.__minuteAt(event.pos().x())
 
-        self.setHoverMinute(minute)
         self.hovered.emit(minute)
 
         if hoverChanged:

@@ -564,6 +564,78 @@ def testChartOverlapCycle():
     check('滚轮换事件被消费', 'def wheelEvent(self, event):' in source)
 
 
+def testChartHorizontalSweep():
+    print('[11] 鼠标左右横移：每个事件节点都轮得到，不跳过中间的点')
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent
+
+    from app.components.review_chart import ReviewChart
+
+    rows = [{'minute': m, 't': m * 60000 + 3000,
+             'blue': 1000 + m * 300, 'red': 1000 + m * 200,
+             'delta': m * 100, 'xpBlue': m * 200, 'xpRed': m * 100,
+             'xpDelta': m * 100} for m in range(0, 11)]
+    events = [
+        {'id': 'e1', 'kind': 'kill', 'minute': 2, 't': 2 * 60000 + 28000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        {'id': 'e2', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15000,
+         'side': 'red', 'text': 'C → D', 'participants': []},
+        {'id': 'e3', 'kind': 'objective', 'minute': 6, 't': 6 * 60000 + 40000,
+         'side': 'blue', 'text': '火龙', 'participants': []},
+    ]
+    review = {'series': rows, 'events': events, 'marks': [], 'fights': [],
+              'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+
+    plot = chart._ReviewChart__plot()
+    # 固定一条横向扫描线（故意取曲线中间，不贴着任何节点的高度）
+    y = int(round(plot.center().y()))
+    seen = []
+
+    for x in range(int(plot.left()) + 2, int(plot.right()) - 1, 3):
+        QApplication.sendEvent(chart, QMouseEvent(
+            QEvent.MouseMove, QPointF(x, y), Qt.NoButton, Qt.NoButton,
+            Qt.NoModifier))
+
+        if chart.hoverEvent and (
+                not seen or seen[-1] != chart.hoverEvent):
+            seen.append(chart.hoverEvent)
+
+    # 只保留按时间先后首次出现的顺序
+    order = []
+
+    for eventId in seen:
+        if eventId not in order:
+            order.append(eventId)
+
+    check('横移经过时三个事件都轮得到', order == ['e1', 'e2', 'e3'], order)
+    check('横向扫过不会把纵向远的事件跳过',
+          set(order) == {'e1', 'e2', 'e3'}, seen)
+
+    # 同一事件 x 处、离曲线很远（贴着绘图区底部）也吸得到
+    x1 = int(round(chart._ReviewChart__toX(
+        chart._ReviewChart__minuteOf(events[0]))))
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(x1, int(plot.bottom()) - 6),
+        Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+    check('纵向偏远也能吸到同一时刻的事件', chart.hoverEvent == 'e1',
+          chart.hoverEvent)
+
+    # 空白处的 hover 是连续小数分钟，不再取整跳到整分钟刻度
+    # （挑 8.8 分钟附近：离最近的事件超过 1.6 分钟吸附半径，确实是空白）
+    blank = int(plot.left() + plot.width() * 0.88)
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(blank, y), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+    check('空白处按光标连续时间走（带小数）',
+          isinstance(chart.hover, float) and chart.hover != int(chart.hover),
+          chart.hover)
+
+
 def main():
     testFightBands()
     testSeries()
@@ -573,6 +645,7 @@ def main():
     testChartNodesAndStrip()
     testChartEventAnchor()
     testChartOverlapCycle()
+    testChartHorizontalSweep()
     testDetailDialogHost()
 
     print()
