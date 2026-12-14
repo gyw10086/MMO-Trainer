@@ -45,6 +45,10 @@ def _clockOf(item) -> str:
 
 SIDE_TONES = {'blue': 'brand', 'red': 'red'}
 
+# 行里存的 LCU 分路 -> 界面中文，和过滤菜单里的叫法一致
+LANE_LABELS = {'TOP': '上单', 'JUNGLE': '打野', 'MIDDLE': '中单',
+               'BOTTOM': 'AD', 'UTILITY': '辅助'}
+
 # 官方小地图（Data Dragon 的 map11），蓝方基地在左下、红方在右上
 MAP_PATH = minimapPath()
 
@@ -1034,7 +1038,14 @@ class ReviewRow(QFrame):
         layout.addWidget(avatar)
 
         rawName = row.get('name') or '—'
-        name = QLabel(rawName, self)
+        # 名字 + 分路两行：44px 行高刚好装下（11px 名字 + 9px 分路）
+        nameColumn = QWidget(self)
+        nameColumn.setFixedWidth(96)
+        nameLayout = QVBoxLayout(nameColumn)
+        nameLayout.setContentsMargins(0, 0, 0, 0)
+        nameLayout.setSpacing(0)
+
+        name = QLabel(rawName, nameColumn)
         name.setStyleSheet(
             f"color: {color('text') if isMe else color('textSub')}; "
             + font(11, bold=isMe))
@@ -1044,7 +1055,18 @@ class ReviewRow(QFrame):
         # 十行一列就再也对不齐了
         metrics = name.fontMetrics()
         name.setText(metrics.elidedText(rawName, Qt.ElideRight, 92))
-        layout.addWidget(name)
+        nameLayout.addWidget(name)
+
+        lane_code = row.get('position') or row.get('lane') or ''
+        lane_text = LANE_LABELS.get(lane_code, '')
+
+        if lane_text:
+            laneLabel = QLabel(lane_text, nameColumn)
+            laneLabel.setFixedWidth(96)
+            laneLabel.setStyleSheet(f"color: {color('textMuted')}; " + font(9))
+            nameLayout.addWidget(laneLabel)
+
+        layout.addWidget(nameColumn)
 
         kda = QLabel(_kda(row.get('kills') or 0, row.get('deaths') or 0,
                           row.get('assists') or 0), self)

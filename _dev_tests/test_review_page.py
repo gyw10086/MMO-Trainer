@@ -991,6 +991,36 @@ def testStripDragScroll():
           and 'setCursor(Qt.ClosedHandCursor)' in source)
 
 
+def testReviewRowLane():
+    print('[15] 十人表的分路：名字下面显示分路，没分路就不占标签')
+
+    from PyQt5.QtWidgets import QLabel
+
+    from app.components.review_widgets import LANE_LABELS, ReviewRow
+
+    base = {'puuid': 'p1', 'name': '示例召唤师', 'championId': 1,
+            'kills': 1, 'deaths': 0, 'assists': 2, 'score': 5.0, 'rank': 1,
+            'damageShare': 0.2, 'takenShare': 0.2,
+            'killParticipation': 0.5}
+
+    row = ReviewRow(dict(base, position='JUNGLE'))
+    texts = [label.text() for label in row.findChildren(QLabel)]
+    check('名字那一列显示分路', '打野' in texts, texts)
+    check('名字还在', '示例召唤师' in texts, texts)
+
+    empty = ReviewRow(dict(base, position=''))
+    texts = [label.text() for label in empty.findChildren(QLabel)]
+    nonEmpty = [text for text in texts if text]
+    check('没分路时不塞分路标签',
+          nonEmpty == ['示例召唤师', '1/0/2', '20%', '20%', '50%', '5.0', '1'],
+          texts)
+
+    check('五个分路都有中文名',
+          LANE_LABELS == {'TOP': '上单', 'JUNGLE': '打野', 'MIDDLE': '中单',
+                          'BOTTOM': 'AD', 'UTILITY': '辅助'},
+          LANE_LABELS)
+
+
 def main():
     testFightBands()
     testSeries()
@@ -1005,6 +1035,7 @@ def main():
     testSameMinuteHoverRepaint()
     testClickStaysOnPointedEvent()
     testStripDragScroll()
+    testReviewRowLane()
     testDetailDialogHost()
 
     print()
