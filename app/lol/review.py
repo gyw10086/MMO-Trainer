@@ -100,7 +100,39 @@ def _positionOf(participant) -> str:
         return ''
 
 
-def flattenParticipants(detail, durationSec: int = 0) -> list:
+def sgpPositions(game) -> dict:
+    """从 SGP 原始对局里取十人的官方分路，返回 `{puuid: position}`
+
+    LCU 结算接口的 `timeline.lane/role` 是废弃字段，实测同一边能出现两个
+    中单、辅助被标成打野。SGP 的 `teamPosition` 才是官方口径（`positions`
+    模块也拿它当权威值），但复盘要的是**十个人**的分路，不能只用已缓存
+    的那一条 —— 所以由调用方把这一局的 SGP 原始数据交给这里。
+    """
+    try:
+        from app.lol.positions import fromSGP
+    except Exception:
+        return {}
+
+    result = {}
+
+    for participant in (game or {}).get('participants') or []:
+        if not isinstance(participant, dict):
+            continue
+
+        puuid = participant.get('puuid') or ''
+
+        if not puuid:
+            continue
+
+        lane = fromSGP(participant)
+
+        if lane:
+            result[puuid] = lane
+
+    return result
+
+
+def flattenParticipants(detail, durationSec: int = 0, positions=None) -> list:
     """把 LCU 的结算 detail 摊平成「一行一个玩家」
 
     LCU 的 stats 是嵌套的（`participant['stats']['kills']`），而项目里其它地方
@@ -113,6 +145,7 @@ def flattenParticipants(detail, durationSec: int = 0) -> list:
     """
     identities = {item.get('participantId'): (item.get('player') or {})
                   for item in detail.get('participantIdentities') or []}
+    known = positions or {}
 
     rows = []
     fallback = max(1, int(durationSec or 0))
@@ -121,6 +154,7 @@ def flattenParticipants(detail, durationSec: int = 0) -> list:
         stats = participant.get('stats') or {}
         player = identities.get(participant.get('participantId')) or {}
         lane = participant.get('timeline') or {}
+        puuid = player.get('puuid') or ''
 
         row = {
             'participantId': participant.get('participantId'),
@@ -130,8 +164,8 @@ def flattenParticipants(detail, durationSec: int = 0) -> list:
             'spell2Id': participant.get('spell2Id') or 0,
             'lane': lane.get('lane') or '',
             'role': lane.get('role') or '',
-            'position': _positionOf(participant),
-            'puuid': player.get('puuid') or '',
+            'position': known.get(puuid) or _positionOf(participant),
+            'puuid': puuid,
             'name': player.get('gameName') or player.get('summonerName') or '',
             'tagLine': player.get('tagLine') or '',
             'profileIcon': player.get('profileIcon') or 0,
@@ -570,13 +604,14 @@ def buildEvents(parsed, rows) -> tuple:
     return events, byPlayer
 
 
-def buildReview(detail, timeline, puuid='') -> dict:
+def buildReview(detail, timeline, puuid='', positions=None) -> dict:
     """复盘卡的全部数据
 
     `puuid` 用来标记「我」在哪一行；传空也能出卡，只是没有「你」这个高亮。
     """
     rows = flattenParticipants(detail or {},
-                               durationSec=(detail or {}).get('gameDuration') or 0)
+                               durationSec=(detail or {}).get('gameDuration') or 0,
+                               positions=positions)
     parsed = parseTimeline(timeline)
 
     blue = scoredRows(teamOf(rows, BLUE_TEAM))

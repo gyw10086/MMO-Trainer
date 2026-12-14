@@ -23,7 +23,7 @@ from app.common.motion import HoverFade
 from app.components.review_chart import SERIES, ReviewChart
 from app.components.seraphine_interface import SeraphineInterface
 from app.lol.connector import connector
-from app.lol.review import buildReview, fightBands
+from app.lol.review import buildReview, fightBands, sgpPositions
 from app.lol.tools import parseGameRows
 from app.components.review_widgets import EventStrip, ReviewRow
 
@@ -1561,7 +1561,22 @@ class ReviewInterface(SeraphineInterface):
 
                 await asyncio.sleep(0.4 + attempt * 0.6)
 
-        review = buildReview(detail or {}, timeline or {}, self.__puuid)
+        # 结算接口给的分路是老字段，实测会出现两个中单；国服能从 SGP 拿到
+        # 十人的官方 teamPosition，这里按 gameId 找回那一局的原始数据补上
+        positions = {}
+
+        try:
+            rawGames = await connector.getRawGames(self.__puuid, 20)
+            raw = next((item for item in rawGames or []
+                        if str(item.get('gameId')) == str(gameId)), None)
+
+            if raw:
+                positions = sgpPositions(raw)
+        except Exception as error:               # noqa: BLE001
+            logger.info(f'review positions failed: {error}')
+
+        review = buildReview(detail or {}, timeline or {}, self.__puuid,
+                             positions=positions)
         self.__review = review
         self.__render(review)
 

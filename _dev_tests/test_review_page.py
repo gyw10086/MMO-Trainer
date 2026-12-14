@@ -1021,6 +1021,75 @@ def testReviewRowLane():
           LANE_LABELS)
 
 
+def testReviewPositions():
+    print('[16] 复盘分路：官方 SGP 位置优先，老字段兜底不乱标')
+
+    import io
+
+    from app.lol.review import flattenParticipants, sgpPositions
+
+    def participant(pid, puuid, name, lane='MIDDLE', role='SOLO'):
+        return {
+            'participantId': pid, 'teamId': 100, 'championId': 1,
+            'spell1Id': 4, 'spell2Id': 14,
+            'timeline': {'lane': lane, 'role': role},
+            'stats': {'win': True},
+        }, {
+            'participantId': pid,
+            'player': {'puuid': puuid, 'gameName': name, 'tagLine': '1'},
+        }
+
+    pair1 = participant(1, 'p1', '甲')
+    pair2 = participant(2, 'p2', '乙')
+
+    detail = {
+        'gameDuration': 1800,
+        'participants': [pair1[0], pair2[0]],
+        'participantIdentities': [pair1[1], pair2[1]],
+    }
+
+    rows = flattenParticipants(detail)
+    check('老字段会把两个人都标成中单',
+          [row['position'] for row in rows] == ['MIDDLE', 'MIDDLE'],
+          [row['position'] for row in rows])
+
+    rows = flattenParticipants(detail, positions={'p1': 'TOP', 'p2': 'JUNGLE'})
+    check('传了官方分路就按官方的来，不再两个中单',
+          [row['position'] for row in rows] == ['TOP', 'JUNGLE'],
+          [row['position'] for row in rows])
+
+    rows = flattenParticipants(detail, positions={'p1': 'TOP'})
+    check('官方分路里没有的人仍走兜底',
+          [row['position'] for row in rows] == ['TOP', 'MIDDLE'],
+          [row['position'] for row in rows])
+
+    game = {'participants': [
+        {'puuid': 'p1', 'teamPosition': 'MIDDLE'},
+        {'puuid': 'p2', 'individualPosition': 'BOTTOM'},
+        {'puuid': 'p3', 'teamPosition': 'INVALID'},
+        {'teamPosition': 'TOP'},
+        'junk',
+    ]}
+    lanes = sgpPositions(game)
+    check('SGP 位置按 puuid 取，teamPosition / individualPosition 都认',
+          lanes == {'p1': 'MIDDLE', 'p2': 'BOTTOM'}, lanes)
+    check('坏数据不炸也不乱给', sgpPositions(None) == {}, sgpPositions(None))
+    check('空对局返回空表', sgpPositions({}) == {}, sgpPositions({}))
+
+    with io.open(os.path.join(ROOT, 'app/view/review_interface.py'),
+                 encoding='utf-8') as handle:
+        source = handle.read()
+
+    check('页面从 SGP 拿这局的十人分路',
+          'sgpPositions' in source and 'getRawGames' in source, source[:80])
+    check('页面把分路传进 buildReview',
+          'positions=positions' in source, '')
+    check('数据层接受分路参数',
+          'def buildReview(detail, timeline, puuid=\'\', positions=None)'
+          in io.open(os.path.join(ROOT, 'app/lol/review.py'),
+                     encoding='utf-8').read(), '')
+
+
 def main():
     testFightBands()
     testSeries()
@@ -1036,6 +1105,7 @@ def main():
     testClickStaysOnPointedEvent()
     testStripDragScroll()
     testReviewRowLane()
+    testReviewPositions()
     testDetailDialogHost()
 
     print()
