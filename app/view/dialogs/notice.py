@@ -6,7 +6,7 @@
 
 现在这个入口承担两件事：
 
-* **有新公告** —— 谁都能写进仓库的 `document/notice.md`
+* **有新公告** —— 仓库里放了 `document/notice.md` 才显示（目前没有放）
 * **有新版本** —— GitHub 上发了新版，这里直接给「查看更新」
 
 它由导航上那颗小红点驱动（`app.common.notice_state` 算「该不该亮」），

@@ -139,9 +139,9 @@ class Github:
         if best is None:
             return None
 
-        # Release 来源的 forbidden 是远端另给的一份名单；清单来源的写在清单里
-        if best.get('source') != 'manifest':
-            best["forbidden"] = self.__getVersionInfo().get("forbidden", False)
+        # 禁用名单只认更新清单里写的 forbidden；
+        # 上游那份 document/ver.json 已经删掉，不再多发一次请求
+        best["forbidden"] = bool(best.get('forbidden', False))
 
         return best
 
@@ -190,24 +190,6 @@ class Github:
                 bestVersion = version
 
         return best
-
-    def __getVersionInfo(self):
-        url = f'{self.githubApi}/repos/{self.user}/{self.repositories}/contents/document/ver.json'
-        if cfg.get(cfg.enableGithubProxy):
-            proxy = {'https': cfg.get(cfg.githubProxyAddr)}
-        else:
-            proxy = None
-
-        res = self.sess.get(url, proxies=proxy).json()
-
-        # [本地补丁] 上游 ver.json 已随仓库清空被删除，404 时返回空字典
-        if not isinstance(res, dict) or 'content' not in res:
-            return {}
-
-        json_data = json.loads(
-            str(base64.b64decode(res['content']), encoding='utf-8'))
-
-        return json_data.get(VERSION, {})
 
     def getNotice(self):
         url = f'{self.githubApi}/repos/{self.user}/{self.repositories}/contents/document/notice.md'

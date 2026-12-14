@@ -1,5 +1,5 @@
 name: 新的想法
-description: 提出关于改进 Seraphine 的任何想法
+description: 提出关于改进 MMO战队训练助手的任何想法
 title: "[Enhancement] （删去左右圆括号，并在此处简要描述功能）"
 labels: ["enhancement"]
 
@@ -17,7 +17,7 @@ body:
     attributes:
       label: 在提交之前，请您确认
       options:
-        - label: 我已经查看了之前（包括已经关闭）的 [issues](https://github.com/Zzaphkiel/Seraphine/issues?q=is%3Aissue)，其中并没有与我相同的想法
+        - label: 我已经查看了之前（包括已经关闭）的 [issues](https://github.com/gyw10086/MMO-Trainer/issues?q=is%3Aissue)，其中并没有与我相同的想法
           required: true
     validations:
       required: true

@@ -28,7 +28,7 @@ body:
     id: run-mode
     attributes:
       label: 运行方式
-      description: 您以什么方式运行 Seraphine？
+      description: 您以什么方式运行 MMO战队训练助手？
       options:
         - 直接双击打开 exe 程序
         - 在 Python 环境中直接运行源代码
@@ -38,8 +38,8 @@ body:
     id: ver
     attributes:
       label: 软件版本
-      description: 您使用的是哪个版本的 Seraphine？（可以从设置页面的最底部“关于”一项中查看）
-      placeholder: e.g. v0.9.2
+      description: 您使用的是哪个版本的 MMO战队训练助手？（可以在「更新与关于」页查看）
+      placeholder: e.g. v2.5.3
     validations:
       required: true
   - type: input
@@ -63,7 +63,7 @@ body:
     attributes:
       label: 日志文件
       description: 上传日志文件帮助我们更好的定位问题
-      placeholder: 日志文件在 Seraphine 目录下的 log 文件夹中
+      placeholder: 日志文件在程序目录下的 log 文件夹，或 %APPDATA%\Seraphine\log
     validations:
       required: false
   - type: input
@@ -93,9 +93,9 @@ body:
     attributes:
       label: 在提交之前，请您确认
       options:
-        - label: 我已经查看了 [常见问题 FAQ](https://github.com/Zzaphkiel/Seraphine?tab=readme-ov-file#%E5%B8%B8%E8%A7%81%E9%97%AE%E9%A2%98-faq-)，但并不能解决我的问题
+        - label: 我已经查看了 [README](https://github.com/gyw10086/MMO-Trainer#readme)，但并不能解决我的问题
           required: true
-        - label: 我已经查看了之前（包括已经关闭）的 [issues](https://github.com/Zzaphkiel/Seraphine/issues?q=is%3Aissue)，但并不能解决我的问题
+        - label: 我已经查看了之前（包括已经关闭）的 [issues](https://github.com/gyw10086/MMO-Trainer/issues?q=is%3Aissue)，但并不能解决我的问题
           required: true
     validations:
       required: true

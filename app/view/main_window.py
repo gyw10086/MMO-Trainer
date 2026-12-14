@@ -841,6 +841,10 @@ class MainWindow(FluentWindow):
             # 仓库没有公告文件: 静默跳过。用户主动点的时候还是要给个界面，
             # 否则点了没反应，而那时候多半是有更新可看的
             if not noticeInfo:
+                # 文件已经被删掉了：别把上次拉到的旧公告继续留在内存里
+                self.__noticeSha = ''
+                self.__noticeContent = ''
+
                 # 仓库里没放公告文件，但可能正好有新版本 —— 用户点了就要有界面
                 if triggerByUser:
                     self.showNoticeCenter.emit()
