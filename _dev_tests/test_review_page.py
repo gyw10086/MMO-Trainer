@@ -789,6 +789,134 @@ def testChartHorizontalSweep():
           and len(blank_cards[0]) == 2, blank_cards)
 
 
+def testSameMinuteHoverRepaint():
+    print('[12] 同一分钟里的两条事件之间移动：hover 切换必须重绘')
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent
+
+    from app.components.review_chart import ReviewChart
+
+    rows = [{'minute': m, 't': m * 60000, 'blue': 1000 + m * 100,
+             'red': 1000 + m * 100, 'delta': 0, 'xpBlue': m * 100,
+             'xpRed': m * 100, 'xpDelta': 0} for m in range(0, 11)]
+    events = [
+        {'id': 'e1', 'kind': 'kill', 'minute': 2, 't': 2 * 60000 + 5000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        {'id': 'e2', 'kind': 'kill', 'minute': 2, 't': 2 * 60000 + 45000,
+         'side': 'red', 'text': 'C → D', 'participants': []},
+    ]
+    review = {'series': rows, 'events': events, 'marks': [], 'fights': [],
+              'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+
+    plot = chart._ReviewChart__plot()
+    y = int(round(plot.center().y()))
+    x1 = int(round(chart._ReviewChart__toX(
+        chart._ReviewChart__minuteOf(events[0]))))
+    x2 = int(round(chart._ReviewChart__toX(
+        chart._ReviewChart__minuteOf(events[1]))))
+
+    calls = {'count': 0}
+    original = chart.update
+
+    def counted(*args, **kwargs):
+        calls['count'] += 1
+        return original(*args, **kwargs)
+
+    chart.update = counted
+
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(x1, y), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+    first = chart.hoverEvent
+    base = calls['count']
+
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(x2, y), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+    check('先停在第一条事件上', first == 'e1', first)
+    check('同分钟后换到第二条事件', chart.hoverEvent == 'e2', chart.hoverEvent)
+    check('两条事件分钟数相同（所以只能靠重绘触发）',
+          int(events[0]['minute']) == int(events[1]['minute']))
+    check('分钟数没变也必须重绘（否则十字线停在旧点）',
+          calls['count'] > base, calls['count'])
+
+
+def testClickStaysOnPointedEvent():
+    print('[13] 点击事件：落点在当前指向的那条上，不跳到右边相邻的；点顶部胶囊选自己的事件')
+
+    from PyQt5.QtCore import QEvent, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent
+
+    from app.components.review_chart import ReviewChart
+
+    rows = [{'minute': m, 't': m * 60000, 'blue': 1000 + m * 100,
+             'red': 1000 + m * 90, 'delta': m * 10, 'xpBlue': m * 100,
+             'xpRed': m * 90, 'xpDelta': m * 10} for m in range(0, 11)]
+    events = [
+        {'id': 'e1', 'kind': 'kill', 'minute': 2, 't': 2 * 60000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        {'id': 'e2', 'kind': 'kill', 'minute': 2, 't': 2 * 60000 + 20000,
+         'side': 'red', 'text': 'C → D', 'participants': []},
+    ]
+    marks = [{'minute': 2, 't': 2 * 60000 + 20000, 'side': 'red',
+              'label': '首杀', 'heavy': False}]
+    review = {'series': rows, 'events': events, 'marks': marks,
+              'fights': [], 'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+
+    plot = chart._ReviewChart__plot()
+    y = int(round(plot.center().y()))
+    x1 = chart._ReviewChart__toX(chart._ReviewChart__minuteOf(events[0]))
+    x2 = chart._ReviewChart__toX(chart._ReviewChart__minuteOf(events[1]))
+    gap = x2 - x1
+
+    def move(x):
+        QApplication.sendEvent(chart, QMouseEvent(
+            QEvent.MouseMove, QPointF(x, y), Qt.NoButton, Qt.NoButton,
+            Qt.NoModifier))
+
+    move(x1)
+    check('先停在左边那条上', chart.hoverEvent == 'e1', chart.hoverEvent)
+
+    # 往右走 55% 的间距：虽然已经比 e1 更近 e2，但有滞回，仍留在 e1
+    move(x1 + gap * 0.55)
+    check('节点右半边范围内不跳到右边那条', chart.hoverEvent == 'e1',
+          chart.hoverEvent)
+
+    # 走到 70%：明显靠近 e2 了，才换过去
+    move(x1 + gap * 0.70)
+    check('明显靠近另一条才切换', chart.hoverEvent == 'e2',
+          chart.hoverEvent)
+
+    # 回到 e1 正上方，然后点在「离 e2 更近」的位置：选中的仍是当前指向的 e1
+    move(x1)
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseButtonPress, QPointF(x1 + gap * 0.55, y), Qt.LeftButton,
+        Qt.LeftButton, Qt.NoModifier))
+    check('点击选定当前指向的 e1，不跳到更近的 e2',
+          chart.selectedEvent == 'e1', chart.selectedEvent)
+
+    # 点顶部「首杀」胶囊的右半边：选的是胶囊对应的事件，不是右边最近的事件
+    layout = chart._ReviewChart__markLayout()
+    check('顶部胶囊有可点区域', len(layout) == 1, len(layout))
+
+    if layout:
+        box = layout[0][1]
+        QApplication.sendEvent(chart, QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(box.right() - 2, box.center().y()),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        check('点胶囊选中它自己的事件（e2）', chart.selectedEvent == 'e2',
+              chart.selectedEvent)
+
+
 def main():
     testFightBands()
     testSeries()
@@ -800,6 +928,8 @@ def main():
     testChartOverlapCycle()
     testChartZoom()
     testChartHorizontalSweep()
+    testSameMinuteHoverRepaint()
+    testClickStaysOnPointedEvent()
     testDetailDialogHost()
 
     print()

@@ -9,7 +9,7 @@
 `totalGold` 与 `xp`；没有分钟数据时由页面负责降级，这里只管画。
 """
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import QWidget
 
 from app.common.design_tokens import color, fontObject, sideColor, withAlpha
@@ -579,8 +579,35 @@ class ReviewChart(QWidget):
             return
 
         painter.setFont(fontObject(9))
+        for mark, box in self.__markLayout():
+            tone = sideColor(mark.get('side') or 'blue')
+            painter.setPen(QPen(QColor(withAlpha(tone, 0x88 if mark.get('heavy')
+                                                else 0x44)), 1))
+            painter.setBrush(QColor(withAlpha(tone, 0x22)))
+            painter.drawRoundedRect(box, 8.5, 8.5)
+            painter.setPen(QColor(tone))
+            painter.drawText(box, Qt.AlignCenter, mark.get('label') or '')
+
+            x = self.__toX(self.__minuteOf(mark))
+            painter.setPen(QPen(QColor(withAlpha(tone, 0x44)), 1, Qt.DashLine))
+            painter.drawLine(QPointF(x, plot.top() - 8), QPointF(x, plot.bottom()))
+
+    def __markLayout(self) -> list:
+        """顶部事件胶囊的位置：绘制和点击命中共用同一份布局
+
+        胶囊比它的时间点宽得多（几个字 + 内边距），只按「离哪个事件近」去
+        命中会点到右边相邻的事件上；所以点击胶囊本身要能选中这条事件。
+        """
+        marks = self.__marks()
+
+        if not marks:
+            return []
+
+        metrics = QFontMetrics(fontObject(9))
+        plot = self.__plot()
         used = []
         start, end = self.__view()
+        out = []
 
         for mark in sorted(marks, key=lambda item: self.__minuteOf(item)):
             minute = self.__minuteOf(mark)
@@ -589,9 +616,8 @@ class ReviewChart(QWidget):
                 continue
 
             x = self.__toX(minute)
-            tone = sideColor(mark.get('side') or 'blue')
             text = mark.get('label') or ''
-            width = painter.fontMetrics().width(text) + 14
+            width = metrics.width(text) + 14
             bx = min(max(plot.left(), x - width / 2), plot.right() - width)
             row = 0
 
@@ -600,16 +626,34 @@ class ReviewChart(QWidget):
                 row += 1
 
             used.append((row, bx, bx + width))
-            box = QRectF(bx, plot.top() - 26 - row * 19, width, 17)
-            painter.setPen(QPen(QColor(withAlpha(tone, 0x88 if mark.get('heavy')
-                                                else 0x44)), 1))
-            painter.setBrush(QColor(withAlpha(tone, 0x22)))
-            painter.drawRoundedRect(box, 8.5, 8.5)
-            painter.setPen(QColor(tone))
-            painter.drawText(box, Qt.AlignCenter, text)
+            out.append((mark, QRectF(bx, plot.top() - 26 - row * 19, width, 17)))
 
-            painter.setPen(QPen(QColor(withAlpha(tone, 0x44)), 1, Qt.DashLine))
-            painter.drawLine(QPointF(x, plot.top() - 8), QPointF(x, plot.bottom()))
+        return out
+
+    def __markAt(self, pos):
+        for mark, box in self.__markLayout():
+            if box.adjusted(-2, -2, 2, 2).contains(QPointF(pos)):
+                return mark
+
+        return None
+
+    def __eventOfMark(self, mark):
+        """顶部胶囊对应的事件：时间戳最接近的那条"""
+        t = mark.get('t') or 0
+        best = None
+        gap = 1500.0
+
+        for event in self.__events():
+            if event.get('kind') not in ('kill', 'objective'):
+                continue
+
+            diff = abs(float(event.get('t') or 0) - float(t))
+
+            if diff < gap:
+                gap = diff
+                best = event
+
+        return best
 
     def __drawFights(self, painter, plot):
         fights = self.__fights()
@@ -727,6 +771,11 @@ class ReviewChart(QWidget):
     # 吸附半径：不是命中才响应，鼠标靠近就吸到最近的事件点
     SNAP_MINUTES = 1.6
 
+    def __snapRadius(self) -> float:
+        plot = self.__plot()
+        return max(24.0, plot.width() / max(1.0, self.__duration())
+                   * self.SNAP_MINUTES)
+
     def __eventCandidates(self, pos):
         """光标吸附到的节点，只按横坐标离光标的距离排序（不看纵坐标）"""
         rows = self.__rows()
@@ -740,8 +789,7 @@ class ReviewChart(QWidget):
         if pos.x() < plot.left() - 4.0 or pos.x() > plot.right() + 4.0:
             return []
 
-        duration = max(1, self.__duration())
-        radiusX = max(24.0, plot.width() / duration * self.SNAP_MINUTES)
+        radiusX = self.__snapRadius()
         found = []
 
         for event in self.__events():
@@ -761,13 +809,38 @@ class ReviewChart(QWidget):
         found.sort(key=lambda item: item[0])
         return [event for _dx, event in found]
 
-    def __eventAt(self, pos):
+    def __eventAt(self, pos, prefer=''):
         """吸到离光标最近的可点节点
 
         只按横坐标算距离（约 1.6 分钟吸附窗口，窄图至少 24px），不看纵坐标。
+        `prefer` 是已经吸住的节点：只要它还是「差不多最近」就沿用它，
+        不因为光标在节点右半边抖一下就到右边相邻的事件上去。
         """
         found = self.__eventCandidates(pos)
-        return found[0] if found else None
+
+        if not found:
+            return None
+
+        if prefer:
+            current = None
+            best = found[0]
+
+            for event in found:
+                if (event.get('id') or '') == prefer:
+                    current = event
+                    break
+
+            if current is not None and current is not best:
+                currentDx = abs(pos.x() - self.__toX(self.__minuteOf(current)))
+                bestDx = abs(pos.x() - self.__toX(self.__minuteOf(best)))
+
+                # 滞回比例 1.5 倍：在「当前节点」自己这一侧仍然优先它，
+                # 光标越过中点往另一个节点走近到 60% 才换过去；
+                # 密度高的区域（1x 下 1~2px 一个点）也还能左右横移逐个经过
+                if currentDx <= bestDx * 1.5:
+                    return current
+
+        return found[0]
 
     def __stackEvents(self, event):
         """和这条事件同一秒（时间戳整除 1000 相同）的所有事件
@@ -1093,7 +1166,8 @@ class ReviewChart(QWidget):
         super().mouseMoveEvent(event)
 
     def __updateHover(self, pos):
-        hit = self.__eventAt(pos)
+        prefer = '' if self.__hoverExternal else (self.hoverEvent or '')
+        hit = self.__eventAt(pos, prefer)
         eventId = hit.get('id') if hit else ''
         hoverChanged = eventId != self.hoverEvent
         # 鼠标进了曲线图：悬停归图表自己管，不再算外部指过来
@@ -1107,6 +1181,11 @@ class ReviewChart(QWidget):
             # 空白处跟着光标走（带小数分钟），十字线不再跳到整分钟刻度上
             self.setHoverMinute(self.__minuteFloatAt(pos.x()))
             minute = self.__minuteAt(pos.x())
+
+        # setHoverMinute 只在分钟数变化时重绘；同一分钟里有两条事件时
+        # 换到另一条分钟数没变，这里必须补一次重绘，不然十字线还停在旧点上
+        if hoverChanged:
+            self.update()
 
         self.hovered.emit(minute)
 
@@ -1154,7 +1233,22 @@ class ReviewChart(QWidget):
         self.__handleClick(pos)
 
     def __handleClick(self, pos):
-        hit = self.__eventAt(pos)
+        mark = self.__markAt(pos)
+        hit = self.__eventOfMark(mark) if mark is not None else None
+
+        # 点下去要选中「当前看到的那条」：鼠标已经吸附到某条事件时，只要还在
+        # 吸附范围内就沿用它本身，不按像素距离重算成右边相邻的事件
+        if hit is None and self.hoverEvent and not self.__hoverExternal:
+            candidate = self.__eventById(self.hoverEvent)
+
+            if candidate is not None:
+                x = self.__toX(self.__minuteOf(candidate))
+
+                if abs(pos.x() - x) <= self.__snapRadius():
+                    hit = candidate
+
+        if hit is None:
+            hit = self.__eventAt(pos)
 
         if hit:
             stack = self.__stackEvents(hit)
