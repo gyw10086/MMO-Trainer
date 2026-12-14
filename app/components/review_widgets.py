@@ -1021,6 +1021,14 @@ class ReviewRow(QFrame):
         layout.setContentsMargins(6, 2, 10, 2)
         layout.setSpacing(8)
 
+        # 阵营色条：光看文字「蓝方 / 红方」要读字才分得清，左边一根色条更快
+        sideBar = QFrame(self)
+        sideBar.setObjectName('reviewRowSide')
+        sideBar.setFixedSize(2, 24)
+        sideBar.setStyleSheet(
+            f"background: {_sideColor(self.row)}; border-radius: 1px;")
+        layout.addWidget(sideBar)
+
         icon = _icon(row.get('championId') or 0, 26)
 
         if icon is not None:

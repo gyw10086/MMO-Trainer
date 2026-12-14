@@ -703,6 +703,7 @@ class ReviewInterface(SeraphineInterface):
         self.__filteredEvents = []
         self.__turnPending = False
         self.__ownerWindow = None
+        self.__switchPopup = None
         # 「我是谁」单独存：切换查看别人时 __puuid 会变，回到我必须还认得出
         self.__selfPuuid = ''
         self.__selfName = ''
@@ -964,8 +965,12 @@ class ReviewInterface(SeraphineInterface):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
 
+        # 阵营用颜色标出来：只靠文字「蓝方 / 红方」要读字才能分清谁是谁
+        tone = color('brand') if title == '蓝方' else color('red')
         head = QLabel(f'{title} · 伤害 / 承伤 / 参团', box)
-        head.setStyleSheet(f"color: {color('textMuted')}; " + font(9))
+        head.setStyleSheet(
+            f"color: {tone}; border-left: 2px solid {tone}; padding-left: 6px; "
+            + font(9, True))
         layout.addWidget(head)
 
         rows = QVBoxLayout()
@@ -1181,8 +1186,10 @@ class ReviewInterface(SeraphineInterface):
     def __onSwitchPicked(self, info):
         puuid = (info or {}).get('puuid') or ''
 
-        if getattr(self, '__switchPopup', None) is not None:
+        # 选完就收起：弹层是 Qt.Popup，点外面才自动关，点里面选完不会自己关
+        if self.__switchPopup is not None:
             self.__switchPopup.close()
+            self.__switchPopup = None
 
         if not puuid:
             return
@@ -1207,7 +1214,7 @@ class ReviewInterface(SeraphineInterface):
             logger.warning(f'review switch search failed: {error}')
             summoner = None
 
-        message = getattr(getattr(self, '__switchPopup', None), 'message', None)
+        message = getattr(self.__switchPopup, 'message', None)
 
         if not summoner or summoner.get('errorCode'):
             if message is not None:
@@ -1216,8 +1223,9 @@ class ReviewInterface(SeraphineInterface):
 
             return
 
-        if getattr(self, '__switchPopup', None) is not None:
+        if self.__switchPopup is not None:
             self.__switchPopup.close()
+            self.__switchPopup = None
 
         window = self.window()
         career = getattr(window, 'careerInterface', None)
@@ -1632,8 +1640,9 @@ class ReviewInterface(SeraphineInterface):
 
         self.__rowWidgets = []
 
-        for layout, rows in ((self.blueRows, review.get('blue') or []),
-                             (self.redRows, review.get('red') or [])):
+        for team, layout, rows in (
+                ('blue', self.blueRows, review.get('blue') or []),
+                ('red', self.redRows, review.get('red') or [])):
             while layout.count():
                 item = layout.takeAt(0)
                 widget = item.widget()
@@ -1642,7 +1651,8 @@ class ReviewInterface(SeraphineInterface):
                     widget.deleteLater()
 
             for row in rows:
-                widget = ReviewRow(row, (row.get('puuid') or '') == self.__puuid)
+                widget = ReviewRow(dict(row, side=team),
+                                   (row.get('puuid') or '') == self.__puuid)
                 layout.addWidget(widget)
                 self.__rowWidgets.append(widget)
 

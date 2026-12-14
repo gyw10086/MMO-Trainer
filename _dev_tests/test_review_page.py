@@ -994,6 +994,8 @@ def testStripDragScroll():
 def testReviewRowLane():
     print('[15] 十人表的分路：名字下面显示分路，没分路就不占标签')
 
+    import io
+
     from PyQt5.QtWidgets import QLabel
 
     from app.components.review_widgets import LANE_LABELS, ReviewRow
@@ -1019,6 +1021,27 @@ def testReviewRowLane():
           LANE_LABELS == {'TOP': '上单', 'JUNGLE': '打野', 'MIDDLE': '中单',
                           'BOTTOM': 'AD', 'UTILITY': '辅助'},
           LANE_LABELS)
+
+    from PyQt5.QtWidgets import QFrame
+
+    from app.common.design_tokens import color as tokenColor
+
+    blueRow = ReviewRow(dict(base, side='blue'))
+    blueBars = blueRow.findChildren(QFrame, 'reviewRowSide')
+    check('蓝方行的阵营色条用品牌蓝',
+          len(blueBars) == 1 and tokenColor('brand') in blueBars[0].styleSheet(),
+          [bar.styleSheet() for bar in blueBars])
+
+    redRow = ReviewRow(dict(base, side='red'))
+    redBars = redRow.findChildren(QFrame, 'reviewRowSide')
+    check('红方行的阵营色条用红',
+          len(redBars) == 1 and tokenColor('red') in redBars[0].styleSheet(),
+          [bar.styleSheet() for bar in redBars])
+
+    check('蓝方 / 红方两个组头用颜色标',
+          "title == '蓝方'" in io.open(
+              os.path.join(ROOT, 'app/view/review_interface.py'),
+              encoding='utf-8').read(), '')
 
 
 def testReviewPositions():
@@ -1090,6 +1113,40 @@ def testReviewPositions():
                      encoding='utf-8').read(), '')
 
 
+def testSwitchPopupCloses():
+    print('[17] 切换查看的人：选完收起弹层，不再留一个选择框')
+
+    import io
+
+    from app.view.review_interface import ReviewInterface
+
+    closed = []
+
+    class StubPopup:
+        def close(self):
+            closed.append(True)
+
+    stub = type('Stub', (), {
+        '_ReviewInterface__switchPopup': StubPopup(),
+        '_ReviewInterface__puuid': 'p1',
+    })()
+    ReviewInterface._ReviewInterface__onSwitchPicked(stub, {'puuid': 'p1'})
+    check('选到当前这个人也收起弹层', closed == [True], closed)
+    check('收起后引用清空',
+          getattr(stub, '_ReviewInterface__switchPopup', 'x') is None,
+          getattr(stub, '_ReviewInterface__switchPopup', 'x'))
+
+    with io.open(os.path.join(ROOT, 'app/view/review_interface.py'),
+                 encoding='utf-8') as handle:
+        source = handle.read()
+
+    check('不再用字符串名读 __switchPopup（私有名会被改写，永远读到 None）',
+          "getattr(self, '__switchPopup'" not in source
+          and "__switchPopup', None" not in source, '')
+    check('搜索命中也会收起弹层并清空',
+          source.count('self.__switchPopup = None') >= 2, source.count('self.__switchPopup = None'))
+
+
 def main():
     testFightBands()
     testSeries()
@@ -1106,6 +1163,7 @@ def main():
     testStripDragScroll()
     testReviewRowLane()
     testReviewPositions()
+    testSwitchPopupCloses()
     testDetailDialogHost()
 
     print()
