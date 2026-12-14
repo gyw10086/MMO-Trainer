@@ -281,9 +281,10 @@ def testModeSwitch():
     check('列表里是这 20 场', len(page.filtered) == 20, len(page.filtered))
     from app.view.career_interface import ResultStrip
 
-    unit = ResultStrip.CELL_W + ResultStrip.GAP
     check('胜负色块跟到 20 格',
-          page.strip.width() == 20 * unit - ResultStrip.GAP,
+          page.strip.width() == page.strip.widthForCells(20)
+          == 20 * (ResultStrip.CELL_W + ResultStrip.GAP)
+          - ResultStrip.GAP + ResultStrip.PAD * 2,
           page.strip.width())
     check('近况文案是近 20 场',
           page.statRecent.label.text() == '近 20 场',

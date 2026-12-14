@@ -56,27 +56,76 @@ def runAsync(coro):
 def testStripDynamic():
     """格子至少 20 格（没打的留空槽），超过 20 场跟着长
 
-    2026-12-12 对齐设计稿 `.form-seq .q` 之后，一格是 11 宽 + 3 间隔；
-    20 格是基准宽度，配置改成 30 场时不能只画 20 格。
+    2026-12-14 改成「轨道 + 14x16 圆角块」，宽度 = 格数 × 步长 - 间隔 +
+    左右内边距；20 格是基准宽度，配置改成 30 场时不能只画 20 格。
     """
     from app.view.career_interface import ResultStrip
 
     unit = ResultStrip.CELL_W + ResultStrip.GAP
     gap = ResultStrip.GAP
+    pad = ResultStrip.PAD
     base = ResultStrip.MIN_CELLS
+
+    def widthFor(cells):
+        return cells * unit - gap + pad * 2
 
     strip = ResultStrip()
 
     strip.setResults([True] * 30)
-    check('30 场 → 30 格宽', strip.width() == 30 * unit - gap, strip.width())
+    check('30 场 → 30 格宽', strip.width() == widthFor(30), strip.width())
 
     strip.setResults([True] * 8)
     check('8 场 → 仍按 20 格宽（空槽补齐）',
-          strip.width() == base * unit - gap, strip.width())
+          strip.width() == widthFor(base), strip.width())
 
     strip.setResults([])
     check('空列表仍是 20 格宽（不会塌成 0）',
-          strip.width() == base * unit - gap, strip.width())
+          strip.width() == widthFor(base), strip.width())
+
+    strip.close()
+
+
+def testStripHover():
+    """悬停某一段要能说出这是哪一场（英雄 + KDA），缝里不算命中"""
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtGui import QMouseEvent
+    from PyQt5.QtCore import QEvent, Qt
+
+    from app.view.career_interface import ResultStrip
+
+    strip = ResultStrip()
+    strip.setResults([
+        {'win': True, 'champion': '永恒梦魇', 'kda': '8/2/5'},
+        {'win': False, 'champion': '法外狂徒', 'kda': '2/9/9'},
+        None,
+    ])
+    strip.resize(strip.width(), strip.height())
+
+    def hover(x):
+        local = QPoint(x, strip.height() // 2)
+        event = QMouseEvent(QEvent.MouseMove, local, Qt.NoButton,
+                            Qt.LeftButton, Qt.NoModifier)
+        strip.mouseMoveEvent(event)
+        return strip.toolTip()
+
+    first = hover(ResultStrip.PAD + ResultStrip.CELL_W // 2)
+    check('悬停第一段说出「第 1 场 · 胜」', '第 1 场 · 胜' in first, first)
+    check('悬停第一段带英雄与 KDA',
+          '永恒梦魇' in first and '8/2/5' in first, first)
+
+    second = hover(ResultStrip.PAD + ResultStrip.CELL_W + ResultStrip.GAP
+                   + ResultStrip.CELL_W // 2)
+    check('悬停第二段是负', '第 2 场 · 负' in second, second)
+
+    gapX = ResultStrip.PAD + ResultStrip.CELL_W + 1
+    check('落在段间缝里不出提示', hover(gapX) == '', hover(gapX))
+
+    strip.leaveEvent(QEvent(QEvent.Leave))
+    check('移出后提示清空', strip.toolTip() == '', strip.toolTip())
+
+    strip.setResults([None, True])
+    check('重开那一场是空槽（悬停无提示）', '第 1 场' not in hover(
+        ResultStrip.PAD + ResultStrip.CELL_W // 2), strip.toolTip())
 
     strip.close()
 
@@ -123,6 +172,7 @@ def testParseGuard():
 
 
 testStripDynamic()
+testStripHover()
 testTeammatesTotal()
 testParseGuard()
 

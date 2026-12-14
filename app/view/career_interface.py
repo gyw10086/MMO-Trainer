@@ -64,73 +64,157 @@ class TagLineLabel(QLabel):
 
 
 class ResultStrip(QWidget):
-    """胜负序列：一格一场，从左到右由旧到新
+    """近 N 场胜负序列：一条轨道里一段一场，从左到右由旧到新
 
-    对齐设计稿 `.form-seq .q`：**11x24 的竖条**、间隔 3、半透明的胜/负底 + 同色
-    细描边，未打的场次是空槽。原来这里是 8x8 的实心方块（胜绿满色、负红满色），
-    在深色底上一排荧光点，比稿子扎眼得多，方块尺寸也和逐场行首的 2px 胜负色条
+    设计经过：设计稿 `.form-seq .q` 是 11x24 的半透明竖条 + 同色细描边，
+    照着画出来在真机上偏脏 —— 深色底上 50% 的绿/红糊成两块暗色砖，一排列
+    看着像「栅栏」，和卡里其它元素（12px 圆角胶囊、2px 色条、细进度条）也
     不是一个语汇。
 
-    格数：**至少 20 格**（没打的留空槽），数据超过 20 场时跟着长 —— 宽度按实际
-    场次算会让「近况带」右侧随数据长短伸缩，翻页/换人时整条都在跳；但配置把对局
-    数量改成 30 场时又不能只画 20 格（原来的 bug 是「近 30 场」配 20 个格子）。
+    现在的画法：整条装进一个 `chipBg` 圆角轨道（跟左栏胶囊一个底），里面
+    每场一段 14x16 的圆角小块；**赢满色、输降到 40% 不透明度**，让「哪几场
+    赢了」先跳出来，输的只作背景信息。悬停某一段给这一场的英雄 / KDA。
+
+    格数：至少 20 格（没打的留空槽），数据超过 20 场时跟着长 —— 宽度按实际
+    场次算会让右侧随数据长短伸缩，翻页 / 换人时整条都在跳。
     """
 
-    CELL_W = 11
-    CELL_H = 24
+    CELL_W = 14
+    CELL_H = 16
     GAP = 3
+    PAD = 5
     MIN_CELLS = 20
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.__results = []
-        self.setFixedHeight(self.CELL_H)
+        self.__items = []
+        self.__hover = -1
+        self.setFixedHeight(self.CELL_H + self.PAD * 2)
+        self.setMouseTracking(True)
         self.__fitWidth()
 
+    # ---------- 尺寸 ----------
+
     def __cells(self) -> int:
-        return max(self.MIN_CELLS, len(self.__results))
+        return max(self.MIN_CELLS, len(self.__items))
 
     def __fitWidth(self):
-        self.setFixedWidth(self.__cells() * (self.CELL_W + self.GAP) - self.GAP)
+        width = self.__cells() * (self.CELL_W + self.GAP) - self.GAP
+        self.setFixedWidth(width + self.PAD * 2)
+
+    def widthForCells(self, cells: int) -> int:
+        """给表头对位用：N 格时这条带有多宽"""
+        return cells * (self.CELL_W + self.GAP) - self.GAP + self.PAD * 2
+
+    # ---------- 数据 ----------
 
     def setResults(self, results):
-        self.__results = list(results or [])
+        """`results` 可以是 bool（胜/负）、None（重开/没打），
+        也可以是 `{'win': bool, 'champion': str, 'kda': str}`，
+        带字典时悬停会显示这一场的细节
+        """
+        self.__items = [self.__normalize(item) for item in (results or [])]
+        self.__hover = -1
         self.__fitWidth()
         self.update()
 
-    def paintEvent(self, e):
+    @staticmethod
+    def __normalize(item):
+        if isinstance(item, dict):
+            if item.get('remake'):
+                return None
+
+            return {
+                'win': bool(item.get('win')),
+                'champion': item.get('champion') or '',
+                'kda': item.get('kda') or '',
+            }
+
+        if item is None:
+            return None
+
+        return {'win': bool(item), 'champion': '', 'kda': ''}
+
+    # ---------- 交互 ----------
+
+    def __indexAt(self, x: int) -> int:
+        unit = self.CELL_W + self.GAP
+        index = int((x - self.PAD) // unit)
+
+        if index < 0 or index >= self.__cells():
+            return -1
+
+        # 落在缝里不算
+        if (x - self.PAD) - index * unit > self.CELL_W:
+            return -1
+
+        return index
+
+    def mouseMoveEvent(self, event):
+        index = self.__indexAt(event.x())
+
+        if index != self.__hover:
+            self.__hover = index
+            self.update()
+
+        item = self.__items[index] if 0 <= index < len(self.__items) else None
+
+        if item is None:
+            self.setToolTip('')
+        else:
+            parts = [f'第 {index + 1} 场 · {"胜" if item["win"] else "负"}']
+
+            if item['champion']:
+                parts.append(item['champion'])
+
+            if item['kda']:
+                parts.append(item['kda'])
+
+            self.setToolTip('  '.join(parts))
+
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.__hover = -1
+        self.setToolTip('')
+        self.update()
+        super().leaveEvent(event)
+
+    # ---------- 绘制 ----------
+
+    def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
 
-        winBg = QColor(withAlpha(color('win'), 0x80))
-        winEdge = QColor(withAlpha(color('win'), 0xA6))
-        loseBg = QColor(withAlpha(color('red'), 0x73))
-        loseEdge = QColor(withAlpha(color('red'), 0x99))
-        emptyBg = QColor(color('bgCard'))
-        emptyEdge = QColor(color('border'))
+        # 轨道：比卡片底再暗一档的内凹槽，像 iOS 的分段控件。
+        # 用 bg1（深 #16181B / 浅 #E9EBEE）而不是半透明白：浅色下也要看得见槽。
+        painter.setBrush(QColor(color('bg1')))
+        painter.drawRoundedRect(0, 0, self.width(), self.height(),
+                                self.PAD + 3, self.PAD + 3)
 
-        for i in range(self.__cells()):
-            x = i * (self.CELL_W + self.GAP)
+        winColor = QColor(color('win'))
+        loseColor = QColor(withAlpha(color('red'), 0x99))
+        emptyColor = QColor(withAlpha(color('border'), 0xCC))
 
-            if i < len(self.__results) and self.__results[i] is not None:
-                if self.__results[i]:
-                    bg, edge = winBg, winEdge
-                else:
-                    bg, edge = loseBg, loseEdge
+        for index, item in enumerate(self.__items):
+            x = self.PAD + index * (self.CELL_W + self.GAP)
+            y = self.PAD
+
+            if item is None:
+                painter.setBrush(emptyColor)
             else:
-                bg, edge = None, emptyEdge
+                painter.setBrush(winColor if item['win'] else loseColor)
 
-            # 画法照 CSS 的顺序：先铺不透明底，再铺**一层**半透明填充，
-            # 最后画 1px 半透明边。不能先铺边色再内缩填底 —— 那样内缩区会
-            # 叠两层半透明（0.6 + 0.45 → 视觉上 0.78），红绿立刻变得很实。
-            painter.fillRect(x, 0, self.CELL_W, self.CELL_H, emptyBg)
-            if bg is not None:
-                painter.fillRect(x + 1, 1, self.CELL_W - 2, self.CELL_H - 2, bg)
+            painter.drawRoundedRect(x, y, self.CELL_W, self.CELL_H, 3, 3)
 
-            painter.fillRect(x, 0, self.CELL_W, 1, edge)
-            painter.fillRect(x, self.CELL_H - 1, self.CELL_W, 1, edge)
-            painter.fillRect(x, 0, 1, self.CELL_H, edge)
-            painter.fillRect(x + self.CELL_W - 1, 0, 1, self.CELL_H, edge)
+        # 悬停的那一段压一层白，别改字号也别加描边：缩放会带起整条重排
+        if 0 <= self.__hover < len(self.__items) and self.__items[self.__hover] is not None:
+            x = self.PAD + self.__hover * (self.CELL_W + self.GAP)
+            painter.setBrush(QColor(withAlpha(color('text'), 0x33)))
+            painter.drawRoundedRect(x, self.PAD, self.CELL_W, self.CELL_H, 3, 3)
+
+        painter.end()
 
 
 class _Stat(QWidget):
@@ -1061,7 +1145,18 @@ class CareerInterface(SeraphineInterface):
     def __renderRecent(self):
         results = []
         for game in self.currentGames:
-            results.append(None if game.get('remake') else bool(game.get('win')))
+            if game.get('remake'):
+                results.append(None)
+                continue
+
+            # 带英雄和 KDA：悬停某一段能直接看到是哪一场，不用再去左栏对
+            results.append({
+                'win': bool(game.get('win')),
+                'champion': game.get('championName') or '',
+                'kda': f"{game.get('kills', 0)}/{game.get('deaths', 0)}/"
+                       f"{game.get('assists', 0)}",
+            })
+
         self.strip.setResults(results)
 
         if results:

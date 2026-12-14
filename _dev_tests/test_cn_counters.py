@@ -86,9 +86,17 @@ async def live():
         items = await C.cnStrategy.getChampionCounters(
             1, 'MIDDLE', 'emerald_plus', 3)
         check('安妮中路有克制数据', len(items) == 3, str(len(items)))
-        check('克制者胜率都在 30%~60%',
-              all(0.3 < i['winRate'] < 0.6 for i in items),
-              str([round(i['winRate'], 3) for i in items]))
+
+        # 101 每天都在变：胜率是「这个对位里赢的比例」，冷门对位样本少时会
+        # 掉到 20% 出头（2026-12-14 实测 0.231），写死 30%~60% 会隔三差五红。
+        # 这里只守住「是 0~1 之间的比例、不是次数、不是 0/1 兜底」，
+        # 外加「delta 与胜率的偏向一致」，解析写错时仍然会红。
+        rates = [i['winRate'] for i in items]
+        check('胜率是 0~1 之间的比例', all(0 < r < 1 for r in rates), str(rates))
+        check('delta 与胜率偏向一致',
+              all((i['delta'] < 0) == (i['winRate'] < 0.5) for i in items),
+              str([(round(i['delta'], 1), round(i['winRate'], 3))
+                   for i in items]))
 
         # 同一个请求第二次走缓存, 应该秒回
         again = await C.cnStrategy.getChampionCounters(
