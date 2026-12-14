@@ -490,7 +490,7 @@ def testChartEventAnchor():
 
 
 def testChartOverlapCycle():
-    print('[10] 同一处叠了多条事件：点一下/滚轮轮着选下一条')
+    print('[10] 同一像素列叠了多条事件：提示框各给一个框，点击轮换')
 
     from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
     from PyQt5.QtGui import QMouseEvent, QWheelEvent
@@ -504,7 +504,8 @@ def testChartOverlapCycle():
     events = [
         {'id': 'k1', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15000,
          'side': 'blue', 'text': 'A → B', 'participants': []},
-        {'id': 'k2', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 16000,
+        # 同一时刻的双杀：横坐标一模一样
+        {'id': 'k2', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15000,
          'side': 'blue', 'text': 'C → D', 'participants': []},
         {'id': 'k3', 'kind': 'objective', 'minute': 9, 't': 9 * 60000 + 15000,
          'side': 'red', 'text': '火龙', 'participants': []},
@@ -525,13 +526,25 @@ def testChartOverlapCycle():
     y = chart._ReviewChart__eventY(first, chart._ReviewChart__rows(),
                                    low, high)
     pos = QPoint(int(round(x)), int(round(y)))
-    check('同一处叠了几条能数出来',
-          chart._ReviewChart__stackCount(first, chart._ReviewChart__rows(),
-                                         low, high) == 2)
+    check('同一像素列叠了两条',
+          len(chart._ReviewChart__stackEvents(first)) == 2)
     check('落单的事件不算叠',
-          chart._ReviewChart__stackCount(events[2],
-                                         chart._ReviewChart__rows(),
-                                         low, high) == 1)
+          len(chart._ReviewChart__stackEvents(events[2])) == 1)
+    cards = chart._ReviewChart__hoverCards(first,
+                                           chart._ReviewChart__rows())
+    check('同一处每条各画一个框', len(cards) == 2, len(cards))
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+    check('横向吸中这一列', chart.hoverEvent == 'k1', chart.hoverEvent)
+
+    # 只看横坐标：鼠标在图表顶部/底部也吸得到同一事件
+    farY = QPoint(pos.x(), int(chart._ReviewChart__plot().top()) + 2)
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(farY), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+    check('纵向不参与判断（顶部也吸同一事件）',
+          chart.hoverEvent == 'k1', chart.hoverEvent)
     QApplication.sendEvent(chart, QMouseEvent(
         QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton,
         Qt.NoModifier))
@@ -551,25 +564,24 @@ def testChartOverlapCycle():
     check('轮到下一条后循环回第一条', chart.selectedEvent == 'k1',
           chart.selectedEvent)
 
-    # 滚轮：光标在节点上时换事件，且不让页面跟着滚
+    # 滚轮不再被图表截走（同一处已经同时列出，不需要轮换）
     chart.selectEvent('k1')
+    before = chart.selectedEvent
     wheel = QWheelEvent(QPointF(pos), QPointF(pos), QPoint(0, 0),
                         QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
                         Qt.NoScrollPhase, False)
     QApplication.sendEvent(chart, wheel)
-    check('滚轮向下轮下一条', chart.selectedEvent == 'k2',
+    check('滚轮不再改动选中事件', chart.selectedEvent == before,
           chart.selectedEvent)
-    check('节点上滚轮被图表消费', wheel.isAccepted(), wheel.isAccepted())
-    check('轮换会发出选中通知', picked[-1] == chart.selectedEvent, picked)
-    check('轮换后卡片/地图跟着换', chart.hoverEvent == chart.selectedEvent,
-          chart.hoverEvent)
+    check('点击轮换会发通知', 'k1' in picked, picked)
 
     import io
 
     source = io.open('app/components/review_chart.py', encoding='utf-8').read()
-    check('有重叠轮换实现', 'def __stepEvent(self, pos, step):' in source)
-    check('滚轮换事件被消费', 'def wheelEvent(self, event):' in source)
-    check('提示框写明同一处几条', '同一处 {stack} 条' in source)
+    check('有重叠轮换实现', 'def __stepEvent(self, event, step):' in source)
+    check('图表不再截滚轮', 'def wheelEvent(self, event):' not in source)
+    check('同处多条各画一个框', 'for lines in cards:' in source)
+    check('吸附只看横坐标', 'dx = abs(pos.x() - x)' in source)
 
 
 def testChartHorizontalSweep():
@@ -604,7 +616,7 @@ def testChartHorizontalSweep():
     y = int(round(plot.center().y()))
     seen = []
 
-    for x in range(int(plot.left()) + 2, int(plot.right()) - 1, 3):
+    for x in range(int(plot.left()) + 2, int(plot.right()) - 1):
         QApplication.sendEvent(chart, QMouseEvent(
             QEvent.MouseMove, QPointF(x, y), Qt.NoButton, Qt.NoButton,
             Qt.NoModifier))
@@ -642,6 +654,11 @@ def testChartHorizontalSweep():
     check('空白处按光标连续时间走（带小数）',
           isinstance(chart.hover, float) and chart.hover != int(chart.hover),
           chart.hover)
+    blank_cards = chart._ReviewChart__hoverCards(
+        None, chart._ReviewChart__rows(), chart.hover)
+    check('空白处提示框仍有时间与蓝红经济',
+          chart.hoverEvent == '' and len(blank_cards) == 1
+          and len(blank_cards[0]) == 2, blank_cards)
 
 
 def main():

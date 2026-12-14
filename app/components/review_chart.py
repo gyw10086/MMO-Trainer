@@ -538,6 +538,10 @@ class ReviewChart(QWidget):
         if not rows:
             return
 
+        hovered = self.__eventById(self.hoverEvent) if self.hoverEvent else None
+        activeIds = {item.get('id') or ''
+                     for item in self.__stackEvents(hovered)}
+
         for event in self.__events():
             if event.get('kind') not in ('kill', 'objective'):
                 continue
@@ -550,7 +554,7 @@ class ReviewChart(QWidget):
             y = self.__eventY(event, rows, low, high)
             point = QPointF(x, y)
             tone = QColor(sideColor(event.get('side') or 'blue'))
-            active = event.get('id') == self.hoverEvent
+            active = (event.get('id') or '') in activeIds
 
             if active:
                 # 吸附停留的节点给一圈光晕，和普通节点拉开差距
@@ -581,26 +585,20 @@ class ReviewChart(QWidget):
     SNAP_MINUTES = 1.6
 
     def __eventCandidates(self, pos):
-        """光标吸附到的节点，按离光标的远近（先横向时间、再纵向）排序
-
-        横向扫过时 y 不该让中间那个事件被跳过：纵向不再卡 22px，
-        整个绘图区都算数；纵向只用来在同一时刻的多条事件里分远近。
-        """
+        """光标吸附到的节点，只按横坐标离光标的距离排序（不看纵坐标）"""
         rows = self.__rows()
 
         if not rows:
             return []
 
-        low, high = self.__bounds()
         plot = self.__plot()
 
-        if not plot.adjusted(-4.0, -4.0, 4.0, 4.0).contains(
-                QPointF(pos.x(), pos.y())):
+        # 只看横坐标是否在绘图区里，纵向（鼠标离曲线多高）不参与判断
+        if pos.x() < plot.left() - 4.0 or pos.x() > plot.right() + 4.0:
             return []
 
         duration = max(1, self.__duration())
         radiusX = max(24.0, plot.width() / duration * self.SNAP_MINUTES)
-        spanY = max(1.0, plot.height() / 2.0)
         found = []
 
         for event in self.__events():
@@ -608,38 +606,55 @@ class ReviewChart(QWidget):
                 continue
 
             x = self.__toX(self.__minuteOf(event))
-            y = self.__eventY(event, rows, low, high)
-            nx = (pos.x() - x) / radiusX
+            dx = abs(pos.x() - x)
 
-            if abs(nx) > 1.0:
+            if dx > radiusX:
                 continue
 
-            ny = (pos.y() - y) / spanY
-            # 直接拿事件坐标和鼠标坐标比：横向距离优先决定吸到谁，
-            # 只有横向一样近（同一像素 / 对称位置）才用纵向分前后
-            found.append((abs(nx), abs(ny), event))
+            # 只按横坐标：鼠标左右移动时按时间顺序经过每个事件，
+            # 纵坐标不参与判断（不然鼠标离曲线远就会漏掉事件）
+            found.append((dx, event))
 
-        found.sort(key=lambda item: (item[0], item[1]))
-        return [event for _nx, _ny, event in found]
+        found.sort(key=lambda item: item[0])
+        return [event for _dx, event in found]
 
     def __eventAt(self, pos):
         """吸到离光标最近的可点节点
 
-        以前是「压在点上才算中」（横向 10px、纵向 12px），得像素级对准；
-        现在是磁吸：横向按时间轴缩放约 1.6 分钟（窄图至少 24px）、
-        纵向整块绘图区都算数（扫过时不会因离曲线远而漏掉事件）。
-        同一时刻叠了好几条时纵向才用来分上下，目标点同距离略优先。
+        只按横坐标算距离（约 1.6 分钟吸附窗口，窄图至少 24px），不看纵坐标。
         """
         found = self.__eventCandidates(pos)
         return found[0] if found else None
 
-    def __stepEvent(self, pos, step):
-        """同一处叠了好几条事件（像 02:23 / 02:24 连着几个人头）时换下一条
+    def __stackEvents(self, event):
+        """和这条事件落在同一像素列（横坐标四舍五入一样）的所有事件
+
+        横坐标完全相同时鼠标没法分开点——提示框里每一条给一个框，
+        点击时也在这几条里轮换；纵坐标不参与判断。
+        """
+        if event is None:
+            return []
+        column = int(round(self.__toX(self.__minuteOf(event))))
+        stack = []
+
+        for other in self.__events():
+            if other.get('kind') not in ('kill', 'objective'):
+                continue
+            otherColumn = int(round(self.__toX(self.__minuteOf(other))))
+            if otherColumn == column:
+                stack.append(other)
+
+        stack.sort(key=lambda item: (item.get('t') or 0,
+                                     item.get('minute') or 0))
+        return stack
+
+    def __stepEvent(self, event, step):
+        """同一像素列叠了好几条事件时换下一条（点击轮换用）
 
         锚点优先用已选中的事件，其次用正悬停的；都没有就从最近的一条开始。
         换完同步 hover / 选中 / 事件卡 / 地图，返回换到的那个事件。
         """
-        found = self.__eventCandidates(pos)
+        found = self.__stackEvents(event)
 
         if len(found) <= 1:
             return None
@@ -734,31 +749,6 @@ class ReviewChart(QWidget):
 
         return None
 
-    def __stackCount(self, event, rows, low, high) -> int:
-        """和这条事件落在同一个像素上的事件数（同秒多杀）
-
-        坐标完全相同，鼠标横移不可能分别选中，只能靠滚轮/点击轮换；
-        提示框里把「同处几条」写出来，省得以为漏了事件。
-        """
-        x = self.__toX(self.__minuteOf(event))
-        y = self.__eventY(event, rows, low, high)
-        count = 1
-
-        for other in self.__events():
-            if other is event or other.get('id') == event.get('id'):
-                continue
-
-            if other.get('kind') not in ('kill', 'objective'):
-                continue
-
-            if abs(self.__toX(self.__minuteOf(other)) - x) > 2.5:
-                continue
-
-            if abs(self.__eventY(other, rows, low, high) - y) <= 2.5:
-                count += 1
-
-        return count
-
     def __drawHover(self, painter, plot, low, high):
         event = self.__eventById(self.hoverEvent) if self.hoverEvent else None
         # 吸附到事件时，十字线站到事件真实时刻上（小数分钟）与节点对齐；
@@ -797,55 +787,85 @@ class ReviewChart(QWidget):
             painter.setBrush(QColor(color('brand')))
             painter.drawEllipse(QPointF(x, y), 4, 4)
 
-        if event is not None:
-            clock = (formatClock(event.get('t')) if event.get('t')
-                     else self.__clock(int(event.get('minute') or 0)))
-        else:
-            clock = formatClock(int(round(float(minute) * 60_000)))
-        lead = sideColor('blue') if delta >= 0 else sideColor('red')
-        lines = []
+        # 横坐标落在同一像素列上的事件（同一时刻接连几个人头）鼠标分不开，
+        # 直接把每一条各画成一个框，不再让用户靠滚轮去翻
+        cards = self.__hoverCards(event, rows, minute)
+        widths = []
 
-        if event is not None:
-            lines.append((f"{clock} {event.get('text') or ''}", fontObject(10),
-                          sideColor(event.get('side') or 'blue')))
-            lines.append((f'蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
-                          _mono(9), color('textSub')))
-            lines.append((f'领先 {delta / 1000:+.1f}k', _mono(9), lead))
-            stack = self.__stackCount(event, rows, low, high)
+        for lines in cards:
+            width = 0
 
-            if stack > 1:
-                lines.append((f'同一处 {stack} 条 · 滚轮或再点切换',
-                              fontObject(9), color('textMuted')))
-        else:
-            lines.append((f'{clock} · 蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
-                          fontObject(10), color('text')))
-            lines.append((f'领先 {delta / 1000:+.1f}k', _mono(9), lead))
+            for text, font, _tone in lines:
+                painter.setFont(font)
+                width = max(width, painter.fontMetrics().width(text))
 
-        width = 0
+            widths.append(width + 24)
 
-        for text, font, _tone in lines:
-            painter.setFont(font)
-            width = max(width, painter.fontMetrics().width(text))
-
-        width += 24
+        blockWidth = max(widths) if widths else 0
         tx = x + 16
 
-        if tx + width > plot.right() - 4:
-            tx = x - width - 16
+        if tx + blockWidth > plot.right() - 4:
+            tx = x - blockWidth - 16
 
-        height = 18 * len(lines) + 12
-        box = QRectF(tx, plot.top() + 8, width, height)
-        painter.setPen(QPen(QColor(color('line')), 1))
-        painter.setBrush(QColor(color('bgCard')))
-        painter.drawRoundedRect(box, 8, 8)
+        ty = plot.top() + 8
 
-        for index, (text, font, tone) in enumerate(lines):
-            painter.setFont(font)
-            painter.setPen(QColor(tone))
-            painter.drawText(
-                QRectF(box.left() + 12, box.top() + 6 + index * 18,
-                       width - 24, 16),
-                Qt.AlignLeft | Qt.AlignVCenter, text)
+        for lines in cards:
+            height = 18 * len(lines) + 12
+            box = QRectF(tx, ty, blockWidth, height)
+            painter.setPen(QPen(QColor(color('line')), 1))
+            painter.setBrush(QColor(color('bgCard')))
+            painter.drawRoundedRect(box, 8, 8)
+
+            for index, (text, font, tone) in enumerate(lines):
+                painter.setFont(font)
+                painter.setPen(QColor(tone))
+                painter.drawText(
+                    QRectF(box.left() + 12, box.top() + 6 + index * 18,
+                           blockWidth - 24, 16),
+                    Qt.AlignLeft | Qt.AlignVCenter, text)
+
+            ty += height + 6
+
+    def __hoverCards(self, event, rows, minute=None) -> list:
+        """悬停时要画的提示框列表：普通事件一个框，同像素列的多条各一个框
+
+        没有吸附到事件（或传入 minute）时，给一张「这一时刻」的框
+        """
+        if event is None:
+            if minute is None or not rows:
+                return []
+
+            itemMinute = float(minute)
+            blue = _value(rows, itemMinute, 'blue')
+            red = _value(rows, itemMinute, 'red')
+            delta = blue - red
+            clock = formatClock(int(round(itemMinute * 60_000)))
+            lead = sideColor('blue') if delta >= 0 else sideColor('red')
+            return [[
+                (f'{clock} · 蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
+                 fontObject(10), color('text')),
+                (f'领先 {delta / 1000:+.1f}k', _mono(9), lead),
+            ]]
+
+        cards = []
+
+        for item in self.__stackEvents(event):
+            itemMinute = self.__minuteOf(item)
+            itemBlue = _value(rows, itemMinute, 'blue')
+            itemRed = _value(rows, itemMinute, 'red')
+            itemDelta = itemBlue - itemRed
+            clock = (formatClock(item.get('t')) if item.get('t')
+                     else self.__clock(int(item.get('minute') or 0)))
+            lead = sideColor('blue') if itemDelta >= 0 else sideColor('red')
+            cards.append([
+                (f"{clock} {item.get('text') or ''}", fontObject(10),
+                 sideColor(item.get('side') or 'blue')),
+                (f'蓝 {itemBlue / 1000:.1f}k / 红 {itemRed / 1000:.1f}k',
+                 _mono(9), color('textSub')),
+                (f'领先 {itemDelta / 1000:+.1f}k', _mono(9), lead),
+            ])
+
+        return cards
 
     def __drawHeader(self, painter):
         title = dict(SERIES)[self.series]
@@ -909,12 +929,12 @@ class ReviewChart(QWidget):
         hit = self.__eventAt(event.pos())
 
         if hit:
-            found = self.__eventCandidates(event.pos())
-            ids = [item.get('id') or '' for item in found]
+            stack = self.__stackEvents(hit)
+            ids = [item.get('id') or '' for item in stack]
 
-            # 同一处叠了多条：再点一下就轮到下一条（02:23 / 02:24 连着几个人头）
-            if len(found) > 1 and self.selectedEvent in ids:
-                self.__stepEvent(event.pos(), 1)
+            # 同一像素列叠了多条：再点一下就轮到下一条（02:23 / 02:24 连着几个人头）
+            if len(stack) > 1 and self.selectedEvent in ids:
+                self.__stepEvent(hit, 1)
                 return
 
             eventId = hit.get('id') or ''
@@ -934,17 +954,3 @@ class ReviewChart(QWidget):
         minute = self.__minuteAt(event.pos().x())
         self.setSelection(minute)
         self.picked.emit(minute)
-
-    def wheelEvent(self, event):
-        """光标停在叠了多条事件的节点上：滚轮换下一条，不让页面跟着滚"""
-        if event.angleDelta().y():
-            found = self.__eventCandidates(event.pos())
-
-            if len(found) > 1:
-                step = 1 if event.angleDelta().y() < 0 else -1
-
-                if self.__stepEvent(event.pos(), step) is not None:
-                    event.accept()
-                    return
-
-        super().wheelEvent(event)
