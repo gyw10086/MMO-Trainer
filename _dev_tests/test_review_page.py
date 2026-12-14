@@ -525,6 +525,13 @@ def testChartOverlapCycle():
     y = chart._ReviewChart__eventY(first, chart._ReviewChart__rows(),
                                    low, high)
     pos = QPoint(int(round(x)), int(round(y)))
+    check('同一处叠了几条能数出来',
+          chart._ReviewChart__stackCount(first, chart._ReviewChart__rows(),
+                                         low, high) == 2)
+    check('落单的事件不算叠',
+          chart._ReviewChart__stackCount(events[2],
+                                         chart._ReviewChart__rows(),
+                                         low, high) == 1)
     QApplication.sendEvent(chart, QMouseEvent(
         QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton,
         Qt.NoModifier))
@@ -562,6 +569,7 @@ def testChartOverlapCycle():
     source = io.open('app/components/review_chart.py', encoding='utf-8').read()
     check('有重叠轮换实现', 'def __stepEvent(self, pos, step):' in source)
     check('滚轮换事件被消费', 'def wheelEvent(self, event):' in source)
+    check('提示框写明同一处几条', '同一处 {stack} 条' in source)
 
 
 def testChartHorizontalSweep():

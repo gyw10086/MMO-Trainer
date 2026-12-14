@@ -615,15 +615,12 @@ class ReviewChart(QWidget):
                 continue
 
             ny = (pos.y() - y) / spanY
-            # 横向严格主导：左右扫过时按时间顺序每个事件都轮得到；
-            # 纵向只在同一时刻多条事件里用来分远近
-            score = abs(nx) + 0.005 * abs(ny)
-            # 目标点比击杀点更大、更值得点：同距离下优先目标
-            score += (0.01 if event.get('kind') == 'kill' else 0)
-            found.append((score, event))
+            # 直接拿事件坐标和鼠标坐标比：横向距离优先决定吸到谁，
+            # 只有横向一样近（同一像素 / 对称位置）才用纵向分前后
+            found.append((abs(nx), abs(ny), event))
 
-        found.sort(key=lambda item: item[0])
-        return [event for _score, event in found]
+        found.sort(key=lambda item: (item[0], item[1]))
+        return [event for _nx, _ny, event in found]
 
     def __eventAt(self, pos):
         """吸到离光标最近的可点节点
@@ -737,6 +734,31 @@ class ReviewChart(QWidget):
 
         return None
 
+    def __stackCount(self, event, rows, low, high) -> int:
+        """和这条事件落在同一个像素上的事件数（同秒多杀）
+
+        坐标完全相同，鼠标横移不可能分别选中，只能靠滚轮/点击轮换；
+        提示框里把「同处几条」写出来，省得以为漏了事件。
+        """
+        x = self.__toX(self.__minuteOf(event))
+        y = self.__eventY(event, rows, low, high)
+        count = 1
+
+        for other in self.__events():
+            if other is event or other.get('id') == event.get('id'):
+                continue
+
+            if other.get('kind') not in ('kill', 'objective'):
+                continue
+
+            if abs(self.__toX(self.__minuteOf(other)) - x) > 2.5:
+                continue
+
+            if abs(self.__eventY(other, rows, low, high) - y) <= 2.5:
+                count += 1
+
+        return count
+
     def __drawHover(self, painter, plot, low, high):
         event = self.__eventById(self.hoverEvent) if self.hoverEvent else None
         # 吸附到事件时，十字线站到事件真实时刻上（小数分钟）与节点对齐；
@@ -789,6 +811,11 @@ class ReviewChart(QWidget):
             lines.append((f'蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
                           _mono(9), color('textSub')))
             lines.append((f'领先 {delta / 1000:+.1f}k', _mono(9), lead))
+            stack = self.__stackCount(event, rows, low, high)
+
+            if stack > 1:
+                lines.append((f'同一处 {stack} 条 · 滚轮或再点切换',
+                              fontObject(9), color('textMuted')))
         else:
             lines.append((f'{clock} · 蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
                           fontObject(10), color('text')))
