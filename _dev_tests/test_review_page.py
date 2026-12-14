@@ -579,15 +579,16 @@ def testChartOverlapCycle():
 
     source = io.open('app/components/review_chart.py', encoding='utf-8').read()
     check('有重叠轮换实现', 'def __stepEvent(self, event, step):' in source)
-    check('滚轮只截 Ctrl 缩放，普通滚轮交回页面',
-          'Qt.ControlModifier' in source
-          and 'super().wheelEvent(event)' in source)
+    check('滚轮直接缩放，不再要求 Ctrl',
+          'def wheelEvent' in source
+          and 'Qt.ControlModifier' not in source
+          and 'factor = 1.25 if delta > 0 else 0.8' in source)
     check('同处多条各画一个框', 'for lines in cards:' in source)
     check('吸附只看横坐标', 'dx = abs(pos.x() - x)' in source)
 
 
 def testChartZoom():
-    print('[12] 折线图缩放与拖动：Ctrl+滚轮放大、拖动平移、双击复位、同秒才合并')
+    print('[12] 折线图缩放与拖动：滚轮放大、拖动平移、双击复位、同秒才合并')
 
     from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
     from PyQt5.QtGui import QMouseEvent, QWheelEvent
@@ -632,7 +633,7 @@ def testChartZoom():
 
     def plain_wheel():
         wheel = QWheelEvent(QPointF(mid), QPointF(mid), QPoint(0, 0),
-                            QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                            QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
                             Qt.NoScrollPhase, False)
         QApplication.sendEvent(chart, wheel)
 
@@ -645,9 +646,10 @@ def testChartZoom():
             Qt.NoButton, Qt.NoModifier))
 
     plain_wheel()
-    check('普通滚轮不缩放', chart.zoomLevel() == 1.0, chart.zoomLevel())
+    check('普通滚轮直接放大', chart.zoomLevel() > 1.0, chart.zoomLevel())
+    before = chart.zoomLevel()
     ctrl_wheel(120)
-    check('Ctrl+滚轮放大', chart.zoomLevel() > 1.0, chart.zoomLevel())
+    check('Ctrl+滚轮也能放大', chart.zoomLevel() > before, chart.zoomLevel())
 
     for _ in range(8):
         ctrl_wheel(120)
@@ -917,6 +919,78 @@ def testClickStaysOnPointedEvent():
               chart.selectedEvent)
 
 
+def testStripDragScroll():
+    print('[14] 事件条：按住左右拖动可滚动，松手有惯性，不误触卡片')
+
+    import io
+    import time
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent, QWheelEvent
+    from PyQt5.QtTest import QTest
+
+    from app.components.review_widgets import EventStrip
+
+    events = [{'id': f'e{index}', 'kind': 'kill', 'minute': 3 + index,
+               't': (3 + index) * 60000,
+               'side': 'blue' if index % 2 else 'red',
+               'text': f'{index} → {index + 1}', 'participants': []}
+              for index in range(10)]
+    strip = EventStrip()
+    strip.resize(520, 120)
+    strip.setData(events, {})
+    strip.show()
+    QApplication.processEvents()
+
+    bar = strip.horizontalScrollBar()
+    check('事件条可以横向滚动', bar.maximum() > 0, bar.maximum())
+
+    card = strip._EventStrip__cards['e5']
+    picked = []
+    strip.picked.connect(picked.append)
+
+    def send(kind, x, buttons, button):
+        QApplication.sendEvent(card, QMouseEvent(
+            kind, QPointF(x, 40), QPointF(x, 40), QPointF(x, 40),
+            button, buttons, Qt.NoModifier))
+
+    bar.setValue(0)
+    send(QEvent.MouseButtonPress, 60, Qt.LeftButton, Qt.LeftButton)
+    send(QEvent.MouseMove, 20, Qt.LeftButton, Qt.NoButton)
+    time.sleep(0.02)
+    send(QEvent.MouseMove, -40, Qt.LeftButton, Qt.NoButton)
+    check('拖动时横条跟着鼠标走', bar.value() >= 90, bar.value())
+    check('拖动途中不选中卡片', picked == [], picked)
+    send(QEvent.MouseButtonRelease, -40, Qt.NoButton, Qt.LeftButton)
+    check('松手不算点击', picked == [], picked)
+    check('松手后有惯性动画', strip._EventStrip__scrollAnim is not None
+          and strip._EventStrip__scrollAnim.state() ==
+          strip._EventStrip__scrollAnim.Running,
+          strip._EventStrip__scrollAnim)
+    QTest.qWait(400)
+    check('惯性滑了一段，没有一路冲到最右',
+          100 < bar.value() < bar.maximum(), (bar.value(), bar.maximum()))
+
+    # 只在卡片上按下又原地松开：仍然是一次正常点击
+    send(QEvent.MouseButtonPress, 60, Qt.LeftButton, Qt.LeftButton)
+    send(QEvent.MouseButtonRelease, 60, Qt.NoButton, Qt.LeftButton)
+    check('原地点击仍能选中卡片', picked == ['e5'], picked)
+
+    # 竖直滚轮在卡片上 -> 横向滚一格 120px
+    bar.setValue(0)
+    wheel = QWheelEvent(QPointF(60, 40), QPointF(60, 40), QPoint(0, 0),
+                        QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                        Qt.NoScrollPhase, False)
+    QApplication.sendEvent(card, wheel)
+    check('卡片上的竖直滚轮转成横向滚动', bar.value() == 120, bar.value())
+
+    source = io.open('app/components/review_widgets.py',
+                     encoding='utf-8').read()
+    check('拖动滚动有实现', 'def eventFilter(self, obj, event):' in source
+          and 'def __fling(self, samples):' in source
+          and 'setCursor(Qt.ClosedHandCursor)' in source)
+
+
 def main():
     testFightBands()
     testSeries()
@@ -930,6 +1004,7 @@ def main():
     testChartHorizontalSweep()
     testSameMinuteHoverRepaint()
     testClickStaysOnPointedEvent()
+    testStripDragScroll()
     testDetailDialogHost()
 
     print()

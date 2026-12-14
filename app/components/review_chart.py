@@ -1306,10 +1306,17 @@ class ReviewChart(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def wheelEvent(self, event):
-        if (event.modifiers() & Qt.ControlModifier) and event.angleDelta().y():
+        """滚轮直接缩放（不再要求按 Ctrl，也不再拿滚轮切事件）
+
+        事件在曲线上已经画成可点的节点，滚轮留给放大缩小更顺手；
+        缩放以光标所在时间为锚点，放大的就是鼠标指着的那一段。
+        """
+        delta = event.angleDelta().y() or event.angleDelta().x()
+
+        if delta and self.__rows():
             pos = event.pos()
             minute = self.__minuteFloatAt(pos.x())
-            factor = 1.25 if event.angleDelta().y() > 0 else 0.8
+            factor = 1.25 if delta > 0 else 0.8
             self.setZoom(self.__zoom * factor, minute)
             self.__updateHover(pos)
             event.accept()

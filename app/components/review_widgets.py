@@ -9,9 +9,10 @@
 """
 import asyncio
 import os
+import time
 
-from PyQt5.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
-                          QRectF, Qt, pyqtSignal)
+from PyQt5.QtCore import (QEasingCurve, QEvent, QPoint, QPointF,
+                          QPropertyAnimation, QRectF, Qt, pyqtSignal)
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout,
                              QLabel, QPushButton, QScrollArea, QSizePolicy,
@@ -519,6 +520,7 @@ class EventCard(QFrame):
 
     WIDTH = 188
     HEIGHT = 78
+    DRAG_SLOP = 6
 
     hovered = pyqtSignal(str)
     picked = pyqtSignal(str)
@@ -620,6 +622,10 @@ class EventCard(QFrame):
         crew.addStretch(1)
         layout.addLayout(crew)
 
+        # 按下先不选：等松手且没有拖动才算一次点击，
+        # 这样在卡片上按住往左右拖是滚动事件条，而不是选中这张卡
+        self.__pressPos = None
+        self.__pressMoved = False
         self.__applyStyle()
 
     def __tooltip(self, players) -> str:
@@ -691,11 +697,42 @@ class EventCard(QFrame):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
-        self.picked.emit(self.event.get('id') or '')
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+
+        self.__pressPos = event.pos()
+        self.__pressMoved = False
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self.__pressPos is not None and (event.buttons() & Qt.LeftButton):
+            if (event.pos() - self.__pressPos).manhattanLength() >= self.DRAG_SLOP:
+                self.__pressMoved = True
+
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.__pressPos is not None:
+            moved = self.__pressMoved
+            self.__pressPos = None
+            self.__pressMoved = False
+
+            if not moved and self.rect().contains(event.pos()):
+                self.picked.emit(self.event.get('id') or '')
+
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
 
 
 class EventStrip(QScrollArea):
     """横向事件条：只放「值得点」的事件，滚不完就横向滚"""
+
+    DRAG_SLOP = 6
+    FLING_MS = 220
+    FLING_DURATION = 260
 
     hovered = pyqtSignal(str)
     picked = pyqtSignal(str)
@@ -718,6 +755,16 @@ class EventStrip(QScrollArea):
 
         self.__cards = {}
         self.__message = ''
+        self.__pressX = None
+        self.__pressValue = 0
+        self.__dragging = False
+        self.__samples = []
+        self.__scrollAnim = None
+
+        # 卡片自己会吃掉按下/移动事件，所以拖动从事件过滤里接：
+        # 整条横条（卡片、卡片里的标签、空隙）按住往左右拖 = 横向滚动
+        self.viewport().installEventFilter(self)
+        self.__body.installEventFilter(self)
 
     def wheelEvent(self, event):
         """竖直滚轮转横向滚动
@@ -755,6 +802,7 @@ class EventStrip(QScrollArea):
         if self.__message:
             label = QLabel(self.__message, self.__body)
             label.setStyleSheet(f"color: {color('textMuted')}; " + font(10))
+            label.installEventFilter(self)
             self.__layout.addWidget(label)
 
         self.__layout.addStretch(1)
@@ -779,6 +827,11 @@ class EventStrip(QScrollArea):
                 card.setDimmed(event.get('id') not in focus)
             card.hovered.connect(self.hovered.emit)
             card.picked.connect(self.picked.emit)
+            card.installEventFilter(self)
+
+            for child in card.findChildren(QLabel):
+                child.installEventFilter(self)
+
             self.__layout.addWidget(card)
             self.__cards[event.get('id')] = card
 
@@ -806,20 +859,137 @@ class EventStrip(QScrollArea):
         if target == bar.value():
             return
 
-        if not hasattr(self, '_EventStrip__scrollAnim'):
-            self.__scrollAnim = QPropertyAnimation(bar, b'value', self)
-            self.__scrollAnim.setDuration(160)
-            self.__scrollAnim.setEasingCurve(QEasingCurve.OutCubic)
-
-        self.__scrollAnim.stop()
-        self.__scrollAnim.setStartValue(bar.value())
-        self.__scrollAnim.setEndValue(target)
-        self.__scrollAnim.start()
+        anim = self.__anim()
+        anim.stop()
+        anim.setDuration(160)
+        anim.setStartValue(bar.value())
+        anim.setEndValue(target)
+        anim.start()
 
     def setHighlight(self, eventId: str):
         """悬停点亮：地图上悬停的那一笔，在事件条里也亮一下"""
         for key, card in self.__cards.items():
             card.setHighlight(key == eventId)
+
+    # ------------------------------------------------------------ 拖动横向滚动
+    def __anim(self):
+        if self.__scrollAnim is None:
+            bar = self.horizontalScrollBar()
+            self.__scrollAnim = QPropertyAnimation(bar, b'value', self)
+            self.__scrollAnim.setEasingCurve(QEasingCurve.OutCubic)
+
+        return self.__scrollAnim
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            bar = self.horizontalScrollBar()
+
+            if bar.maximum() <= 0:
+                return False
+
+            self.__pressX = event.globalPos().x()
+            self.__pressValue = bar.value()
+            self.__dragging = False
+            self.__samples = [(time.monotonic(), bar.value())]
+            return False
+
+        if kind == QEvent.MouseMove and self.__pressX is not None:
+            if not (event.buttons() & Qt.LeftButton):
+                self.__pressX = None
+                self.__dragging = False
+                return False
+
+            dx = event.globalPos().x() - self.__pressX
+
+            if not self.__dragging and abs(dx) >= self.DRAG_SLOP:
+                self.__dragging = True
+
+                if self.__scrollAnim is not None:
+                    self.__scrollAnim.stop()
+
+                self.viewport().setCursor(Qt.ClosedHandCursor)
+
+            if self.__dragging:
+                bar = self.horizontalScrollBar()
+                bar.setValue(max(0, min(self.__pressValue - dx, bar.maximum())))
+                self.__samples.append((time.monotonic(), bar.value()))
+
+                if len(self.__samples) > 12:
+                    del self.__samples[:len(self.__samples) - 12]
+
+                return True
+
+            return False
+
+        if kind == QEvent.MouseButtonRelease and self.__pressX is not None:
+            was = self.__dragging
+            samples = self.__samples
+            self.__pressX = None
+            self.__dragging = False
+            self.__samples = []
+
+            if was:
+                self.viewport().unsetCursor()
+                self.__fling(samples)
+                # 拖动结束的松开不算点击，避免顺手选中一张卡
+                return True
+
+            return False
+
+        if kind == QEvent.Wheel:
+            # 卡片 / 标签上的滚轮也转成横向滚动：它们会吃掉事件，
+            # 不能指望冒泡到 QScrollArea 的 wheelEvent
+            bar = self.horizontalScrollBar()
+            delta = event.angleDelta().y() or event.angleDelta().x()
+
+            if delta and bar.maximum() > 0:
+                bar.setValue(bar.value() - delta)
+                event.accept()
+                return True
+
+        return super().eventFilter(obj, event)
+
+    def __fling(self, samples):
+        """松手后的惯性：按拖动末尾的速度再滑一小段"""
+        if len(samples) < 2:
+            return
+
+        now = time.monotonic()
+        recent = [item for item in samples if now - item[0] <= 0.12]
+
+        if len(recent) < 2:
+            recent = samples[-2:]
+
+        dt = recent[-1][0] - recent[0][0]
+
+        if dt <= 0.001:
+            return
+
+        velocity = (recent[-1][1] - recent[0][1]) / dt
+
+        if abs(velocity) < 0.05:
+            return
+
+        bar = self.horizontalScrollBar()
+        # velocity 是 px/秒，FLING_MS 是毫秒：先换成秒再乘
+        step = velocity * self.FLING_MS / 1000.0
+        # 一次甩动最多滑一屏多一点：再快也不让整条一下飞到最右
+        limit = max(0.0, self.viewport().width() * 1.2)
+        step = max(-limit, min(step, limit))
+        target = bar.value() + step
+        target = int(max(0, min(target, bar.maximum())))
+
+        if target == bar.value():
+            return
+
+        anim = self.__anim()
+        anim.stop()
+        anim.setDuration(self.FLING_DURATION)
+        anim.setStartValue(bar.value())
+        anim.setEndValue(target)
+        anim.start()
 
 
 class ReviewRow(QFrame):
