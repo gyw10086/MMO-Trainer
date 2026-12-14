@@ -105,6 +105,8 @@ class ReviewChart(QWidget):
         self.scope = ''
         self.series = 'diff'
         self.selected = -1
+        # 选中是哪条事件（非空时竖线/胶囊落在事件的真实时刻，而不是整分钟）
+        self.selectedEvent = ''
         self.hover = -1
         self.hoverEvent = ''
         # 悬停是不是「外部（卡片/小地图）指过来的」：是的话清空时连游标一起收掉
@@ -122,6 +124,7 @@ class ReviewChart(QWidget):
         self.hoverEvent = ''
         # 默认不选中：一进页面就把第 0 分钟标亮，胶囊会压住 y 轴最下面那个刻度
         self.selected = -1
+        self.selectedEvent = ''
         self.update()
 
     def setFiltered(self, events=None, marks=None, fights=None,
@@ -173,9 +176,27 @@ class ReviewChart(QWidget):
     def setSelection(self, minute: int):
         minute = int(minute)
 
-        if minute != self.selected:
+        if minute != self.selected or self.selectedEvent:
             self.selected = minute
+            # 按分钟选（点空白）：上一次的事件锚点不能留，否则竖线还停在旧事件上
+            self.selectedEvent = ''
             self.update()
+
+    def selectEvent(self, eventId: str):
+        """按事件选：竖线/胶囊落在事件真实时刻（精确到秒），不是整分钟断点"""
+        event = self.__eventById(eventId or '')
+
+        if event is None:
+            return
+
+        minute = int(event.get('minute') or 0)
+
+        if self.selectedEvent == eventId and self.selected == minute:
+            return
+
+        self.selectedEvent = eventId
+        self.selected = minute
+        self.update()
 
     def setHoverMinute(self, minute: int):
         if minute != self.hover:
@@ -519,6 +540,14 @@ class ReviewChart(QWidget):
             tone = QColor(sideColor(event.get('side') or 'blue'))
             active = event.get('id') == self.hoverEvent
 
+            if active:
+                # 吸附停留的节点给一圈光晕，和普通节点拉开差距
+                halo = QColor(tone)
+                halo.setAlpha(0x33)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(halo)
+                painter.drawEllipse(point, 10, 10)
+
             if event.get('kind') == 'kill':
                 if active:
                     painter.setPen(QPen(tone, 1.6))
@@ -585,8 +614,20 @@ class ReviewChart(QWidget):
 
     def __drawSelection(self, painter, plot, low, high):
         minute = self.selected
+        event = self.__eventById(self.selectedEvent) if self.selectedEvent else None
 
-        if minute < 0:
+        if minute < 0 and event is None:
+            return
+
+        # 选中的是一条事件时，竖线站到事件真实时刻上（和节点对齐）；
+        # 按分钟选（点空白）才停在整分钟刻度。
+        clock = None
+
+        if event is not None:
+            minute = self.__minuteOf(event)
+            clock = (formatClock(event.get('t')) if event.get('t')
+                     else self.__clock(int(event.get('minute') or 0)))
+        elif minute < 0:
             return
 
         x = self.__toX(minute)
@@ -595,7 +636,7 @@ class ReviewChart(QWidget):
         painter.setPen(QPen(QColor(color('brand')), 1.6))
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
 
-        value, text = self.__readout(minute)
+        value, text = self.__readout(minute, clock)
         painter.setFont(_mono(9, bold=True))
         width = painter.fontMetrics().width(text) + 18
         # 胶囊放到底部：顶部那条留给时间轴标签，放上去会和一血标签撞
@@ -624,9 +665,9 @@ class ReviewChart(QWidget):
 
         return formatClock(minute * 60_000)
 
-    def __readout(self, minute) -> tuple:
+    def __readout(self, minute, clock=None) -> tuple:
         key = {'diff': 'delta', 'xp': 'xpDelta'}.get(self.series)
-        clock = self.__clock(minute)
+        clock = clock or self.__clock(minute)
 
         if not key:
             blue = _value(self.__rows(), minute, 'blue')
@@ -644,7 +685,10 @@ class ReviewChart(QWidget):
         return None
 
     def __drawHover(self, painter, plot, low, high):
-        minute = self.hover
+        event = self.__eventById(self.hoverEvent) if self.hoverEvent else None
+        # 吸附到事件时，十字线也要站到事件真实时刻上（小数分钟），
+        # 和节点对齐；空白处还是整分钟断点
+        minute = self.__minuteOf(event) if event is not None else self.hover
 
         if minute < 0:
             return
@@ -671,50 +715,54 @@ class ReviewChart(QWidget):
                             Qt.DashLine))
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
         painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-        painter.setBrush(QColor(color('brand')))
-        painter.drawEllipse(QPointF(x, y), 4, 4)
 
-        line1 = (f'{self.__clock(minute)} · '
-                 f'蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k')
-        line2 = f'领先 {delta / 1000:+.1f}k'
-        event = self.__eventById(self.hoverEvent)
-        line3 = ''
+        if event is None:
+            # 空白处沿用老版的整分钟断点；吸附时节点已由 __drawEventNodes
+            # 放大成环，不再叠一个旧断点圆
+            painter.setBrush(QColor(color('brand')))
+            painter.drawEllipse(QPointF(x, y), 4, 4)
 
-        if event:
-            hours = event.get('t')
-            clock = formatClock(hours) if hours else self.__clock(minute)
-            line3 = f"{clock} {event.get('text') or ''}"
+        clock = (formatClock(event.get('t')) if event and event.get('t')
+                 else self.__clock(minute))
+        lead = sideColor('blue') if delta >= 0 else sideColor('red')
+        lines = []
 
-        painter.setFont(fontObject(10))
-        width1 = painter.fontMetrics().width(line1)
-        width3 = painter.fontMetrics().width(line3)
-        painter.setFont(_mono(9))
-        width2 = painter.fontMetrics().width(line2)
-        width = max(width1, width2, width3) + 24
+        if event is not None:
+            lines.append((f"{clock} {event.get('text') or ''}", fontObject(10),
+                          sideColor(event.get('side') or 'blue')))
+            lines.append((f'蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
+                          _mono(9), color('textSub')))
+            lines.append((f'领先 {delta / 1000:+.1f}k', _mono(9), lead))
+        else:
+            lines.append((f'{clock} · 蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k',
+                          fontObject(10), color('text')))
+            lines.append((f'领先 {delta / 1000:+.1f}k', _mono(9), lead))
+
+        width = 0
+
+        for text, font, _tone in lines:
+            painter.setFont(font)
+            width = max(width, painter.fontMetrics().width(text))
+
+        width += 24
         tx = x + 16
 
         if tx + width > plot.right() - 4:
             tx = x - width - 16
 
-        height = 66 if line3 else 48
+        height = 18 * len(lines) + 12
         box = QRectF(tx, plot.top() + 8, width, height)
         painter.setPen(QPen(QColor(color('line')), 1))
         painter.setBrush(QColor(color('bgCard')))
         painter.drawRoundedRect(box, 8, 8)
-        painter.setFont(fontObject(10))
-        painter.setPen(QColor(color('text')))
-        painter.drawText(QRectF(box.left() + 12, box.top() + 6, width - 24, 16),
-                         Qt.AlignLeft | Qt.AlignVCenter, line1)
-        painter.setFont(_mono(9))
-        painter.setPen(QColor(sideColor('blue') if delta >= 0 else sideColor('red')))
-        painter.drawText(QRectF(box.left() + 12, box.top() + 24, width - 24, 16),
-                         Qt.AlignLeft | Qt.AlignVCenter, line2)
 
-        if line3:
-            painter.setFont(fontObject(10))
-            painter.setPen(QColor(sideColor(event.get('side') or 'blue')))
-            painter.drawText(QRectF(box.left() + 12, box.top() + 44, width - 24, 16),
-                             Qt.AlignLeft | Qt.AlignVCenter, line3)
+        for index, (text, font, tone) in enumerate(lines):
+            painter.setFont(font)
+            painter.setPen(QColor(tone))
+            painter.drawText(
+                QRectF(box.left() + 12, box.top() + 6 + index * 18,
+                       width - 24, 16),
+                Qt.AlignLeft | Qt.AlignVCenter, text)
 
     def __drawHeader(self, painter):
         title = dict(SERIES)[self.series]

@@ -1650,7 +1650,8 @@ class ReviewInterface(SeraphineInterface):
 
         for event in events:
             if event.get('id') == eventId:
-                self.chart.setSelection(int(event.get('minute') or 0))
+                # 竖线落在事件真实时刻上，而不是整分钟刻度
+                self.chart.selectEvent(eventId)
                 self.__highlightParticipants(event)
                 self.__focusMap(event)
                 break
@@ -1679,7 +1680,7 @@ class ReviewInterface(SeraphineInterface):
         """曲线/地图选中：卡片亮起来并滚到中间"""
         for event in (self.__review.get('events') or []):
             if event.get('id') == eventId:
-                self.chart.setSelection(int(event.get('minute') or 0))
+                self.chart.selectEvent(eventId)
                 self.__highlightParticipants(event)
                 self.__focusMap(event)
                 break

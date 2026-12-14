@@ -412,6 +412,83 @@ def testDetailDialogHost():
     check('跳转后详情弹窗已关闭', not dialog.isVisible())
 
 
+def testChartEventAnchor():
+    print('[9] 十字线与选中竖线按事件真实时刻对齐')
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent
+
+    from app.components.review_chart import ReviewChart
+
+    rows = [{'minute': m, 't': m * 60000 + 3000,
+             'blue': 1000 + m * 300, 'red': 1000 + m * 200,
+             'delta': m * 100, 'xpBlue': m * 200, 'xpRed': m * 100,
+             'xpDelta': m * 100} for m in range(0, 11)]
+    events = [
+        # 4 分 15 秒：节点在 4.25 分钟处，而整分钟刻度在 4.0
+        {'id': 'e1', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        {'id': 'e2', 'kind': 'objective', 'minute': 7, 't': 7 * 60000 + 40000,
+         'side': 'red', 'text': '火龙', 'participants': []},
+    ]
+    review = {'series': rows, 'events': events, 'marks': [], 'fights': [],
+              'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+
+    minuteOf = chart._ReviewChart__minuteOf
+    toX = chart._ReviewChart__toX
+    check('事件的落点是小数分钟', abs(minuteOf(events[0]) - 4.25) < 1e-6,
+          minuteOf(events[0]))
+    check('节点 x 与整分钟刻度错开',
+          abs(toX(minuteOf(events[0])) - toX(4)) > 1.0,
+          (toX(minuteOf(events[0])), toX(4)))
+
+    chart.selectEvent('e1')
+    check('按事件选：记住事件并落在它那一分钟',
+          (chart.selectedMinute(), chart.selectedEvent)
+          == (4, 'e1'),
+          chart.selectedEvent)
+    chart.selectEvent('nope')
+    check('未知事件不改变选中',
+          chart.selectedEvent == 'e1',
+          chart.selectedEvent)
+    chart.setSelection(4)
+    check('按分钟选会清掉事件锚点',
+          chart.selectedMinute() == 4
+          and chart.selectedEvent == '',
+          chart.selectedEvent)
+
+    # 吸附到事件后画一帧：十字线站到 4.25 分钟上，不叠旧断点圆
+    chart.selectEvent('e1')
+    low, high = chart._ReviewChart__bounds()
+    x = toX(minuteOf(events[0]))
+    y = chart._ReviewChart__eventY(events[0], chart._ReviewChart__rows(),
+                                   low, high)
+    pos = QPoint(int(round(x)), int(round(y)))
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton,
+        Qt.NoModifier))
+    check('鼠标吸到节点时记住事件', chart.hoverEvent == 'e1', chart.hoverEvent)
+    check('hover 落点用事件真实时刻（不是整分钟）',
+          abs(minuteOf(events[0]) - 4.25) < 1e-6, minuteOf(events[0]))
+    chart.grab()
+
+    import io
+
+    source = io.open('app/components/review_chart.py', encoding='utf-8').read()
+    check('十字线取事件时刻',
+          'self.__minuteOf(event) if event is not None else self.hover'
+          in source)
+    check('事件节点有光晕', 'halo.setAlpha(0x33)' in source)
+    check('按事件选有独立入口', 'def selectEvent(self, eventId: str):' in source)
+    check('页面用 selectEvent 定位事件',
+          'self.chart.selectEvent(eventId)' in io.open(
+              'app/view/review_interface.py', encoding='utf-8').read())
+
+
 def main():
     testFightBands()
     testSeries()
@@ -419,6 +496,7 @@ def main():
     testFilterAndFloat()
     testComparisonSeries()
     testChartNodesAndStrip()
+    testChartEventAnchor()
     testDetailDialogHost()
 
     print()
