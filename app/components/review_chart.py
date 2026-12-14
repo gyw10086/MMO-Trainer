@@ -13,6 +13,7 @@ from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import QWidget
 
 from app.common.design_tokens import color, fontObject, sideColor, withAlpha
+from app.lol.review import formatClock
 
 SERIES = (
     ('diff', '经济差'),
@@ -83,6 +84,8 @@ class ReviewChart(QWidget):
 
     hovered = pyqtSignal(int)
     picked = pyqtSignal(int)
+    # 点上/划过某个事件节点（击杀或目标）：点它直接定位到这条事件
+    eventPicked = pyqtSignal(str)
 
     MARGIN_LEFT = 66
     MARGIN_TOP = 62
@@ -95,9 +98,13 @@ class ReviewChart(QWidget):
         self.review = {}
         # 过滤后的数据（只看某人 / 某一组对位）：None 表示看全量
         self.filtered = None
+        # 过滤后换成「所选玩家的对位/个人曲线」：None 表示仍用全队
+        self.compare = None
+        self.scope = ''
         self.series = 'diff'
         self.selected = -1
         self.hover = -1
+        self.hoverEvent = ''
         self.setMouseTracking(True)
         self.setMinimumHeight(260)
         self.setCursor(Qt.PointingHandCursor)
@@ -106,23 +113,31 @@ class ReviewChart(QWidget):
     def setReview(self, review):
         self.review = review or {}
         self.filtered = None
-        rows = self.review.get('series') or []
+        self.compare = None
+        self.scope = ''
+        self.hoverEvent = ''
         # 默认不选中：一进页面就把第 0 分钟标亮，胶囊会压住 y 轴最下面那个刻度
         self.selected = -1
         self.update()
 
-    def setFiltered(self, events=None, marks=None, fights=None):
+    def setFiltered(self, events=None, marks=None, fights=None,
+                    series=None, caption=''):
         """切换「只看谁」：传 None 恢复全量
 
-        曲线本身（经济差/总经济）是整局的，不随人变；变的是标记、刻度、
-        团战带这些跟「事件」走的图层。
+        过滤时不只是把事件滤一遍，曲线本身也换成这几个人的数据
+        （`series`：逐人的经济/经验差），这样曲线和事件条说的是同一批人；
+        没给 `series`（例如分路判不出来）就仍画全队，靠 `caption` 说明。
         """
         if events is None and marks is None and fights is None:
             self.filtered = None
+            self.compare = None
+            self.scope = ''
         else:
             self.filtered = {'events': events or [],
                              'marks': marks or [],
                              'fights': fights or []}
+            self.compare = series
+            self.scope = caption or ''
 
         self.update()
 
@@ -168,6 +183,9 @@ class ReviewChart(QWidget):
 
     # ------------------------------------------------------------------ 坐标
     def __rows(self):
+        if self.compare is not None:
+            return self.compare
+
         return self.review.get('series') or []
 
     def __duration(self) -> int:
@@ -219,7 +237,9 @@ class ReviewChart(QWidget):
 
         key = 'delta' if self.series == 'diff' else 'xpDelta'
         peak = max(abs(row.get(key) or 0) for row in rows)
-        bound = max(2000, (int(peak / 2000) + 1) * 2000)
+        # 对位曲线通常只有几百到几千，2000 一档会把它压在中线附近
+        step = 500 if self.compare is not None else 2000
+        bound = max(step, (int(peak / step) + 1) * step)
         return -bound, bound
 
     def __toY(self, value, low, high) -> float:
@@ -245,6 +265,7 @@ class ReviewChart(QWidget):
         self.__drawKillTicks(painter, plot)
         self.__drawMarks(painter, plot)
         self.__drawFights(painter, plot)
+        self.__drawEventNodes(painter, plot, low, high)
         self.__drawSelection(painter, plot, low, high)
         self.__drawHover(painter, plot, low, high)
         self.__drawHeader(painter)
@@ -426,6 +447,93 @@ class ReviewChart(QWidget):
                                 Qt.SolidLine, Qt.RoundCap))
             painter.drawLine(QPointF(x, base), QPointF(x, base - 9))
 
+    def __eventY(self, event, rows, low, high):
+        minute = self.__minuteOf(event)
+        side = event.get('side') or 'blue'
+
+        if self.series == 'gold':
+            value = _value(rows, minute, 'blue' if side == 'blue' else 'red')
+        elif self.series == 'xp':
+            value = _value(rows, minute, 'xpDelta')
+        else:
+            value = _value(rows, minute, 'delta')
+
+        return self.__toY(value, low, high)
+
+    def __drawEventNodes(self, painter, plot, low, high):
+        """把击杀与资源点画在曲线上：不只靠顶部胶囊和底部刻度
+
+        「点」本身是命中目标，所以画得克制些 —— 击杀小实点、目标空心环，
+        悬停/选中的那个才放大描边。
+        """
+        rows = self.__rows()
+
+        if not rows:
+            return
+
+        for event in self.__events():
+            if event.get('kind') not in ('kill', 'objective'):
+                continue
+
+            x = self.__toX(self.__minuteOf(event))
+
+            if x < plot.left() - 1 or x > plot.right() + 1:
+                continue
+
+            y = self.__eventY(event, rows, low, high)
+            point = QPointF(x, y)
+            tone = QColor(sideColor(event.get('side') or 'blue'))
+            active = event.get('id') == self.hoverEvent
+
+            if event.get('kind') == 'kill':
+                if active:
+                    painter.setPen(QPen(tone, 1.6))
+                    painter.setBrush(QColor(color('bgCard')))
+                    painter.drawEllipse(point, 4.6, 4.6)
+                else:
+                    tone.setAlpha(0xC8)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(tone)
+                    painter.drawEllipse(point, 2.4, 2.4)
+            else:
+                tone.setAlpha(0xE0)
+                painter.setPen(QPen(tone, 1.4 if not active else 2.2))
+                painter.setBrush(QColor(color('bgCard')))
+                painter.drawEllipse(point, 4.2 if not active else 5.6,
+                                    4.2 if not active else 5.6)
+
+    def __eventAt(self, pos):
+        """离光标最近的可点节点（横向 10px 内），没命中返回 None"""
+        rows = self.__rows()
+
+        if not rows:
+            return None
+
+        low, high = self.__bounds()
+        best = None
+        bestScore = 1e9
+
+        for event in self.__events():
+            if event.get('kind') not in ('kill', 'objective'):
+                continue
+
+            x = self.__toX(self.__minuteOf(event))
+            y = self.__eventY(event, rows, low, high)
+            dx = abs(pos.x() - x)
+            dy = abs(pos.y() - y)
+
+            if dx > 10 or dy > 12:
+                continue
+
+            # 目标点比击杀点更大、更值得点：同距离下优先目标
+            score = dx * dx + dy * dy + (4 if event.get('kind') == 'kill' else 0)
+
+            if score < bestScore:
+                bestScore = score
+                best = event
+
+        return best
+
     def __drawSelection(self, painter, plot, low, high):
         minute = self.selected
 
@@ -461,6 +569,13 @@ class ReviewChart(QWidget):
         value = _value(self.__rows(), minute, key)
         return value, f"{minute}' {value / 1000:+.1f}k"
 
+    def __eventById(self, eventId):
+        for event in self.__events():
+            if event.get('id') == eventId:
+                return event
+
+        return None
+
     def __drawHover(self, painter, plot, low, high):
         minute = self.hover
 
@@ -494,18 +609,27 @@ class ReviewChart(QWidget):
 
         line1 = f'{minute} 分钟 · 蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k'
         line2 = f'领先 {delta / 1000:+.1f}k'
+        event = self.__eventById(self.hoverEvent)
+        line3 = ''
+
+        if event:
+            hours = event.get('t')
+            clock = formatClock(hours) if hours else f"{event.get('minute', minute)}′"
+            line3 = f"{clock} {event.get('text') or ''}"
 
         painter.setFont(fontObject(10))
         width1 = painter.fontMetrics().width(line1)
+        width3 = painter.fontMetrics().width(line3)
         painter.setFont(_mono(9))
         width2 = painter.fontMetrics().width(line2)
-        width = max(width1, width2) + 24
+        width = max(width1, width2, width3) + 24
         tx = x + 16
 
         if tx + width > plot.right() - 4:
             tx = x - width - 16
 
-        box = QRectF(tx, plot.top() + 8, width, 48)
+        height = 66 if line3 else 48
+        box = QRectF(tx, plot.top() + 8, width, height)
         painter.setPen(QPen(QColor(color('line')), 1))
         painter.setBrush(QColor(color('bgCard')))
         painter.drawRoundedRect(box, 8, 8)
@@ -515,8 +639,14 @@ class ReviewChart(QWidget):
                          Qt.AlignLeft | Qt.AlignVCenter, line1)
         painter.setFont(_mono(9))
         painter.setPen(QColor(sideColor('blue') if delta >= 0 else sideColor('red')))
-        painter.drawText(QRectF(box.left() + 12, box.top() + 26, width - 24, 16),
+        painter.drawText(QRectF(box.left() + 12, box.top() + 24, width - 24, 16),
                          Qt.AlignLeft | Qt.AlignVCenter, line2)
+
+        if line3:
+            painter.setFont(fontObject(10))
+            painter.setPen(QColor(sideColor(event.get('side') or 'blue')))
+            painter.drawText(QRectF(box.left() + 12, box.top() + 44, width - 24, 16),
+                             Qt.AlignLeft | Qt.AlignVCenter, line3)
 
     def __drawHeader(self, painter):
         title = dict(SERIES)[self.series]
@@ -529,23 +659,42 @@ class ReviewChart(QWidget):
 
         hint = ('零轴上方是蓝方领先，下方是红方领先' if self.series != 'gold'
                 else '两队总经济，间距就是这局的差距')
+
+        if self.scope:
+            hint = f'{self.scope} · {hint}'
+
         painter.drawText(QRectF(self.MARGIN_LEFT + 56, 6, 420, 18),
                          Qt.AlignLeft | Qt.AlignVCenter, hint)
 
     # ------------------------------------------------------------------ 交互
     def mouseMoveEvent(self, event):
         minute = self.__minuteAt(event.pos().x())
+        hit = self.__eventAt(event.pos())
+        self.hoverEvent = hit.get('id') if hit else ''
+
+        if hit:
+            minute = int(hit.get('minute') or 0)
+
         self.setHoverMinute(minute)
         self.hovered.emit(minute)
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
+        self.hoverEvent = ''
         self.setHoverMinute(-1)
         self.hovered.emit(-1)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
+            return
+
+        hit = self.__eventAt(event.pos())
+
+        if hit:
+            # 点中节点 -> 定位到这条事件（卡片/表格/地图一起跟）
+            self.setSelection(int(hit.get('minute') or 0))
+            self.eventPicked.emit(hit.get('id') or '')
             return
 
         minute = self.__minuteAt(event.pos().x())

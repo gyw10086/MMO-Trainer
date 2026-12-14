@@ -594,6 +594,83 @@ class PlayerSwitchPopup(QFrame):
         self.searchRequested.emit(text)
 
 
+def comparisonSeries(review, targets, lanes=(), focusName=''):
+    """过滤后坐标系换数据：看哪几个人，就画那几个人的经济/经验
+
+    选「对位」或「只看某人」时，把这几个人的同分路对手也算进来，
+    画的是对位两人的差（打野 vs 打野），而不是继续看两队总量 ——
+    否则曲线是整局全队、事件条却是过滤后的，两个东西对不上。
+    返回 `(series, caption)`；拼不出曲线时 `series` 是 None。
+    """
+    rows = (review.get('blue') or []) + (review.get('red') or [])
+    targeted = [row for row in rows if row.get('puuid') in targets]
+
+    if not targeted:
+        return None, ''
+
+    positions = {row.get('position') for row in targeted
+                 if row.get('position')}
+
+    if positions:
+        picked = [row for row in rows if row.get('position') in positions]
+        if lanes:
+            names = '、'.join(title for title, lane in LANES
+                              if lane in positions)
+            caption = f'{names}对位'
+        else:
+            name = focusName or '某人'
+            title = next((title for title, lane in LANES
+                          if lane in positions), '')
+            caption = f'{name} · {title}对位' if title else f'{name} · 对位'
+    else:
+        picked = targeted
+        caption = focusName or '所选玩家'
+
+    blue = [row.get('participantId') for row in picked
+            if row.get('teamId') == 100]
+    red = [row.get('participantId') for row in picked
+           if row.get('teamId') == 200]
+    frames = review.get('playerSeries') or {}
+
+    # 只有一边（分路没判出来，找不到对手）就不换曲线了：一条线没有「差」
+    if not blue or not red or not frames:
+        return None, ''
+
+    def load(pid):
+        return {point['minute']: point for point in frames.get(pid) or []}
+
+    blueTracks = [load(pid) for pid in blue]
+    redTracks = [load(pid) for pid in red]
+    minutes = sorted({minute for track in blueTracks + redTracks
+                      for minute in track})
+
+    if not minutes:
+        return None, ''
+
+    result = []
+
+    for minute in minutes:
+        blueGold = sum((track.get(minute) or {}).get('gold') or 0
+                       for track in blueTracks)
+        redGold = sum((track.get(minute) or {}).get('gold') or 0
+                      for track in redTracks)
+        blueXp = sum((track.get(minute) or {}).get('xp') or 0
+                     for track in blueTracks)
+        redXp = sum((track.get(minute) or {}).get('xp') or 0
+                    for track in redTracks)
+        result.append({
+            'minute': minute,
+            'blue': blueGold,
+            'red': redGold,
+            'delta': blueGold - redGold,
+            'xpBlue': blueXp,
+            'xpRed': redXp,
+            'xpDelta': blueXp - redXp,
+        })
+
+    return result, caption
+
+
 class ReviewInterface(SeraphineInterface):
     """赛后复盘页"""
 
@@ -826,6 +903,7 @@ class ReviewInterface(SeraphineInterface):
         self.chart.setMinimumHeight(320)
         self.chart.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.chart.picked.connect(self.__onPickMinute)
+        self.chart.eventPicked.connect(self.__syncSelection)
         chartLayout.addWidget(self.chart, 1)
         rightLayout.addWidget(chartBox, 1)
 
@@ -994,7 +1072,11 @@ class ReviewInterface(SeraphineInterface):
         rows = ((self.__review or {}).get('blue') or []) + \
                ((self.__review or {}).get('red') or [])
         return {row.get('puuid') for row in rows
-                if row.get('puuid') and (row.get('lane') or '') in self.__lanes}
+                if row.get('puuid')
+                and (row.get('position') or row.get('lane') or '') in self.__lanes}
+
+    def __comparisonSeries(self, review, targets):
+        return comparisonSeries(review, targets, self.__lanes, self.__focusName)
 
     @staticmethod
     def __touched(event):
@@ -1041,11 +1123,18 @@ class ReviewInterface(SeraphineInterface):
         kills = [{'minute': event.get('minute')}
                  for event in filtered if event.get('kind') == 'kill']
         fights = fightBands(kills) if kills else []
+        series, caption = self.__comparisonSeries(review, targets)
 
-        self.chart.setFiltered(filtered, marks, fights)
-        self.strip.setData(filtered, players)
+        self.chart.setFiltered(filtered, marks, fights,
+                               series=series, caption=caption)
+        # 事件条保留全部卡片，只有命中的亮着：全删掉的话，坐标轴上点到的
+        # 事件不在条里，联动就断了；变灰但还在，点它照样能看详情
+        keep = {event.get('id') for event in filtered}
+        self.strip.setData(events, players, focus=keep)
         self.minimapWindow.setData(filtered, players)
-        self.filterHint.setText(f'过滤后 {len(filtered)} 条事件')
+        self.filterHint.setText(
+            f'{caption} · {len(filtered)} 条事件' if caption
+            else f'过滤后 {len(filtered)} 条事件')
         self.__filteredEvents = filtered
 
     # ------------------------------------------------------------------ 切换人
@@ -1541,7 +1630,8 @@ class ReviewInterface(SeraphineInterface):
         self.__syncButtons()
 
     def __onPickEvent(self, eventId):
-        events = self.__filteredEvents or (self.__review.get('events') or [])
+        # 灰掉的事件也允许点开看详情（只是不在当前过滤里），所以这里找全量
+        events = self.__review.get('events') or []
         # 卡片自己也要亮起来；从曲线/地图过来的选中要把卡片滚到正中，
         # 用户自己点卡片时则一动不动（否则点哪张哪张跑位）
         self.strip.setSelection(eventId, center=False)
@@ -1555,7 +1645,7 @@ class ReviewInterface(SeraphineInterface):
 
     def __syncSelection(self, eventId):
         """曲线/地图选中：卡片亮起来并滚到中间"""
-        for event in (self.__filteredEvents or []):
+        for event in (self.__review.get('events') or []):
             if event.get('id') == eventId:
                 self.chart.setSelection(int(event.get('minute') or 0))
                 self.__highlightParticipants(event)
@@ -1569,7 +1659,9 @@ class ReviewInterface(SeraphineInterface):
         if minute < 0:
             return
 
-        events = self.__review.get('events') or []
+        # 过滤生效时曲线画的是这几个人，点击也只能命中过滤后的事件
+        events = (self.__filteredEvents if self.__filterPuuids()
+                  else self.__review.get('events')) or []
         same = [e for e in events if int(e.get('minute') or 0) == minute]
 
         if not same:

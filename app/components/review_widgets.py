@@ -13,9 +13,9 @@ import os
 from PyQt5.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
                           QRectF, Qt, pyqtSignal)
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
-from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
-                             QScrollArea, QSizePolicy, QStackedWidget,
-                             QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout,
+                             QLabel, QPushButton, QScrollArea, QSizePolicy,
+                             QStackedWidget, QVBoxLayout, QWidget)
 
 from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.logger import logger
@@ -639,6 +639,19 @@ class EventCard(QFrame):
 
         return '\n'.join(lines)
 
+    def setDimmed(self, dimmed: bool):
+        """过滤掉的卡片只变灰、不移除：位置还在，点得动，只是不抢眼
+
+        用透明度而不是改每个子标签的颜色 —— 卡里颜色有五套（阵营/文字/
+        边框），逐个改很容易漏。
+        """
+        if dimmed:
+            effect = QGraphicsOpacityEffect(self)
+            effect.setOpacity(0.38)
+            self.setGraphicsEffect(effect)
+        else:
+            self.setGraphicsEffect(None)
+
     def setSelected(self, selected: bool):
         self.__selected = selected
         self.__applyStyle()
@@ -756,11 +769,14 @@ class EventStrip(QScrollArea):
             if widget:
                 widget.deleteLater()
 
-    def setData(self, events, players):
+    def setData(self, events, players, focus=None):
         self.__clear()
 
         for event in events or []:
             card = EventCard(event, players, self.__body)
+            # focus = 当前过滤命中的事件 id 集合；None 表示不过滤，全部正常
+            if focus is not None:
+                card.setDimmed(event.get('id') not in focus)
             card.hovered.connect(self.hovered.emit)
             card.picked.connect(self.picked.emit)
             self.__layout.addWidget(card)

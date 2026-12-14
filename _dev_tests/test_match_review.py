@@ -373,6 +373,25 @@ def testKillMap():
     check('右上角那格归红方', edge['cells'][2]['red'] == 1, edge['cells'][2])
 
 
+def testMonsterNames():
+    """LCU 的龙种带 _DRAGON 后缀（EARTH_DRAGON），以前直接查表查不到 → 只显示「龙」"""
+    from app.lol.review import _monsterText
+
+    check('地龙', _monsterText({'monsterType': 'DRAGON',
+                                 'monsterSubType': 'EARTH_DRAGON'}) == '地龙',
+          _monsterText({'monsterType': 'DRAGON',
+                        'monsterSubType': 'EARTH_DRAGON'}))
+    check('海克斯龙', _monsterText({'monsterType': 'DRAGON',
+                                    'monsterSubType': 'HEXTECH_DRAGON'})
+          == '海克斯龙', '')
+    check('不带后缀的老数据仍认',
+          _monsterText({'monsterType': 'DRAGON',
+                        'monsterSubType': 'FIRE'}) == '火龙', '')
+    check('未知龙种回落为「龙」',
+          _monsterText({'monsterType': 'DRAGON',
+                        'monsterSubType': 'MYSTERY'}) == '龙', '')
+
+
 def main():
     print('== 时长与摊平 ==')
     testDuration()
@@ -380,6 +399,7 @@ def main():
     testShares()
     print('== 时间轴与节点 ==')
     testSeconds()
+    testMonsterNames()
     testTimeline()
     print('== 复盘整体 ==')
     testReview()

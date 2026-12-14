@@ -86,6 +86,20 @@ def mapPoint(x, y):
     return {'u': x / MAP_SPAN, 'v': 1.0 - y / MAP_SPAN}
 
 
+def _positionOf(participant) -> str:
+    """这一局的真实分路（TOP/JUNGLE/MIDDLE/BOTTOM/UTILITY）
+
+    `timeline.lane/role` 是 S5 时代字段，实测大量 NONE / 错标（红方辅助被标成
+    JUNGLE）。所以复用 `positions` 那套判路：惩戒=打野、辅助装=辅助、再退回
+    lane+role；不猜上单/中单。判定不了返回 ''。
+    """
+    try:
+        from app.lol.positions import resolveOne
+        return resolveOne(participant)
+    except Exception:
+        return ''
+
+
 def flattenParticipants(detail, durationSec: int = 0) -> list:
     """把 LCU 的结算 detail 摊平成「一行一个玩家」
 
@@ -116,6 +130,7 @@ def flattenParticipants(detail, durationSec: int = 0) -> list:
             'spell2Id': participant.get('spell2Id') or 0,
             'lane': lane.get('lane') or '',
             'role': lane.get('role') or '',
+            'position': _positionOf(participant),
             'puuid': player.get('puuid') or '',
             'name': player.get('gameName') or player.get('summonerName') or '',
             'tagLine': player.get('tagLine') or '',
@@ -235,7 +250,8 @@ def _monsterText(event) -> str:
     subType = event.get('monsterSubType') or ''
 
     if monster == 'DRAGON':
-        return DRAGON_NAMES.get(subType, '龙')
+        # LCU 的 monsterSubType 是「EARTH_DRAGON」这种，表里存的是「EARTH」
+        return DRAGON_NAMES.get(subType.replace('_DRAGON', ''), '龙')
 
     return MONSTER_NAMES.get(monster, '野怪')
 
@@ -328,10 +344,14 @@ def parseTimeline(timeline) -> dict:
     frames = (timeline or {}).get('frames') or []
 
     if not frames:
-        return {'series': [], 'marks': [], 'available': False}
+        return {'series': [], 'players': {}, 'marks': [],
+                'available': False}
 
     events = []
     series = []
+    # 逐人的每分钟经济/经验：过滤到「打野对位」「只看某人」时曲线要换成
+    # 这几个人的差，而不是继续画两队总量（帧里本来就有每个 pid 的数）
+    players = {}
 
     for frame in frames:
         events.extend(frame.get('events') or [])
@@ -349,6 +369,13 @@ def parseTimeline(timeline) -> dict:
 
             gold = state.get('totalGold') or 0
             xp = state.get('xp') or 0
+
+            if 1 <= participantId <= 10:
+                players.setdefault(participantId, []).append({
+                    'minute': int(round((frame.get('timestamp') or 0) / 60_000)),
+                    'gold': gold,
+                    'xp': xp,
+                })
 
             if 1 <= participantId <= 5:
                 blue += gold
@@ -467,6 +494,7 @@ def parseTimeline(timeline) -> dict:
 
     return {
         'series': series,
+        'players': players,
         'marks': marks,
         'kills': kills,
         'objectives': objectives,
@@ -609,6 +637,7 @@ def buildReview(detail, timeline, puuid='') -> dict:
             },
         },
         'series': parsed['series'],
+        'playerSeries': parsed.get('players') or {},
         'marks': parsed['marks'],
         'timelineAvailable': parsed['available'],
         'phases': phaseBuckets(parsed, parsed['series']),

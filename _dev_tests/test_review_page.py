@@ -174,6 +174,159 @@ def testFilterAndFloat():
           and "rect.x() - base.x()" in popup)
 
 
+def testComparisonSeries():
+    print('[5] 过滤后坐标系换数据')
+    from app.view.review_interface import comparisonSeries
+
+    review = {
+        'blue': [
+            {'puuid': 'bj', 'participantId': 2, 'teamId': 100,
+             'position': 'JUNGLE'},
+            {'puuid': 'bm', 'participantId': 3, 'teamId': 100,
+             'position': 'MIDDLE'},
+        ],
+        'red': [
+            {'puuid': 'rj', 'participantId': 7, 'teamId': 200,
+             'position': 'JUNGLE'},
+            {'puuid': 'rm', 'participantId': 8, 'teamId': 200,
+             'position': 'MIDDLE'},
+        ],
+        'playerSeries': {
+            2: [{'minute': 0, 'gold': 500, 'xp': 0},
+                {'minute': 1, 'gold': 900, 'xp': 700}],
+            7: [{'minute': 0, 'gold': 500, 'xp': 0},
+                {'minute': 1, 'gold': 800, 'xp': 600}],
+            3: [{'minute': 0, 'gold': 500, 'xp': 0},
+                {'minute': 1, 'gold': 1500, 'xp': 900}],
+            8: [{'minute': 0, 'gold': 500, 'xp': 0},
+                {'minute': 1, 'gold': 600, 'xp': 400}],
+        },
+    }
+
+    series, caption = comparisonSeries(review, {'bj'}, {'JUNGLE'})
+    check('对位标题是「打野对位」', caption == '打野对位', caption)
+    check('对位取双方打野，不是全队',
+          len(series or []) == 2 and series[1]['delta'] == 100
+          and series[1]['xpDelta'] == 100, series)
+    check('只看某人：带上同分路对手',
+          (lambda r: r[1]['delta'] == 100 and r[1]['xpDelta'] == 100)(
+              comparisonSeries(review, {'bj'}, (), '打野A')[0] or [{}]),
+          )
+    check('只看某人：标题带路线',
+          comparisonSeries(review, {'bj'}, (), '打野A')[1] == '打野A · 打野对位',
+          comparisonSeries(review, {'bj'}, (), '打野A')[1])
+    # 没有对面同分路（只有蓝方打野）→ 不换曲线
+    lone = dict(review, red=[
+        {'puuid': 'rm', 'participantId': 8, 'teamId': 200, 'position': 'MIDDLE'}])
+    series2, caption2 = comparisonSeries(lone, {'bj'}, {'JUNGLE'})
+    check('找不到对手就不换曲线',
+          series2 is None and caption2 == '', (series2, caption2))
+    check('没分路时算不出对位，不换曲线',
+          comparisonSeries(dict(review, blue=[{'puuid': 'x',
+                                               'participantId': 2,
+                                               'teamId': 100}],
+                                red=[{'puuid': 'y',
+                                      'participantId': 7,
+                                      'teamId': 200}]),
+                           {'x'}, (), 'X') == (None, ''), '')
+
+
+def testChartNodesAndStrip():
+    print('[6] 曲线事件节点与过滤变灰')
+    import io
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent
+
+    from app.components.review_chart import ReviewChart
+    from app.components.review_widgets import EventStrip
+
+    rows = [{'minute': m, 'blue': 1000 + m * 300, 'red': 1000 + m * 200,
+             'delta': m * 100, 'xpBlue': m * 200, 'xpRed': m * 100,
+             'xpDelta': m * 100} for m in range(0, 11)]
+    events = [
+        {'id': 'e1', 'kind': 'kill', 'minute': 4, 't': 240000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        {'id': 'e2', 'kind': 'objective', 'minute': 7, 't': 420000,
+         'side': 'red', 'text': '火龙', 'participants': []},
+    ]
+    review = {'series': rows, 'events': events, 'marks': [], 'fights': [],
+              'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+
+    picked = []
+    events_out = []
+    chart.picked.connect(picked.append)
+    chart.eventPicked.connect(events_out.append)
+
+    low, high = chart._ReviewChart__bounds()
+    ev = events[0]
+    x = chart._ReviewChart__toX(chart._ReviewChart__minuteOf(ev))
+    y = chart._ReviewChart__eventY(ev, chart._ReviewChart__rows(), low, high)
+    pos = QPoint(int(round(x)), int(round(y)))
+
+    move = QMouseEvent(QEvent.MouseMove, QPointF(pos), Qt.NoButton,
+                       Qt.NoButton, Qt.NoModifier)
+    QApplication.sendEvent(chart, move)
+    check('悬停节点会记住是哪一条', chart.hoverEvent == 'e1', chart.hoverEvent)
+
+    press = QMouseEvent(QEvent.MouseButtonPress, QPointF(pos),
+                        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(chart, press)
+    check('点节点发的是事件选中', events_out == ['e1'], events_out)
+    check('点节点同时选中那一分钟', chart.selectedMinute() == 4,
+          chart.selectedMinute())
+    check('不再退化成按分钟的 picked', picked == [], picked)
+
+    blank = QPoint(int(chart.width() - 60), int(chart.height() / 2))
+    press2 = QMouseEvent(QEvent.MouseButtonPress, QPointF(blank),
+                         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(chart, press2)
+    check('没点中节点仍按分钟选', len(picked) == 1, picked)
+
+    # 对位曲线：换成所选两人的数据，标题加前缀
+    compare = [dict(row, delta=row['delta'] - 500) for row in rows]
+    chart.setFiltered(events, [], [], series=compare, caption='打野对位')
+    check('过滤后曲线换成对位数据',
+          chart._ReviewChart__rows() is compare
+          and all(r['delta'] < 0 for r in
+                  [chart._ReviewChart__rows()[2]]),
+          '')
+    check('过滤后标题带对位说明', chart.scope == '打野对位', chart.scope)
+    chart.setFiltered(None, None, None)
+    check('清掉过滤恢复全队曲线',
+          chart._ReviewChart__rows() == rows and chart.compare is None
+          and chart.scope == '', '')
+
+    # 事件卡：过滤掉的变灰但还在、还能点
+    strip = EventStrip()
+    strip.setData(events, {}, focus={'e1'})
+    cards = strip._EventStrip__cards
+    check('事件卡全都在（不删）', len(cards) == 2, len(cards))
+    check('命中的不灰', cards['e1'].graphicsEffect() is None)
+    check('没命中的变灰', cards['e2'].graphicsEffect() is not None
+          and abs(cards['e2'].graphicsEffect().opacity() - 0.38) < 1e-6)
+    out = []
+    strip.picked.connect(out.append)
+    cards['e2'].picked.emit('e2')
+    check('灰掉的卡片仍能点开', out == ['e2'], out)
+
+    source = io.open(os.path.join(ROOT, 'app', 'view', 'review_interface.py'),
+                     encoding='utf-8').read()
+    check('过滤里给曲线传对位序列',
+          'comparisonSeries(review, targets' in source
+          and 'series=series, caption=caption' in source)
+    check('过滤里给卡片传 focus',
+          'setData(events, players, focus=keep)' in source)
+    check('曲线点击优先命中节点',
+          'chart.eventPicked.connect(self.__syncSelection)' in source)
+    check('过滤时曲线点击只看过滤后的事件',
+          'self.__filteredEvents if self.__filterPuuids()' in source)
+
+
 def testDetailDialogHost():
     """详情弹窗要能沿 parent 链找到宿主窗口
 
@@ -209,6 +362,8 @@ def main():
     testSeries()
     testEntryPoints()
     testFilterAndFloat()
+    testComparisonSeries()
+    testChartNodesAndStrip()
     testDetailDialogHost()
 
     print()
