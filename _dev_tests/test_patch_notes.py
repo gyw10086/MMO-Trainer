@@ -117,6 +117,43 @@ class ClassicModeCategoryTest(unittest.TestCase):
         classic = next(i for i in data['items'] if i.get('name') == '经典模式')
         self.assertEqual(classic['kind'], '经典模式')
 
+    def test_classic_title_names_the_hero_and_attribute(self):
+        """真实公告的形状：分类标题 + 英雄名 + 说明段落 + 基础属性 + 数值行。
+
+        只取上一行会把英雄名丢掉，拼出「经典模式：普攻弹体速度 1300 → 1600」，
+        读起来像经典模式自己改了个速度。标题必须说清是哪个英雄的哪项属性。
+        """
+        body = '''
+        <h3><strong>经典模式</strong></h3>
+        <blockquote><p>经典模式的最后一个版本将为表现不佳的厄加特带来一些增强。</p></blockquote>
+        <h4><em>英雄</em></h4>
+        <p><strong>厄加特</strong></p>
+        <blockquote><p>厄加特是团队最近发布的新阵容中，唯一在主要位置表现远低于预期的英雄。</p></blockquote>
+        <p><strong>基础属性<br />&nbsp;&nbsp;</strong>普攻弹体速度：1300 → 1600</p>
+        <h4><em>BUG修复</em></h4>
+        <p>修复了一个BUG，该BUG曾导致：亚托克斯的【黑暗之跃】在被定身时仍可施放。</p>
+        '''
+        classic = next(i for i in P._entries('26.24', '', '', body)
+                       if i['name'] == '经典模式')
+        self.assertIn('厄加特', classic['title'])
+        self.assertIn('基础属性', classic['title'])
+        self.assertIn('1300 → 1600', classic['title'])
+        self.assertTrue(classic['title'].startswith('经典模式：厄加特'))
+
+    def test_classic_skill_letters_stay_marked(self):
+        """`Q - 酸蚀猎手` 这种技能行也要把 Q 保留在标题里"""
+        body = '''
+        <h3><strong>经典模式</strong></h3>
+        <h4><em>英雄</em></h4>
+        <p><strong>厄加特</strong></p>
+        <p><strong>Q - 酸蚀猎手<br />&nbsp;&nbsp;</strong>冷却时间：8 → 6</p>
+        '''
+        classic = next(i for i in P._entries('26.24', '', '', body)
+                       if i['name'] == '经典模式')
+        self.assertIn('厄加特', classic['title'])
+        self.assertIn('Q', classic['title'])
+        self.assertIn('8 → 6', classic['title'])
+
     def test_refresh_script_uses_the_same_category(self):
         import importlib.util
 

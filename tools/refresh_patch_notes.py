@@ -178,6 +178,25 @@ def _brief(text: str, limit: int = 30) -> str:
     return text if len(text) <= limit else text[:limit] + '…'
 
 
+def _whoBefore(lines: list, index: int) -> str:
+    """数值行所属的对象名（英雄 / 强化符文 / 装备）
+
+    系统分区里分类标题（`英雄`）和数值行之间还会夹一段策划说明、以及一行
+    技能名（`基础属性` / `Q - ...`），只看上一行会把名字丢成空 —— 实测
+    「经典模式」会写成「经典模式：普攻弹体速度 1300 → 1600」，读起来像
+    模式本身被改了。这里往回找最近一个短名字，碰到分类标题或上一条改动就停。
+    """
+    for back in range(index - 1, max(-1, index - 6), -1):
+        prev = lines[back]
+        if prev in _CATEGORY or '→' in prev:
+            break
+        if _SKILL.match(prev) and len(prev) <= 30:
+            continue
+        if 2 <= len(prev) <= 12 and not re.search(r'[，。！？；：]', prev):
+            return prev
+    return ''
+
+
 def _systemEntry(section: str, rest: str) -> dict:
     lines = _lines(rest)
     lines = [line for line in lines if line and line != section]
@@ -193,14 +212,17 @@ def _systemEntry(section: str, rest: str) -> dict:
         if not pair:
             continue
 
-        who = ''
+        who = _whoBefore(lines, index)
+        skill = ''
         if index:
             prev = lines[index - 1]
-            if 2 <= len(prev) <= 10 and prev not in _CATEGORY and not _SKILL.match(prev):
-                who = prev
+            if _SKILL.match(prev) and len(prev) <= 30:
+                skill = prev
 
         attr = _attr(line).split(' ')[-1]
-        title = f'{label}：{who} {attr} {pair}' if who else f'{label}：{attr} {pair}'
+        mark = _skillMark(skill)
+        parts = [part for part in (who, mark, attr, pair) if part]
+        title = f'{label}：{" ".join(parts)}'
         return {
             'kind': _KIND_SYSTEM,
             'name': label,
