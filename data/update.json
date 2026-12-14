@@ -1,16 +1,16 @@
 {
-  "version": "2.5.2",
-  "published": "2026-12-14",
-  "notes": "## 本次更新\n\n- [修复] **对局详情里的「复盘」点了没反应**：弹窗自己是顶层窗口，找宿主窗口时拿到的是它自己，取不到跳转方法就静默返回了。改成沿父链往上找主窗口，点完先关弹窗再跳复盘页并定位到这一局\n- [修复] **自动更新的第三条来源**：更新清单里除了 jsDelivr 和 raw，再加一条 GitHub Release 资产直链 —— jsDelivr 有时把整包 302 到 raw，而 raw 在部分网络下解析不了，两个都挂时还有它可用\n- [优化] 回归用例补两条：详情弹窗必须能沿父链找到宿主窗口；候选下载地址里必须含 Release 直链",
+  "version": "2.5.3",
+  "published": "2026-12-15",
+  "notes": "## 本次更新\n\n- [新增] **复盘曲线可以缩放**：Ctrl + 滚轮或右上角按钮缩放（50%~400%），按住拖动平移，双击复位；滚轮直接缩放，事件条支持按住拖动横向滚动并带惯性\n- [新增] **曲线上的事件节点**：击杀画实心点、龙 / 先锋 / 塔 / 水晶画空心环；悬停浮窗显示到秒的时间与参与玩家，十字线和选中竖线都落在事件真实时刻\n- [新增] **过滤后坐标系换数据**：只看某人或选对位后，坐标系切到该玩家 / 对位的经济或经验曲线，不再只是一条整局曲线；事件条里无关的卡片变灰但仍可点\n- [新增] **同一处多条事件分开显示**：同一像素列叠了多条事件时各自画一个框，点击或滚轮可以轮着选\n- [新增] **十人表分路说明**：战绩总览每一行名字下面标出分路；复盘十人表分路改用 SGP 官方 teamPosition，修正同一队出现两个中单的问题\n- [修复] **复盘筛选与联动**：悬停事件节点时曲线、小地图与事件卡三处同步高亮；点在节点右半边仍选中看到的那条；顶部胶囊点到自己对应的事件；外链选择不再误清悬停游标\n- [修复] **红蓝阵营区分**：复盘十人表的蓝方 / 红方组头与每行左侧色条按阵营上色\n- [修复] **切换查看的人**：切换弹层选完后自动收起；「回到某人的复盘」与刷新逻辑保留\n- [修复] **经典模式改动公告**：条目带上英雄名与技能（如「经典模式：厄加特 基础属性 普攻弹体速度 1300 → 1600」），不再看起来像改了模式本身\n- [优化] **生涯近 20 场胜负序列**：改成轨道里的分段条，悬停能看出是哪一场",
   "url": "https://github.com/gyw10086/MMO-Trainer",
   "assets": [
     {
-      "name": "MMO-Trainer-2.5.2.zip",
-      "size": 9634014,
-      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.5.2.zip",
+      "name": "MMO-Trainer-2.5.3.zip",
+      "size": 9648882,
+      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.5.3.zip",
       "mirrors": [
-        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.5.2.zip",
-        "https://github.com/gyw10086/MMO-Trainer/releases/download/v2.5.2/MMO-Trainer-2.5.2.zip"
+        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.5.3.zip",
+        "https://github.com/gyw10086/MMO-Trainer/releases/download/v2.5.3/MMO-Trainer-2.5.3.zip"
       ]
     }
   ]
