@@ -579,9 +579,137 @@ def testChartOverlapCycle():
 
     source = io.open('app/components/review_chart.py', encoding='utf-8').read()
     check('有重叠轮换实现', 'def __stepEvent(self, event, step):' in source)
-    check('图表不再截滚轮', 'def wheelEvent(self, event):' not in source)
+    check('滚轮只截 Ctrl 缩放，普通滚轮交回页面',
+          'Qt.ControlModifier' in source
+          and 'super().wheelEvent(event)' in source)
     check('同处多条各画一个框', 'for lines in cards:' in source)
     check('吸附只看横坐标', 'dx = abs(pos.x() - x)' in source)
+
+
+def testChartZoom():
+    print('[12] 折线图缩放与拖动：Ctrl+滚轮放大、拖动平移、双击复位、同秒才合并')
+
+    from PyQt5.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt5.QtGui import QMouseEvent, QWheelEvent
+
+    from app.components.review_chart import ReviewChart
+
+    rows = [{'minute': m, 't': m * 60000 + 3000,
+             'blue': 1000 + m * 300, 'red': 1000 + m * 200,
+             'delta': m * 100, 'xpBlue': m * 200, 'xpRed': m * 100,
+             'xpDelta': m * 100} for m in range(0, 11)]
+    events = [
+        {'id': 'e1', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15000,
+         'side': 'blue', 'text': 'A → B', 'participants': []},
+        # 同一秒里的第二条：提示框要合并
+        {'id': 'e2', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 15600,
+         'side': 'red', 'text': 'C → D', 'participants': []},
+        # 只差 1 秒的另一条：不再合并，靠放大分开
+        {'id': 'e3', 'kind': 'kill', 'minute': 4, 't': 4 * 60000 + 16900,
+         'side': 'blue', 'text': 'E → F', 'participants': []},
+    ]
+    review = {'series': rows, 'events': events, 'marks': [], 'fights': [],
+              'minutes': 10, 'playerSeries': {}}
+
+    chart = ReviewChart()
+    chart.resize(760, 380)
+    chart.setReview(review)
+    plot = chart._ReviewChart__plot()
+
+    start, end = chart.viewRange()
+    check('初始是完整范围', chart.zoomLevel() == 1.0
+          and start == 0.0 and end >= 10.0, chart.viewRange())
+    check('同秒两条合并', len(chart._ReviewChart__stackEvents(events[0])) == 2)
+    check('不同秒不合并', len(chart._ReviewChart__stackEvents(events[2])) == 1)
+
+    mid = QPoint(int(plot.center().x()), int(plot.center().y()))
+
+    def ctrl_wheel(delta):
+        wheel = QWheelEvent(QPointF(mid), QPointF(mid), QPoint(0, 0),
+                            QPoint(0, delta), Qt.NoButton,
+                            Qt.ControlModifier, Qt.NoScrollPhase, False)
+        QApplication.sendEvent(chart, wheel)
+
+    def plain_wheel():
+        wheel = QWheelEvent(QPointF(mid), QPointF(mid), QPoint(0, 0),
+                            QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                            Qt.NoScrollPhase, False)
+        QApplication.sendEvent(chart, wheel)
+
+    def click(point):
+        QApplication.sendEvent(chart, QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(point), Qt.LeftButton,
+            Qt.LeftButton, Qt.NoModifier))
+        QApplication.sendEvent(chart, QMouseEvent(
+            QEvent.MouseButtonRelease, QPointF(point), Qt.LeftButton,
+            Qt.NoButton, Qt.NoModifier))
+
+    plain_wheel()
+    check('普通滚轮不缩放', chart.zoomLevel() == 1.0, chart.zoomLevel())
+    ctrl_wheel(120)
+    check('Ctrl+滚轮放大', chart.zoomLevel() > 1.0, chart.zoomLevel())
+
+    for _ in range(8):
+        ctrl_wheel(120)
+
+    start, end = chart.viewRange()
+    check('放大后时间窗口变窄', chart.zoomLevel() > 2.0 and end - start < 5,
+          (chart.zoomLevel(), start, end))
+
+    # 缩放按钮：+ 继续放大、− 缩小、点百分比复位
+    buttons = chart._ReviewChart__zoomButtonsRect()
+    before = chart.zoomLevel()
+    click(buttons['in'].center().toPoint())
+    check('点 + 按钮放大', chart.zoomLevel() > before, chart.zoomLevel())
+    before = chart.zoomLevel()
+    click(buttons['out'].center().toPoint())
+    check('点 − 按钮缩小', chart.zoomLevel() < before, chart.zoomLevel())
+    click(buttons['reset'].center().toPoint())
+    check('点百分比复位', chart.zoomLevel() == 1.0, chart.zoomLevel())
+
+    # 放大后拖动平移：按下 → 移动 → 松开，只平移、不选中
+    for _ in range(8):
+        ctrl_wheel(120)
+
+    start, end = chart.viewRange()
+
+    if start > 0.5:
+        leftward = QPoint(int(plot.center().x()), int(plot.center().y()))
+
+        for _ in range(4):
+            ctrl_wheel(-120)
+
+        start, end = chart.viewRange()
+
+    chart.selectEvent('')
+    start, end = chart.viewRange()
+    pressAt = QPoint(int(plot.center().x()), int(plot.center().y()))
+    moveTo = QPoint(pressAt.x() + 60, pressAt.y())
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseButtonPress, QPointF(pressAt), Qt.LeftButton,
+        Qt.LeftButton, Qt.NoModifier))
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseMove, QPointF(moveTo), Qt.NoButton, Qt.LeftButton,
+        Qt.NoModifier))
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseButtonRelease, QPointF(moveTo), Qt.LeftButton,
+        Qt.NoButton, Qt.NoModifier))
+    moved = chart.viewRange()
+    check('拖动后时间窗口平移了', moved != (start, end), (start, end, moved))
+    check('拖动不会误选中事件', chart.selectedEvent == '', chart.selectedEvent)
+
+    # 放大后单击事件节点：按下时只记录，松手才选中
+    x = chart._ReviewChart__toX(chart._ReviewChart__minuteOf(events[0]))
+
+    if plot.left() <= x <= plot.right():
+        click(QPoint(int(round(x)), int(round(plot.center().y()))))
+        check('放大后单击能选中事件', chart.selectedEvent in ('e1', 'e2'),
+              chart.selectedEvent)
+
+    QApplication.sendEvent(chart, QMouseEvent(
+        QEvent.MouseButtonDblClick, QPointF(mid), Qt.LeftButton,
+        Qt.LeftButton, Qt.NoModifier))
+    check('双击复位', chart.zoomLevel() == 1.0, chart.zoomLevel())
 
 
 def testChartHorizontalSweep():
@@ -670,6 +798,7 @@ def main():
     testChartNodesAndStrip()
     testChartEventAnchor()
     testChartOverlapCycle()
+    testChartZoom()
     testChartHorizontalSweep()
     testDetailDialogHost()
 

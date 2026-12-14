@@ -93,6 +93,9 @@ class ReviewChart(QWidget):
     MARGIN_TOP = 62
     MARGIN_RIGHT = 18
     MARGIN_BOTTOM = 52
+    # 放大上限：再大也只是把 60 秒一帧的折线拉长，事件已经分得开
+    MAX_ZOOM = 16.0
+    DRAG_THRESHOLD = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -111,9 +114,17 @@ class ReviewChart(QWidget):
         self.hoverEvent = ''
         # 悬停是不是「外部（卡片/小地图）指过来的」：是的话清空时连游标一起收掉
         self.__hoverExternal = False
+        # 视图窗口：放大看某一段（1=全局），放大后按住拖动平移
+        self.__zoom = 1.0
+        self.__viewStart = 0.0
+        self.__pressPos = None
+        self.__pressView = 0.0
+        self.__dragging = False
+        self.__zoomButtons = {}
         self.setMouseTracking(True)
         self.setMinimumHeight(260)
         self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip('Ctrl+滚轮缩放，放大后可按住拖动平移，双击复位')
 
     # ------------------------------------------------------------------ 数据
     def setReview(self, review):
@@ -125,6 +136,10 @@ class ReviewChart(QWidget):
         # 默认不选中：一进页面就把第 0 分钟标亮，胶囊会压住 y 轴最下面那个刻度
         self.selected = -1
         self.selectedEvent = ''
+        self.__zoom = 1.0
+        self.__viewStart = 0.0
+        self.__pressPos = None
+        self.__dragging = False
         self.update()
 
     def setFiltered(self, events=None, marks=None, fights=None,
@@ -180,6 +195,7 @@ class ReviewChart(QWidget):
             self.selected = minute
             # 按分钟选（点空白）：上一次的事件锚点不能留，否则竖线还停在旧事件上
             self.selectedEvent = ''
+            self.__ensureVisible(minute)
             self.update()
 
     def selectEvent(self, eventId: str):
@@ -196,6 +212,7 @@ class ReviewChart(QWidget):
 
         self.selectedEvent = eventId
         self.selected = minute
+        self.__ensureVisible(self.__minuteOf(event))
         self.update()
 
     def setHoverMinute(self, minute):
@@ -274,9 +291,91 @@ class ReviewChart(QWidget):
 
         return float((item or {}).get('minute') or 0)
 
+    # ------------------------------------------------------------------ 缩放
+    def zoomLevel(self) -> float:
+        return self.__zoom
+
+    def viewRange(self) -> tuple:
+        """当前横轴显示的时间范围（分钟）"""
+        return self.__view()
+
+    def __view(self) -> tuple:
+        duration = self.__duration()
+        span = duration / max(1.0, self.__zoom)
+        start = min(max(0.0, self.__viewStart),
+                    max(0.0, duration - span))
+        return start, start + span
+
+    def __clampStart(self, start, zoom) -> float:
+        duration = self.__duration()
+        span = duration / max(1.0, zoom)
+        return max(0.0, min(max(0.0, duration - span), float(start)))
+
+    def __zoomButtonsRect(self) -> dict:
+        """表头右上角三个缩放按钮（减 / 百分比 / 加）的命中区域"""
+        plot = self.__plot()
+        right = plot.right()
+        height = 18
+        out = QRectF(right - 102, 4, 22, height)
+        label = QRectF(right - 76, 4, 46, height)
+        plus = QRectF(right - 26, 4, 22, height)
+        return {'out': out, 'reset': label, 'in': plus}
+
+    def setZoom(self, zoom, anchor=None):
+        """缩放横轴；anchor 是锚点（分钟），默认以当前视图中心为锚"""
+        duration = self.__duration()
+        zoom = max(1.0, min(self.MAX_ZOOM, float(zoom)))
+
+        if abs(zoom - self.__zoom) < 1e-6:
+            return
+
+        oldStart, oldEnd = self.__view()
+
+        if anchor is None:
+            anchor = (oldStart + oldEnd) / 2.0
+
+        span = duration / max(1.0, zoom)
+        oldSpan = max(1e-6, oldEnd - oldStart)
+        ratio = max(0.0, min(1.0, (float(anchor) - oldStart) / oldSpan))
+        self.__zoom = zoom
+        self.__viewStart = self.__clampStart(float(anchor) - ratio * span, zoom)
+        self.__clearHover()
+        self.update()
+
+    def resetZoom(self):
+        if self.__zoom <= 1.0:
+            return
+
+        self.__zoom = 1.0
+        self.__viewStart = 0.0
+        self.__clearHover()
+        self.update()
+
+    def __clearHover(self):
+        self.setHoverMinute(-1)
+
+        if self.hoverEvent:
+            self.hoverEvent = ''
+            self.eventHovered.emit('')
+
+    def __ensureVisible(self, minute):
+        """放大状态下选中的点不在当前窗口里时，把窗口挪到它附近"""
+        if self.__zoom <= 1.0:
+            return
+
+        start, end = self.__view()
+
+        if start <= minute <= end:
+            return
+
+        span = end - start
+        self.__viewStart = self.__clampStart(minute - span / 2.0, self.__zoom)
+
     def __toX(self, minute) -> float:
         plot = self.__plot()
-        return plot.left() + minute / self.__duration() * plot.width()
+        start, end = self.__view()
+        span = max(1e-6, end - start)
+        return plot.left() + (minute - start) / span * plot.width()
 
     def __minuteFloatAt(self, x) -> float:
         plot = self.__plot()
@@ -284,8 +383,9 @@ class ReviewChart(QWidget):
         if plot.width() <= 0:
             return 0.0
 
-        minute = (x - plot.left()) / plot.width() * self.__duration()
-        return max(0.0, min(float(self.__duration()), minute))
+        start, end = self.__view()
+        minute = start + (x - plot.left()) / plot.width() * (end - start)
+        return max(start, min(end, minute))
 
     def __minuteAt(self, x) -> int:
         return int(round(self.__minuteFloatAt(x)))
@@ -373,15 +473,33 @@ class ReviewChart(QWidget):
             painter.drawText(QRectF(plot.left() - 52, y - 8, 46, 16),
                              Qt.AlignRight | Qt.AlignVCenter, label)
 
-        step = 5 if self.__duration() <= 40 else 10
+        start, end = self.__view()
+        span = max(1e-6, end - start)
+        step = 5
 
-        for minute in range(0, int(self.__duration()) + 1, step):
+        for candidate in (0.5, 1, 2, 5, 10, 15, 30, 60):
+            step = candidate
+
+            if span / candidate <= 8:
+                break
+
+        index = int(start / step)
+
+        while index * step <= end + 1e-6:
+            minute = index * step
+            index += 1
+
+            if minute < start - 1e-6:
+                continue
+
             x = self.__toX(minute)
             painter.setPen(QPen(QColor(color('line')), 1))
             painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
             painter.setPen(QColor(color('textMuted')))
-            painter.drawText(QRectF(x - 16, plot.bottom() + 4, 32, 14),
-                             Qt.AlignCenter, f"{minute}'")
+            label = (formatClock(int(round(minute * 60_000))) if step < 1
+                     else f'{minute:g}\'')
+            painter.drawText(QRectF(x - 20, plot.bottom() + 4, 40, 14),
+                             Qt.AlignCenter, label)
 
         if low < 0:
             zero = self.__toY(0, low, high)
@@ -394,58 +512,65 @@ class ReviewChart(QWidget):
         if not rows:
             return
 
-        blue = sideColor('blue')
-        red = sideColor('red')
+        painter.save()
+        # 放大后曲线会伸出可见窗口：统一裁到绘图区，别画到轴标签上
+        painter.setClipRect(plot)
 
-        if self.series == 'gold':
-            for key, tone in (('blue', blue), ('red', red)):
-                points = [QPointF(self.__toX(row['minute']),
-                                  self.__toY(row.get(key) or 0, low, high))
-                          for row in rows]
-                path = _smooth(points)
+        try:
+            blue = sideColor('blue')
+            red = sideColor('red')
+
+            if self.series == 'gold':
+                for key, tone in (('blue', blue), ('red', red)):
+                    points = [QPointF(self.__toX(row['minute']),
+                                      self.__toY(row.get(key) or 0, low, high))
+                              for row in rows]
+                    path = _smooth(points)
+                    area = QPainterPath(path)
+                    area.lineTo(points[-1].x(), plot.bottom())
+                    area.lineTo(points[0].x(), plot.bottom())
+                    area.closeSubpath()
+                    painter.fillPath(area, QColor(withAlpha(tone, 0x1F)))
+                    painter.setPen(QPen(QColor(tone), 1.6))
+                    painter.setBrush(Qt.NoBrush)
+                    painter.drawPath(path)
+
+                return
+
+            key = 'delta' if self.series == 'diff' else 'xpDelta'
+            points = [QPointF(self.__toX(row['minute']),
+                              self.__toY(row.get(key) or 0, low, high))
+                      for row in rows]
+            zero = self.__toY(0, low, high)
+            path = _smooth(points)
+
+            for sign, tone in ((1, blue), (-1, red)):
+                clip = QPainterPath()
+                top = plot.top() if sign > 0 else zero
+                bottom = zero if sign > 0 else plot.bottom()
+
+                if bottom <= top:
+                    continue
+
+                clip.addRect(QRectF(plot.left(), top, plot.width(), bottom - top))
                 area = QPainterPath(path)
-                area.lineTo(points[-1].x(), plot.bottom())
-                area.lineTo(points[0].x(), plot.bottom())
+                area.lineTo(points[-1].x(), zero)
+                area.lineTo(points[0].x(), zero)
                 area.closeSubpath()
-                painter.fillPath(area, QColor(withAlpha(tone, 0x1F)))
-                painter.setPen(QPen(QColor(tone), 1.6))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawPath(path)
+                painter.save()
+                painter.setClipPath(clip)
+                painter.fillPath(area, QColor(withAlpha(tone, 0x3D)))
+                painter.restore()
 
-            return
-
-        key = 'delta' if self.series == 'diff' else 'xpDelta'
-        points = [QPointF(self.__toX(row['minute']),
-                          self.__toY(row.get(key) or 0, low, high))
-                  for row in rows]
-        zero = self.__toY(0, low, high)
-        path = _smooth(points)
-
-        for sign, tone in ((1, blue), (-1, red)):
-            clip = QPainterPath()
-            top = plot.top() if sign > 0 else zero
-            bottom = zero if sign > 0 else plot.bottom()
-
-            if bottom <= top:
-                continue
-
-            clip.addRect(QRectF(plot.left(), top, plot.width(), bottom - top))
-            area = QPainterPath(path)
-            area.lineTo(points[-1].x(), zero)
-            area.lineTo(points[0].x(), zero)
-            area.closeSubpath()
-            painter.save()
-            painter.setClipPath(clip)
-            painter.fillPath(area, QColor(withAlpha(tone, 0x3D)))
+            # 线按正负分段上色：一段领先一个颜色
+            for index in range(1, len(points)):
+                p1 = points[index - 1]
+                p2 = points[index]
+                tone = blue if (p1.y() + p2.y()) / 2 < zero else red
+                painter.setPen(QPen(QColor(tone), 1.8))
+                painter.drawLine(p1, p2)
+        finally:
             painter.restore()
-
-        # 线按正负分段上色：一段领先一个颜色
-        for index in range(1, len(points)):
-            p1 = points[index - 1]
-            p2 = points[index]
-            tone = blue if (p1.y() + p2.y()) / 2 < zero else red
-            painter.setPen(QPen(QColor(tone), 1.8))
-            painter.drawLine(p1, p2)
 
     def __drawMarks(self, painter, plot):
         marks = self.__marks()
@@ -455,9 +580,15 @@ class ReviewChart(QWidget):
 
         painter.setFont(fontObject(9))
         used = []
+        start, end = self.__view()
 
         for mark in sorted(marks, key=lambda item: self.__minuteOf(item)):
-            x = self.__toX(self.__minuteOf(mark))
+            minute = self.__minuteOf(mark)
+
+            if minute < start - 1e-6 or minute > end + 1e-6:
+                continue
+
+            x = self.__toX(minute)
             tone = sideColor(mark.get('side') or 'blue')
             text = mark.get('label') or ''
             width = painter.fontMetrics().width(text) + 14
@@ -483,12 +614,19 @@ class ReviewChart(QWidget):
     def __drawFights(self, painter, plot):
         fights = self.__fights()
         tone = color('brand')
+        start, end = self.__view()
+        span = max(1e-6, end - start)
 
         for fight in fights:
             count = fight.get('count') or 0
-            x = self.__toX(fight.get('minute') or 0)
+            minute = float(fight.get('minute') or 0)
+
+            if minute < start - 2 or minute > end + 2:
+                continue
+
+            x = self.__toX(minute)
             # 窗口 2 分钟，画窄一点（0.6 窗宽）才不会和邻居连成一条线
-            width = max(8, plot.width() / max(1, self.__duration()) * 1.2)
+            width = max(8, plot.width() / span * 1.2)
             alpha = min(0x22 + count * 0x1E, 0xAA)
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(withAlpha(tone, alpha)))
@@ -503,12 +641,17 @@ class ReviewChart(QWidget):
         """
         kills = self.__events()
         base = plot.bottom() - 2
+        plotRect = plot.adjusted(-2, 0, 2, 0)
 
         for event in kills:
             if event.get('kind') != 'kill':
                 continue
 
             x = self.__toX(self.__minuteOf(event))
+
+            if x < plotRect.left() or x > plotRect.right():
+                continue
+
             tone = sideColor(event.get('side') or 'blue')
             painter.setPen(QPen(QColor(withAlpha(tone, 0xB0)), 2,
                                 Qt.SolidLine, Qt.RoundCap))
@@ -627,26 +770,34 @@ class ReviewChart(QWidget):
         return found[0] if found else None
 
     def __stackEvents(self, event):
-        """和这条事件落在同一像素列（横坐标四舍五入一样）的所有事件
+        """和这条事件同一秒（时间戳整除 1000 相同）的所有事件
 
-        横坐标完全相同时鼠标没法分开点——提示框里每一条给一个框，
-        点击时也在这几条里轮换；纵坐标不参与判断。
+        同一秒里几乎同时发生的两条，提示框各画一个框、点击时轮换；
+        不同秒的事件靠放大后的横轴分开，不再按像素列硬合并。
         """
         if event is None:
             return []
-        column = int(round(self.__toX(self.__minuteOf(event))))
+        second = self.__secondOf(event)
         stack = []
 
         for other in self.__events():
             if other.get('kind') not in ('kill', 'objective'):
                 continue
-            otherColumn = int(round(self.__toX(self.__minuteOf(other))))
-            if otherColumn == column:
+            if self.__secondOf(other) == second:
                 stack.append(other)
 
         stack.sort(key=lambda item: (item.get('t') or 0,
                                      item.get('minute') or 0))
         return stack
+
+    @staticmethod
+    def __secondOf(item) -> int:
+        t = (item or {}).get('t')
+
+        if t is not None:
+            return int((t or 0) // 1000)
+
+        return int(round(float((item or {}).get('minute') or 0) * 60))
 
     def __stepEvent(self, event, step):
         """同一像素列叠了好几条事件时换下一条（点击轮换用）
@@ -696,6 +847,10 @@ class ReviewChart(QWidget):
             return
 
         x = self.__toX(minute)
+
+        if x < plot.left() - 2 or x > plot.right() + 2:
+            return
+
         painter.fillRect(QRectF(x - 13, plot.top(), 26, plot.height()),
                          QColor(withAlpha(color('brand'), 0x12)))
         painter.setPen(QPen(QColor(color('brand')), 1.6))
@@ -764,6 +919,10 @@ class ReviewChart(QWidget):
             return
 
         x = self.__toX(minute)
+
+        if x < plot.left() - 2 or x > plot.right() + 2:
+            return
+
         blue = _value(rows, minute, 'blue')
         red = _value(rows, minute, 'red')
         delta = blue - red
@@ -885,9 +1044,56 @@ class ReviewChart(QWidget):
         painter.drawText(QRectF(self.MARGIN_LEFT + 56, 6, 420, 18),
                          Qt.AlignLeft | Qt.AlignVCenter, hint)
 
+        # 右上角：缩小的横向轴可以用按钮或 Ctrl+滚轮放大
+        buttons = self.__zoomButtonsRect()
+        self.__zoomButtons = buttons
+
+        for key in ('out', 'reset', 'in'):
+            rect = buttons[key]
+            enabled = not (key == 'out' and self.__zoom <= 1.0)
+            painter.setPen(QPen(QColor(color('line')), 1))
+            painter.setBrush(QColor(color('chipBg')))
+            painter.drawRoundedRect(rect, 9, 9)
+            painter.setFont(_mono(9, bold=True))
+            painter.setPen(QColor(color('textSub' if enabled else 'textMuted')))
+
+            if key == 'out':
+                text = '−'
+            elif key == 'in':
+                text = '+'
+            else:
+                text = f'{self.__zoom * 100:.0f}%'
+
+            painter.drawText(rect, Qt.AlignCenter, text)
+
     # ------------------------------------------------------------------ 交互
     def mouseMoveEvent(self, event):
-        hit = self.__eventAt(event.pos())
+        if self.__pressPos is not None:
+            dx = event.pos().x() - self.__pressPos.x()
+
+            if (not self.__dragging and self.__zoom > 1.0
+                    and abs(dx) >= self.DRAG_THRESHOLD):
+                self.__dragging = True
+                self.__clearHover()
+
+            if self.__dragging:
+                plot = self.__plot()
+                start, end = self.__view()
+                span = max(1e-6, end - start)
+
+                if plot.width() > 0:
+                    self.__viewStart = self.__clampStart(
+                        self.__pressView - dx * span / plot.width(),
+                        self.__zoom)
+
+                self.update()
+                return
+
+        self.__updateHover(event.pos())
+        super().mouseMoveEvent(event)
+
+    def __updateHover(self, pos):
+        hit = self.__eventAt(pos)
         eventId = hit.get('id') if hit else ''
         hoverChanged = eventId != self.hoverEvent
         # 鼠标进了曲线图：悬停归图表自己管，不再算外部指过来
@@ -899,15 +1105,13 @@ class ReviewChart(QWidget):
             self.setHoverMinute(minute)
         else:
             # 空白处跟着光标走（带小数分钟），十字线不再跳到整分钟刻度上
-            self.setHoverMinute(self.__minuteFloatAt(event.pos().x()))
-            minute = self.__minuteAt(event.pos().x())
+            self.setHoverMinute(self.__minuteFloatAt(pos.x()))
+            minute = self.__minuteAt(pos.x())
 
         self.hovered.emit(minute)
 
         if hoverChanged:
             self.eventHovered.emit(eventId)
-
-        super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
         self.__hoverExternal = False
@@ -926,7 +1130,31 @@ class ReviewChart(QWidget):
         if event.button() != Qt.LeftButton:
             return
 
-        hit = self.__eventAt(event.pos())
+        pos = event.pos()
+
+        for key, rect in self.__zoomButtonsRect().items():
+            if rect.contains(QPointF(pos)):
+                if key == 'out':
+                    self.setZoom(self.__zoom / 1.4)
+                elif key == 'in':
+                    self.setZoom(self.__zoom * 1.4)
+                else:
+                    self.resetZoom()
+
+                event.accept()
+                return
+
+        if self.__zoom > 1.0:
+            self.__pressPos = event.pos()
+            self.__pressView = self.__view()[0]
+            self.__dragging = False
+            event.accept()
+            return
+
+        self.__handleClick(pos)
+
+    def __handleClick(self, pos):
+        hit = self.__eventAt(pos)
 
         if hit:
             stack = self.__stackEvents(hit)
@@ -951,6 +1179,46 @@ class ReviewChart(QWidget):
             self.update()
             return
 
-        minute = self.__minuteAt(event.pos().x())
+        minute = self.__minuteAt(pos.x())
         self.setSelection(minute)
         self.picked.emit(minute)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.__pressPos is not None:
+            pos = event.pos()
+            dragging = self.__dragging
+            self.__pressPos = None
+            self.__dragging = False
+
+            if dragging:
+                self.__updateHover(pos)
+                self.update()
+            else:
+                self.__handleClick(pos)
+
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self.__zoom > 1.001:
+            self.__pressPos = None
+            self.__dragging = False
+            self.resetZoom()
+            event.accept()
+            return
+
+        super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event):
+        if (event.modifiers() & Qt.ControlModifier) and event.angleDelta().y():
+            pos = event.pos()
+            minute = self.__minuteFloatAt(pos.x())
+            factor = 1.25 if event.angleDelta().y() > 0 else 0.8
+            self.setZoom(self.__zoom * factor, minute)
+            self.__updateHover(pos)
+            event.accept()
+            return
+
+        super().wheelEvent(event)
