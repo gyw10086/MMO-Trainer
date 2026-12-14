@@ -164,7 +164,25 @@ def testFilterAndFloat():
           and 'setVisible(hasMap)' not in popup)
     check('不再引用已删除的页内小地图',
           "getattr(self, 'minimap', None)" not in popup)
-    # 位置记「相对主窗口的偏移」，主窗口自己换位置时地图跟着走
+    # 悬停联动：曲线节点/卡片/小地图三处互指同一条事件
+    check('曲线节点悬停接上页面',
+          'self.chart.eventHovered.connect(self.__onHoverEvent)' in popup)
+    check('卡片悬停接上页面',
+          'self.strip.hovered.connect(self.__onHoverEvent)' in popup)
+    check('小地图悬停接上页面',
+          'self.minimapWindow.hovered.connect(self.__onHoverEvent)' in popup
+          and 'self.panel.hovered.connect(self.hovered.emit)' in popup)
+    check('页面有统一悬停处理',
+          'def __onHoverEvent' in popup and '__hoverEventId' in popup
+          and 'self.strip.setHighlight(eventId)' in popup
+          and 'self.chart.setHoverEvent(eventId)' in popup)
+    check('悬停不会滚动卡片', 'center=True' not in popup.split(
+        'def __onHoverEvent', 1)[-1].split('def ', 1)[0])
+    check('悬停信号由曲线发出',
+          'eventHovered = pyqtSignal(str)' in chart
+          and 'def setHoverEvent' in chart)
+    check('时间显示到秒', 'def __clock' in chart
+          and 'formatClock(row.get' in chart)
     config_src = io.open(os.path.join(ROOT, 'app', 'common', 'config.py'),
                          encoding='utf-8').read()
     check('位置存相对偏移',
@@ -241,7 +259,8 @@ def testChartNodesAndStrip():
     from app.components.review_chart import ReviewChart
     from app.components.review_widgets import EventStrip
 
-    rows = [{'minute': m, 'blue': 1000 + m * 300, 'red': 1000 + m * 200,
+    rows = [{'minute': m, 't': m * 60000 + 3000,
+             'blue': 1000 + m * 300, 'red': 1000 + m * 200,
              'delta': m * 100, 'xpBlue': m * 200, 'xpRed': m * 100,
              'xpDelta': m * 100} for m in range(0, 11)]
     events = [
@@ -259,8 +278,16 @@ def testChartNodesAndStrip():
 
     picked = []
     events_out = []
+    hover_out = []
     chart.picked.connect(picked.append)
     chart.eventPicked.connect(events_out.append)
+    chart.eventHovered.connect(hover_out.append)
+    check('悬停能显示到秒（帧时间戳）',
+          chart._ReviewChart__clock(4) == '04:03',
+          chart._ReviewChart__clock(4))
+    check('没有帧时间戳时退回整分钟',
+          chart._ReviewChart__clock(99) == '99:00',
+          chart._ReviewChart__clock(99))
 
     low, high = chart._ReviewChart__bounds()
     ev = events[0]
@@ -272,6 +299,19 @@ def testChartNodesAndStrip():
                        Qt.NoButton, Qt.NoModifier)
     QApplication.sendEvent(chart, move)
     check('悬停节点会记住是哪一条', chart.hoverEvent == 'e1', chart.hoverEvent)
+    check('悬停节点会通知外面', hover_out == ['e1'], hover_out)
+
+    blank_hover = QPoint(int(chart.width() - 60), int(chart.height() / 2))
+    move2 = QMouseEvent(QEvent.MouseMove, QPointF(blank_hover), Qt.NoButton,
+                        Qt.NoButton, Qt.NoModifier)
+    QApplication.sendEvent(chart, move2)
+    check('离开节点会通知清空', hover_out == ['e1', ''], hover_out)
+
+    # 外部（卡片/小地图）指过来：只改高亮，不再往外发信号（否则两边兜圈）
+    chart.setHoverEvent('e2')
+    check('外部指定事件高亮曲线节点',
+          chart.hoverEvent == 'e2' and hover_out == ['e1', ''], hover_out)
+    chart.setHoverEvent('')
 
     press = QMouseEvent(QEvent.MouseButtonPress, QPointF(pos),
                         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)

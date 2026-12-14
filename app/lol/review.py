@@ -373,6 +373,7 @@ def parseTimeline(timeline) -> dict:
             if 1 <= participantId <= 10:
                 players.setdefault(participantId, []).append({
                     'minute': int(round((frame.get('timestamp') or 0) / 60_000)),
+                    't': frame.get('timestamp') or 0,
                     'gold': gold,
                     'xp': xp,
                 })
@@ -385,7 +386,8 @@ def parseTimeline(timeline) -> dict:
                 xpRed += xp
 
         minute = int(round((frame.get('timestamp') or 0) / 60_000))
-        series.append({'minute': minute, 'blue': blue, 'red': red,
+        series.append({'minute': minute, 't': frame.get('timestamp') or 0,
+                       'blue': blue, 'red': red,
                        'delta': blue - red, 'xpBlue': xpBlue, 'xpRed': xpRed,
                        'xpDelta': xpBlue - xpRed})
 

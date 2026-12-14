@@ -391,6 +391,16 @@ def testMonsterNames():
           _monsterText({'monsterType': 'DRAGON',
                         'monsterSubType': 'MYSTERY'}) == '龙', '')
 
+    # 曲线要带每一帧真实时间戳（悬停显示 mm:ss，帧只有分钟级时也给整分）
+    parsed = parseTimeline(makeTimeline())
+    check('曲线带帧时间戳', parsed['series'][0].get('t') == 0
+          and parsed['series'][1].get('t') == 60000,
+          parsed['series'][:2])
+    check('逐人帧也带时间戳',
+          any(point.get('t') == 60000
+              for point in (parsed.get('players') or {}).get(1) or []),
+          (parsed.get('players') or {}).get(1))
+
 
 def main():
     print('== 时长与摊平 ==')

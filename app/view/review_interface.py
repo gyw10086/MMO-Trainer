@@ -202,6 +202,7 @@ class MapFloatWindow(QWidget):
     """
 
     picked = pyqtSignal(str)
+    hovered = pyqtSignal(str)
 
     MIN_SIZE = (280, 320)
     DEFAULT_SIZE = (360, 420)
@@ -259,6 +260,7 @@ class MapFloatWindow(QWidget):
         self.panel = MinimapPanel(self)
         self.panel.setMinimumSize(240, 240)
         self.panel.picked.connect(self.picked.emit)
+        self.panel.hovered.connect(self.hovered.emit)
         layout.addWidget(self.panel, 1)
 
         hint = QLabel('按住拖动 · 点地图上的点定位事件', self)
@@ -658,8 +660,12 @@ def comparisonSeries(review, targets, lanes=(), focusName=''):
                      for track in blueTracks)
         redXp = sum((track.get(minute) or {}).get('xp') or 0
                     for track in redTracks)
+        stamp = next(((track.get(minute) or {}).get('t')
+                      for track in blueTracks + redTracks
+                      if (track.get(minute) or {}).get('t')), 0)
         result.append({
             'minute': minute,
+            't': stamp,
             'blue': blueGold,
             'red': redGold,
             'delta': blueGold - redGold,
@@ -700,6 +706,8 @@ class ReviewInterface(SeraphineInterface):
         # 「我是谁」单独存：切换查看别人时 __puuid 会变，回到我必须还认得出
         self.__selfPuuid = ''
         self.__selfName = ''
+        # 鼠标当前停在哪条事件上：曲线节点、下方卡片、小地图四处共用一个
+        self.__hoverEventId = ''
 
         self.__buildUi()
 
@@ -904,6 +912,8 @@ class ReviewInterface(SeraphineInterface):
         self.chart.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.chart.picked.connect(self.__onPickMinute)
         self.chart.eventPicked.connect(self.__syncSelection)
+        # 曲线节点悬停：下方卡片、小地图跟着亮（点位与下方对得上）
+        self.chart.eventHovered.connect(self.__onHoverEvent)
         chartLayout.addWidget(self.chart, 1)
         rightLayout.addWidget(chartBox, 1)
 
@@ -912,6 +922,7 @@ class ReviewInterface(SeraphineInterface):
         self.strip.setMinimumHeight(96)
         self.strip.setMaximumHeight(96)
         self.strip.picked.connect(self.__onPickEvent)
+        self.strip.hovered.connect(self.__onHoverEvent)
         rightLayout.addWidget(self.strip)
 
         tables = QWidget(right)
@@ -944,6 +955,7 @@ class ReviewInterface(SeraphineInterface):
         self.minimapWindow = MapFloatWindow(self)
         # 从地图/曲线选过来的：卡片要滚到正中（用户自己点卡片时不滚）
         self.minimapWindow.picked.connect(self.__syncSelection)
+        self.minimapWindow.hovered.connect(self.__onHoverEvent)
         self.minimap = self.minimapWindow.panel
 
     def __buildTable(self, parent, title):
@@ -1642,6 +1654,26 @@ class ReviewInterface(SeraphineInterface):
                 self.__highlightParticipants(event)
                 self.__focusMap(event)
                 break
+
+    def __onHoverEvent(self, eventId):
+        """悬停联动：曲线节点 ↔ 下方事件卡 ↔ 小地图 指到同一条事件
+
+        选中（点）与悬停分开：悬停只「亮一下」，不会滚卡片、不会改表格高亮，
+        免得鼠标扫过一圈就把页面滚得乱七八糟。
+        """
+        eventId = eventId or ''
+
+        if eventId == self.__hoverEventId:
+            return
+
+        self.__hoverEventId = eventId
+        self.strip.setHighlight(eventId)
+        panel = getattr(self, 'minimapWindow', None)
+
+        if panel is not None:
+            panel.panel.setHighlight(eventId)
+
+        self.chart.setHoverEvent(eventId)
 
     def __syncSelection(self, eventId):
         """曲线/地图选中：卡片亮起来并滚到中间"""

@@ -86,6 +86,8 @@ class ReviewChart(QWidget):
     picked = pyqtSignal(int)
     # 点上/划过某个事件节点（击杀或目标）：点它直接定位到这条事件
     eventPicked = pyqtSignal(str)
+    # 划到/离开某个事件节点：页面拿它去点亮下方卡片、小地图与十人表
+    eventHovered = pyqtSignal(str)
 
     MARGIN_LEFT = 66
     MARGIN_TOP = 62
@@ -105,6 +107,8 @@ class ReviewChart(QWidget):
         self.selected = -1
         self.hover = -1
         self.hoverEvent = ''
+        # 悬停是不是「外部（卡片/小地图）指过来的」：是的话清空时连游标一起收掉
+        self.__hoverExternal = False
         self.setMouseTracking(True)
         self.setMinimumHeight(260)
         self.setCursor(Qt.PointingHandCursor)
@@ -176,6 +180,36 @@ class ReviewChart(QWidget):
     def setHoverMinute(self, minute: int):
         if minute != self.hover:
             self.hover = minute
+            self.update()
+
+    def setHoverEvent(self, eventId: str):
+        """外部（卡片/小地图/十人表）指到某条事件时，让曲线上的节点也亮
+
+        这里不发 `eventHovered`：那是给鼠标划过用的，
+        两边互发会兜圈（卡片亮 → 曲线亮 → 卡片亮）。
+        同时把游标挪到这条事件所在的分钟，浮窗才和节点对得上。
+        """
+        eventId = eventId or ''
+
+        if eventId:
+            event = self.__eventById(eventId)
+
+            if eventId == self.hoverEvent and (
+                    event is None
+                    or int(event.get('minute') or 0) == self.hover):
+                return
+
+            self.hoverEvent = eventId
+            self.__hoverExternal = True
+
+            if event is not None:
+                self.hover = int(event.get('minute') or 0)
+
+            self.update()
+        elif self.__hoverExternal:
+            self.__hoverExternal = False
+            self.hoverEvent = ''
+            self.hover = -1
             self.update()
 
     def selectedMinute(self) -> int:
@@ -558,16 +592,34 @@ class ReviewChart(QWidget):
         painter.setPen(QColor('#FFFFFF'))
         painter.drawText(box, Qt.AlignCenter, text)
 
+    def __clock(self, minute) -> str:
+        """该分钟的帧时间戳（精确到秒）
+
+        时间轴是一分钟一帧（帧时间戳像 60015ms），所以曲线本身只能分钟级；
+        能精确到秒的是这一帧真实的时间戳与事件时间，显示时用 mm:ss 而不是「N 分钟」。
+        """
+        try:
+            minute = int(minute)
+        except (TypeError, ValueError):
+            return formatClock(0)
+
+        for row in self.__rows():
+            if int(row.get('minute') or 0) == minute and row.get('t'):
+                return formatClock(row.get('t'))
+
+        return formatClock(minute * 60_000)
+
     def __readout(self, minute) -> tuple:
         key = {'diff': 'delta', 'xp': 'xpDelta'}.get(self.series)
+        clock = self.__clock(minute)
 
         if not key:
             blue = _value(self.__rows(), minute, 'blue')
             red = _value(self.__rows(), minute, 'red')
-            return blue - red, f"{minute}' 差 {(blue - red) / 1000:+.1f}k"
+            return blue - red, f'{clock} 差 {(blue - red) / 1000:+.1f}k'
 
         value = _value(self.__rows(), minute, key)
-        return value, f"{minute}' {value / 1000:+.1f}k"
+        return value, f'{clock} {value / 1000:+.1f}k'
 
     def __eventById(self, eventId):
         for event in self.__events():
@@ -607,14 +659,15 @@ class ReviewChart(QWidget):
         painter.setBrush(QColor(color('brand')))
         painter.drawEllipse(QPointF(x, y), 4, 4)
 
-        line1 = f'{minute} 分钟 · 蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k'
+        line1 = (f'{self.__clock(minute)} · '
+                 f'蓝 {blue / 1000:.1f}k / 红 {red / 1000:.1f}k')
         line2 = f'领先 {delta / 1000:+.1f}k'
         event = self.__eventById(self.hoverEvent)
         line3 = ''
 
         if event:
             hours = event.get('t')
-            clock = formatClock(hours) if hours else f"{event.get('minute', minute)}′"
+            clock = formatClock(hours) if hours else self.__clock(minute)
             line3 = f"{clock} {event.get('text') or ''}"
 
         painter.setFont(fontObject(10))
@@ -670,17 +723,32 @@ class ReviewChart(QWidget):
     def mouseMoveEvent(self, event):
         minute = self.__minuteAt(event.pos().x())
         hit = self.__eventAt(event.pos())
-        self.hoverEvent = hit.get('id') if hit else ''
+        eventId = hit.get('id') if hit else ''
+        hoverChanged = eventId != self.hoverEvent
+        # 鼠标进了曲线图：悬停归图表自己管，不再算外部指过来
+        self.__hoverExternal = False
+        self.hoverEvent = eventId
 
         if hit:
             minute = int(hit.get('minute') or 0)
 
         self.setHoverMinute(minute)
         self.hovered.emit(minute)
+
+        if hoverChanged:
+            self.eventHovered.emit(eventId)
+
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
-        self.hoverEvent = ''
+        self.__hoverExternal = False
+
+        if self.hoverEvent:
+            self.hoverEvent = ''
+            self.eventHovered.emit('')
+        else:
+            self.hoverEvent = ''
+
         self.setHoverMinute(-1)
         self.hovered.emit(-1)
         super().leaveEvent(event)
