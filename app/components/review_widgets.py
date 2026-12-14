@@ -22,7 +22,7 @@ from app.common.logger import logger
 from app.common.qfluentwidgets import IndeterminateProgressRing
 from app.lol.connector import connector
 from app.lol.map_asset import ensureMinimap, minimapPath
-from app.lol.review import buildReview
+from app.lol.review import buildReview, formatClock
 from app.view.dialogs.base import ModalShell
 
 TAG = 'ReviewDialog'
@@ -31,6 +31,16 @@ SHELL_W = 980
 SHELL_H = 720
 
 ICON_DIR = 'app/resource/game/champion icons'
+
+def _clockOf(item) -> str:
+    """事件时间：带毫秒时间戳就出 `mm:ss`（数据本身精确到毫秒），
+    只有分钟时退回 `N′` —— 老数据 / 合成数据仍然能显示
+    """
+    if item.get('t') is not None:
+        return formatClock(item.get('t'))
+
+    return f"{item.get('minute', 0)}′"
+
 
 SIDE_TONES = {'blue': 'brand', 'red': 'red'}
 
@@ -264,7 +274,7 @@ class MarkPill(QFrame):
             + mono(7))
         layout.addWidget(dot)
 
-        label = QLabel(f"{mark.get('minute', 0)}′ {mark.get('label', '')}", self)
+        label = QLabel(f"{_clockOf(mark)} {mark.get('label', '')}", self)
         label.setStyleSheet(f"color: {color('textSub')}; " + font(10))
         layout.addWidget(label)
 
@@ -443,7 +453,7 @@ class MinimapPanel(QWidget):
                 break
 
     def __drawTooltip(self, painter, item, point, rect):
-        text = f"{item.get('minute', 0)}′ {item.get('text') or ''}"
+        text = f"{_clockOf(item)} {item.get('text') or ''}"
         fontObj = QFont(self.font().family(), 9)
         painter.setFont(fontObj)
         metrics = painter.fontMetrics()
@@ -529,7 +539,7 @@ class EventCard(QFrame):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(6)
 
-        minute = QLabel(f"{self.event.get('minute', 0)}′", self)
+        minute = QLabel(_clockOf(self.event), self)
         minute.setStyleSheet(f"color: {color('textMuted')}; " + mono(10))
         top.addWidget(minute)
 
@@ -622,7 +632,7 @@ class EventCard(QFrame):
             if row.get('name'):
                 names.append(row['name'])
 
-        lines = [f"{event.get('minute', 0)}′ {event.get('text') or ''}"]
+        lines = [f"{_clockOf(event)} {event.get('text') or ''}"]
 
         if names:
             lines.append('参与者：' + '、'.join(names[:4]))
@@ -1008,7 +1018,7 @@ class TimelineEntry(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        minute = QLabel(f"{entry.get('minute', 0):02d}:00", self)
+        minute = QLabel(_clockOf(entry), self)
         minute.setFixedWidth(40)
         minute.setStyleSheet(f"color: {color('textMuted')}; " + mono(9))
         layout.addWidget(minute)

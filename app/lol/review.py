@@ -57,6 +57,16 @@ def _sideOf(teamId) -> str:
     return 'blue' if teamId == BLUE_TEAM else 'red'
 
 
+def formatClock(ms) -> str:
+    """毫秒时间戳 -> `mm:ss`
+
+    时间轴里的**事件**带的是毫秒时间戳，能精确到秒；但**曲线**（经济 / 经验）
+    只有客户端每分钟一帧的采样点，别再拿它假装秒级 —— 所以秒只在事件上用。
+    """
+    total = max(0, int((ms or 0) // 1000))
+    return f'{total // 60:02d}:{total % 60:02d}'
+
+
 # 地图空间的边长：LCU 的 position 是 0–15000 的方形坐标
 MAP_SPAN = 15000.0
 
@@ -272,6 +282,7 @@ def _aceMarks(events) -> list:
         if found is not None:
             marks.append({
                 'minute': int(found // 60_000),
+                't': found,
                 'teamId': sideTeam,
                 'label': '团灭',
                 'side': _sideOf(sideTeam),
@@ -365,6 +376,7 @@ def parseTimeline(timeline) -> dict:
 
         marks.append({
             'minute': int((event.get('timestamp') or 0) // 60_000),
+            't': event.get('timestamp') or 0,
             'teamId': teamId,
             'side': _sideOf(teamId),
             'label': label,
@@ -389,7 +401,7 @@ def parseTimeline(timeline) -> dict:
                            and e.get('buildingType') == 'INHIBITOR_BUILDING')), '首水晶')
 
     marks.extend(_aceMarks(events))
-    marks.sort(key=lambda mark: mark['minute'])
+    marks.sort(key=lambda mark: (mark.get('t') or mark['minute'] * 60_000))
 
     # 时间树要两类条目：谁杀了谁（带坐标，能画人头分布），以及拿到了什么
     kills = []

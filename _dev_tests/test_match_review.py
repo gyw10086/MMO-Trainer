@@ -19,7 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from app.lol.review import (buildReview, flattenParticipants,  # noqa: E402
+from app.lol.review import (buildEvents, buildReview,  # noqa: E402
+                            flattenParticipants, formatClock,
                             parseTimeline, scoredRows, teamOf)
 
 _failures = []
@@ -185,6 +186,47 @@ def testShares():
           ([row['rank'] for row in blue], [row['rank'] for row in red]))
 
 
+def testSeconds():
+    """时间轴事件是毫秒级的，要能出到秒；曲线只有每分钟一帧，别假装秒级"""
+    check('0 -> 00:00', formatClock(0) == '00:00', formatClock(0))
+    check('59999 -> 00:59（向下取整，跟游戏内时钟一致）',
+          formatClock(59999) == '00:59', formatClock(59999))
+    check('60000 -> 01:00', formatClock(60000) == '01:00', formatClock(60000))
+    check('140817 -> 02:20', formatClock(140817) == '02:20', formatClock(140817))
+    check('None -> 00:00', formatClock(None) == '00:00', formatClock(None))
+
+    # 首杀放在 137.5 秒：节点与事件都要带上精确时间戳
+    timeline = {'frames': [{
+        'timestamp': 0,
+        'participantFrames': {},
+        'events': [{'type': 'CHAMPION_KILL', 'timestamp': 137500,
+                    'killerId': 1, 'victimId': 6}],
+    }]}
+
+    parsed = parseTimeline(timeline)
+    first = parsed['marks'][0] if parsed['marks'] else {}
+    check('首杀节点带毫秒时间戳', first.get('t') == 137500, first)
+    check('首杀节点显示 02:17', formatClock(first.get('t')) == '02:17',
+          formatClock(first.get('t')))
+
+    rows = [{'participantId': 1, 'puuid': 'p1', 'name': 'A'},
+            {'participantId': 6, 'puuid': 'p6', 'name': 'B'}]
+    events, _ = buildEvents(parsed, rows)
+    check('事件带毫秒时间戳', bool(events) and events[0].get('t') == 137500,
+          events[:1])
+
+    from app.components.review_widgets import _clockOf
+
+    check('有 t 用 mm:ss', _clockOf(events[0]) == '02:17',
+          _clockOf(events[0]))
+    check('没 t 退回 N′', _clockOf({'minute': 3}) == '3′',
+          _clockOf({'minute': 3}))
+
+    series = parsed['series']
+    check('曲线帧间隔说明：每帧只有分钟级（series 点按分钟编号）',
+          all('minute' in point for point in series))
+
+
 def testTimeline():
     parsed = parseTimeline(makeTimeline())
 
@@ -337,6 +379,7 @@ def main():
     print('== 占比与评分 ==')
     testShares()
     print('== 时间轴与节点 ==')
+    testSeconds()
     testTimeline()
     print('== 复盘整体 ==')
     testReview()

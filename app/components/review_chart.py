@@ -180,6 +180,18 @@ class ReviewChart(QWidget):
                       max(10, self.width() - self.MARGIN_LEFT - self.MARGIN_RIGHT),
                       max(10, self.height() - self.MARGIN_TOP - self.MARGIN_BOTTOM))
 
+    @staticmethod
+    def __minuteOf(item) -> float:
+        """事件落点：带毫秒时间戳就折成小数分钟，刻度/竖线才落得准；
+        没有 t 的老数据退回整分钟
+        """
+        t = (item or {}).get('t')
+
+        if t is not None:
+            return (t or 0) / 60_000.0
+
+        return float((item or {}).get('minute') or 0)
+
     def __toX(self, minute) -> float:
         plot = self.__plot()
         return plot.left() + minute / self.__duration() * plot.width()
@@ -356,9 +368,8 @@ class ReviewChart(QWidget):
         painter.setFont(fontObject(9))
         used = []
 
-        for mark in sorted(marks, key=lambda item: item.get('minute') or 0):
-            minute = mark.get('minute') or 0
-            x = self.__toX(minute)
+        for mark in sorted(marks, key=lambda item: self.__minuteOf(item)):
+            x = self.__toX(self.__minuteOf(mark))
             tone = sideColor(mark.get('side') or 'blue')
             text = mark.get('label') or ''
             width = painter.fontMetrics().width(text) + 14
@@ -409,7 +420,7 @@ class ReviewChart(QWidget):
             if event.get('kind') != 'kill':
                 continue
 
-            x = self.__toX(event.get('minute') or 0)
+            x = self.__toX(self.__minuteOf(event))
             tone = sideColor(event.get('side') or 'blue')
             painter.setPen(QPen(QColor(withAlpha(tone, 0xB0)), 2,
                                 Qt.SolidLine, Qt.RoundCap))
