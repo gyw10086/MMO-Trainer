@@ -313,6 +313,21 @@ def testChartNodesAndStrip():
           chart.hoverEvent == 'e2' and hover_out == ['e1', ''], hover_out)
     chart.setHoverEvent('')
 
+    # 磁吸：鼠标不必压在点上，靠近就会吸到最近的事件
+    near = QPoint(pos.x() + 14, pos.y() + 8)
+    move3 = QMouseEvent(QEvent.MouseMove, QPointF(near), Qt.NoButton,
+                        Qt.NoButton, Qt.NoModifier)
+    QApplication.sendEvent(chart, move3)
+    check('靠近节点就吸附下来',
+          chart.hoverEvent == 'e1' and chart.hover == 4,
+          (chart.hoverEvent, chart.hover))
+
+    far = QPoint(2, 2)
+    move4 = QMouseEvent(QEvent.MouseMove, QPointF(far), Qt.NoButton,
+                        Qt.NoButton, Qt.NoModifier)
+    QApplication.sendEvent(chart, move4)
+    check('离所有点都远就不吸附', chart.hoverEvent == '', chart.hoverEvent)
+
     press = QMouseEvent(QEvent.MouseButtonPress, QPointF(pos),
                         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
     QApplication.sendEvent(chart, press)

@@ -536,14 +536,28 @@ class ReviewChart(QWidget):
                 painter.drawEllipse(point, 4.2 if not active else 5.6,
                                     4.2 if not active else 5.6)
 
+    # 吸附半径：不是命中才响应，鼠标靠近就吸到最近的事件点
+    SNAP_RADIUS_Y = 22.0
+    SNAP_MINUTES = 1.6
+
     def __eventAt(self, pos):
-        """离光标最近的可点节点（横向 10px 内），没命中返回 None"""
+        """吸到离光标最近的可点节点
+
+        以前是「压在点上才算中」（横向 10px、纵向 12px），得像素级对准；
+        现在是磁吸：横向按时间轴缩放约 1.6 分钟（窄图至少 24px）、
+        纵向一个指头宽（22px）内自动吸最近的那个点。
+        归一化距离比较，目标点同距离略优先；离所有点都远才返回 None。
+        """
         rows = self.__rows()
 
         if not rows:
             return None
 
         low, high = self.__bounds()
+        plot = self.__plot()
+        duration = max(1, self.__duration())
+        radiusX = max(24.0, plot.width() / duration * self.SNAP_MINUTES)
+        radiusY = self.SNAP_RADIUS_Y
         best = None
         bestScore = 1e9
 
@@ -553,14 +567,15 @@ class ReviewChart(QWidget):
 
             x = self.__toX(self.__minuteOf(event))
             y = self.__eventY(event, rows, low, high)
-            dx = abs(pos.x() - x)
-            dy = abs(pos.y() - y)
+            nx = (pos.x() - x) / radiusX
+            ny = (pos.y() - y) / radiusY
+            dist = nx * nx + ny * ny
 
-            if dx > 10 or dy > 12:
+            if dist > 1.0:
                 continue
 
             # 目标点比击杀点更大、更值得点：同距离下优先目标
-            score = dx * dx + dy * dy + (4 if event.get('kind') == 'kill' else 0)
+            score = dist + (0.12 if event.get('kind') == 'kill' else 0)
 
             if score < bestScore:
                 bestScore = score
