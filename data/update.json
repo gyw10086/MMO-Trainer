@@ -1,16 +1,16 @@
 {
-  "version": "2.5.3",
-  "published": "2026-12-15",
-  "notes": "## 本次更新\n\n- [新增] **复盘曲线可以缩放**：Ctrl + 滚轮或右上角按钮缩放（50%~400%），按住拖动平移，双击复位；滚轮直接缩放，事件条支持按住拖动横向滚动并带惯性\n- [新增] **曲线上的事件节点**：击杀画实心点、龙 / 先锋 / 塔 / 水晶画空心环；悬停浮窗显示到秒的时间与参与玩家，十字线和选中竖线都落在事件真实时刻\n- [新增] **过滤后坐标系换数据**：只看某人或选对位后，坐标系切到该玩家 / 对位的经济或经验曲线，不再只是一条整局曲线；事件条里无关的卡片变灰但仍可点\n- [新增] **同一处多条事件分开显示**：同一像素列叠了多条事件时各自画一个框，点击或滚轮可以轮着选\n- [新增] **十人表分路说明**：战绩总览每一行名字下面标出分路；复盘十人表分路改用 SGP 官方 teamPosition，修正同一队出现两个中单的问题\n- [修复] **复盘筛选与联动**：悬停事件节点时曲线、小地图与事件卡三处同步高亮；点在节点右半边仍选中看到的那条；顶部胶囊点到自己对应的事件；外链选择不再误清悬停游标\n- [修复] **红蓝阵营区分**：复盘十人表的蓝方 / 红方组头与每行左侧色条按阵营上色\n- [修复] **切换查看的人**：切换弹层选完后自动收起；「回到某人的复盘」与刷新逻辑保留\n- [修复] **经典模式改动公告**：条目带上英雄名与技能（如「经典模式：厄加特 基础属性 普攻弹体速度 1300 → 1600」），不再看起来像改了模式本身\n- [优化] **生涯近 20 场胜负序列**：改成轨道里的分段条，悬停能看出是哪一场",
+  "version": "2.5.4",
+  "published": "2026-12-16",
+  "notes": "## 本次更新\n\n- [新增] **复盘十人表可排序**：默认按对位顺序（上单 / 打野 / 中单 / AD / 辅助）排列，也可切换成按经济、输出、承伤、参团、评分从高到低；鼠标停在行上能看到这些数值\n- [新增] **点十人表跳生涯**：复盘页十人表里点某位玩家的行，直接打开他的生涯页\n- [优化] **体积更小、启动更快**：内置运行时去掉未使用的依赖与 Qt 插件；安装包不再携带运行时下载的英雄图标（原版约 48MB → 9.8MB，内置版约 94MB → 41.4MB）；对局数据并发拉取与解析，客户端 API 并发默认 1 → 4；SGP 只缓存每局分路\n- [优化] **缓存有上限**：好友动态缓存最多 200 条，大乱斗缓存 256 条，样式表内容按路径/主题/圆角档缓存\n- [优化] **旧软件遗留**：移除过期公告、旧版本文件（ver.json）、旧打包与同步脚本",
   "url": "https://github.com/gyw10086/MMO-Trainer",
   "assets": [
     {
-      "name": "MMO-Trainer-2.5.3.zip",
-      "size": 9648882,
-      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.5.3.zip",
+      "name": "MMO-Trainer-2.5.4.zip",
+      "size": 10320732,
+      "browser_download_url": "https://cdn.jsdelivr.net/gh/gyw10086/MMO-Trainer@release/MMO-Trainer-2.5.4.zip",
       "mirrors": [
-        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.5.3.zip",
-        "https://github.com/gyw10086/MMO-Trainer/releases/download/v2.5.3/MMO-Trainer-2.5.3.zip"
+        "https://raw.githubusercontent.com/gyw10086/MMO-Trainer/release/MMO-Trainer-2.5.4.zip",
+        "https://github.com/gyw10086/MMO-Trainer/releases/download/v2.5.4/MMO-Trainer-2.5.4.zip"
       ]
     }
   ]
