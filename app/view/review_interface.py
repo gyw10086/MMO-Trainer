@@ -733,6 +733,9 @@ def comparisonSeries(review, targets, lanes=(), focusName=''):
 class ReviewInterface(SeraphineInterface):
     """赛后复盘页"""
 
+    # 十人表里点某一行：请求主窗口跳到这个人的生涯页
+    careerRequested = pyqtSignal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
@@ -1770,6 +1773,7 @@ class ReviewInterface(SeraphineInterface):
             for row in sortPlayerRows(rows, self.__sortKey):
                 widget = ReviewRow(dict(row, side=team),
                                    (row.get('puuid') or '') == self.__puuid)
+                widget.picked.connect(self.__onRowPicked)
                 layout.addWidget(widget)
                 self.__rowWidgets.append(widget)
 
@@ -1783,6 +1787,15 @@ class ReviewInterface(SeraphineInterface):
                     break
 
     # ------------------------------------------------------------------ 联动
+    def __onRowPicked(self, puuid):
+        """点某个人的行：把 puuid 交给主窗口，打开他的生涯"""
+        puuid = (puuid or '').strip()
+
+        if not puuid:
+            return
+
+        self.careerRequested.emit(puuid)
+
     def __onSeries(self, key):
         self.chart.setSeries(key)
         self.__syncButtons()

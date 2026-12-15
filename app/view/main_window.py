@@ -563,6 +563,9 @@ class MainWindow(FluentWindow):
         self.overviewInterface.openSetting.connect(
             lambda: self.switchTo(self.settingInterface))
         self.overviewInterface.openCareer.connect(self.__switchToCareerInterface)
+        # 复盘十人表里点某一行：跳到那个人的生涯
+        self.reviewInterface.careerRequested.connect(
+            self.__switchToCareerInterface)
         signalBus.lolClientStarted.connect(self.__onLolClientStarted)
         signalBus.lolClientEnded.connect(self.__onLolClientEnded)
         signalBus.lolClientChanged.connect(self.__onLolClientChanged)

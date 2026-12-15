@@ -1022,7 +1022,7 @@ class ReviewRow(QFrame):
             f"输出 {float(row.get('totalDamageDealtToChampions') or 0):,.0f} · "
             f"承伤 {float(row.get('totalDamageTaken') or 0):,.0f} · "
             f"参团 {(float(row.get('killParticipation') or 0)) * 100:.0f}% · "
-            f"评分 {float(row.get('score') or 0):.1f}")
+            f"评分 {float(row.get('score') or 0):.1f}\n点击查看生涯")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 2, 10, 2)

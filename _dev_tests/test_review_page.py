@@ -101,6 +101,24 @@ def testEntryPoints():
     check('控件搬到 components', os.path.exists(
         os.path.join(ROOT, 'app', 'components', 'review_widgets.py')))
 
+    check('十人表点行发 careerRequested', 'widget.picked.connect(self.__onRowPicked)' in page
+          and 'careerRequested = pyqtSignal(str)' in page, '')
+    check('主窗口把 careerRequested 接到生涯页',
+          'self.reviewInterface.careerRequested.connect(' in main
+          and 'self.__switchToCareerInterface)' in main, '')
+
+    # 行为测试：点行只发一次信号，puuid 为空时不发
+    from types import SimpleNamespace
+
+    from app.view.review_interface import ReviewInterface
+
+    calls = []
+    stub = SimpleNamespace(careerRequested=SimpleNamespace(emit=calls.append))
+    ReviewInterface._ReviewInterface__onRowPicked(stub, ' p-abc ')
+    ReviewInterface._ReviewInterface__onRowPicked(stub, '   ')
+    ReviewInterface._ReviewInterface__onRowPicked(stub, '')
+    check('点行只发一次信号，空 puuid 不发', calls == ['p-abc'], calls)
+
 
 def testFilterAndFloat():
     print('[4] 过滤与浮窗')
