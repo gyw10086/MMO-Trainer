@@ -112,7 +112,7 @@ class AramBuff:
         return AramBuff.data != None
 
     @classmethod
-    @lru_cache(maxsize=None)
+    @lru_cache(maxsize=256)
     def getInfoByChampionId(cls, championId):
         if not AramBuff.isAvailable():
             return None

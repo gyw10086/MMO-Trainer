@@ -69,6 +69,14 @@ def main():
     eventLoop = QEventLoop(app)
     asyncio.set_event_loop(eventLoop)
 
+    # LCU 并发数默认从 1（全串行）改成 4；旧配置里如果还是旧的默认值 1，
+    # 在这里迁移一次（用户手动调过别的值的保持不变）
+    if not cfg.get(cfg.apiConcurrencyMigrated):
+        if cfg.get(cfg.apiConcurrencyNumber) == 1:
+            cfg.set(cfg.apiConcurrencyNumber, 4)
+
+        cfg.set(cfg.apiConcurrencyMigrated, True)
+
     appCloseEvent = asyncio.Event()
     app.aboutToQuit.connect(appCloseEvent.set)
 

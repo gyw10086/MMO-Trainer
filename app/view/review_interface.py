@@ -23,7 +23,7 @@ from app.common.motion import HoverFade
 from app.components.review_chart import SERIES, ReviewChart
 from app.components.seraphine_interface import SeraphineInterface
 from app.lol.connector import connector
-from app.lol.review import buildReview, fightBands, sgpPositions
+from app.lol.review import buildReview, fightBands
 from app.lol.tools import parseGameRows
 from app.components.review_widgets import EventStrip, ReviewRow
 
@@ -1574,12 +1574,10 @@ class ReviewInterface(SeraphineInterface):
         positions = {}
 
         try:
-            rawGames = await connector.getRawGames(self.__puuid, 20)
-            raw = next((item for item in rawGames or []
-                        if str(item.get('gameId')) == str(gameId)), None)
-
-            if raw:
-                positions = sgpPositions(raw)
+            # 只取这一局十人的官方分路；原始对局（20 场约 3.7MB）用完即弃，
+            # 不在连接器里缓存整页
+            positions = await connector.getSgpPositions(
+                self.__puuid, gameId, 20)
         except Exception as error:               # noqa: BLE001
             logger.info(f'review positions failed: {error}')
 

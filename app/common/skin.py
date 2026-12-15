@@ -327,10 +327,27 @@ def install() -> None:
         return
 
     original = _style_sheet.StyleSheetBase.content
+    # 每个 Fluent 控件构造时都会 setStyleSheet -> content() 读一遍 QFile
+    # 再走 finish() 管线（实测 97 次 setStyleSheet ≈ 0.4s，Overview
+    # 构造 0.427s 里 0.403s 在这儿）。同一张 qss、同一个主题、同一个
+    # 圆角档的结果是常量，按这三样缓存；主题切换靠路径里的主题名区分，
+    # MMOT_RADIUS 切换靠 radiusMode() 进键。
+    _cache = {}
 
     def content(self, theme=Theme.AUTO):
         # theme 一路透传：浅色 qss 必须按浅色调色板 resolve `@token@`
-        return finish(original(self, theme), theme)
+        try:
+            key = (self.path(theme), str(theme), radiusMode())
+        except Exception:
+            return finish(original(self, theme), theme)
+
+        cached = _cache.get(key)
+        if cached is not None:
+            return cached
+
+        text = finish(original(self, theme), theme)
+        _cache[key] = text
+        return text
 
     _style_sheet.StyleSheetBase.content = content
 

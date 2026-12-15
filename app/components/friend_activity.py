@@ -42,6 +42,7 @@ RECENT_COUNT = 5     # 每人显示最近几局
 SAMPLE_SIZE = 10     # 拉多少场用来算连胜与队友
 MATE_MIN = 2         # 同队至少几场才算「一起玩」
 TTL = 120            # 秒；来回切页不重复拉
+FRIEND_CACHE_MAX = 200   # 关注列表再长，内存里的近况最多留这么多份
 
 _cache = {}
 
@@ -393,6 +394,18 @@ async def _fetchOne(entry: dict, force: bool) -> dict:
             summary['avatar'] = ''
 
     _cache[puuid] = (time.time(), summary)
+
+    if len(_cache) > FRIEND_CACHE_MAX:
+        now = time.time()
+        expire = [k for k, (stamp, _s) in _cache.items()
+                  if now - stamp >= TTL]
+
+        for key in expire:
+            _cache.pop(key, None)
+
+        while len(_cache) > FRIEND_CACHE_MAX:
+            _cache.pop(next(iter(_cache)))
+
     return summary
 
 

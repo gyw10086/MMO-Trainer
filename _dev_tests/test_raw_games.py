@@ -49,6 +49,7 @@ def makeConnector(sgpToken='token', inTencent=True):
     obj.inTencent = inTencent
     obj.sgpToken = sgpToken
     obj._LolClientConnector__rawGames = {}
+    obj._LolClientConnector__sgpPositions = {}
     obj._LolClientConnector__rawGameAt = 0.0
     obj.calls = []
 
@@ -230,6 +231,48 @@ def testTrim():
     asyncio.run(run())
 
 
+def testPositionsCache():
+    """getSgpPositions：只缓存分路表，不缓存整页原始对局"""
+    async def run():
+        old = C.RAW_GAME_GAP
+        C.RAW_GAME_GAP = 0.001
+
+        try:
+            obj = makeConnector()
+            obj.responder = lambda *a: {'games': [{
+                'gameId': 7,
+                'participants': [
+                    {'puuid': 'A', 'teamPosition': 'JUNGLE'},
+                    {'puuid': 'B', 'teamPosition': 'MIDDLE'},
+                ],
+            }]}
+
+            got = await obj.getSgpPositions('A', 7, 20)
+            check('拿到十人分路', got == {'A': 'JUNGLE', 'B': 'MIDDLE'}, got)
+
+            before = len(obj.calls)
+            again = await obj.getSgpPositions('A', 7, 20)
+            check('同一人同一页走缓存（不再请求）',
+                  len(obj.calls) == before and again == got)
+
+            check('不在这一页的局返回空',
+                  await obj.getSgpPositions('A', 99, 20) == {})
+
+            table = obj._LolClientConnector__sgpPositions
+            check('缓存里存的分路表不含 participants',
+                  all('participants' not in str(value)
+                      for _expire, value in table.values()))
+
+            obj.responder = lambda *a: {'games': []}
+            empty = await obj.getSgpPositions('Z', 1, 20)
+            check('空页不写缓存', empty == {} and
+                  ('Z', 20) not in obj._LolClientConnector__sgpPositions)
+        finally:
+            C.RAW_GAME_GAP = old
+
+    asyncio.run(run())
+
+
 def main():
     testUnwrap()
     testGuards()
@@ -238,6 +281,7 @@ def main():
     testThrottle()
     testErrorSwallowed()
     testTrim()
+    testPositionsCache()
 
     print()
 

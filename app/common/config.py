@@ -107,8 +107,12 @@ class Config(QConfig):
     activitySortMode = OptionsConfigItem(
         "Functions", "ActivitySortMode", "auto",
         OptionsValidator(["auto", "manual"]))
-    apiConcurrencyNumber = RangeConfigItem("Functions", "ApiConcurrencyNumber", 1,
+    apiConcurrencyNumber = RangeConfigItem("Functions", "ApiConcurrencyNumber", 4,
                                            RangeValidator(1, 100), restart=True)
+    # 旧版本默认是 1（所有 LCU 请求串行）；老配置里存着 1 的那批按旧默认
+    # 迁移一次到 4（2.5.4 起），用户后来手动改过的值不再动
+    apiConcurrencyMigrated = ConfigItem(
+        "Other", "ApiConcurrencyMigrated", False, BoolValidator())
 
     gameInfoFilter = ConfigItem(
         "Functions", "GameInfoFilter", False, BoolValidator())

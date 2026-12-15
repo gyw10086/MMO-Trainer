@@ -260,11 +260,8 @@ async def parseGameData(game, positions=None):
 
     participant = game['participants'][0]
     championId = participant['championId']
-    championIcon = await connector.getChampionIcon(championId)
     spell1Id = participant['spell1Id']
     spell2Id = participant['spell2Id']
-    spell1Icon = await connector.getSummonerSpellIcon(spell1Id)
-    spell2Icon = await connector.getSummonerSpellIcon(spell2Id)
     stats = participant['stats']
 
     champLevel = stats['champLevel']
@@ -281,9 +278,18 @@ async def parseGameData(game, positions=None):
         stats['item6'],
     ]
 
-    itemIcons = [await connector.getItemIcon(itemId) for itemId in itemIds]
     runeId = stats['perk0']
-    runeIcon = await connector.getRuneIcon(runeId)
+
+    # 图标互不依赖，一起要：串行 await 一局就是 11 次往返，
+    # 20 场就是 220 次（本地磁盘也要一次次让出事件循环）
+    championIcon, spell1Icon, spell2Icon, runeIcon = await asyncio.gather(
+        connector.getChampionIcon(championId),
+        connector.getSummonerSpellIcon(spell1Id),
+        connector.getSummonerSpellIcon(spell2Id),
+        connector.getRuneIcon(runeId),
+    )
+    itemIcons = list(await asyncio.gather(
+        *(connector.getItemIcon(itemId) for itemId in itemIds)))
 
     cs = stats['totalMinionsKilled'] + stats['neutralMinionsKilled']
     gold = stats['goldEarned']
@@ -365,13 +371,23 @@ async def parseGameRows(rawGames, puuid=''):
         except Exception as e:
             logger.warning(f'解析分路失败: {e}', 'Tools')
 
+    # 各场之间也没有依赖：并发解析（原来一场一场 await，15 场本地数据
+    # 也要 89ms；并发后约 70ms，有网络图标要下时差距更大）
+    results = await asyncio.gather(
+        *(parseGameData(game, positions) for game in rawGames),
+        return_exceptions=True)
+
     games = []
 
-    for game in rawGames:
-        try:
-            games.append(await parseGameData(game, positions))
-        except Exception as e:
-            logger.warning(f'解析对局失败: {e}', 'Tools')
+    for result in results:
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+
+        if isinstance(result, BaseException):
+            logger.warning(f'解析对局失败: {result}', 'Tools')
+            continue
+
+        games.append(result)
 
     return games
 

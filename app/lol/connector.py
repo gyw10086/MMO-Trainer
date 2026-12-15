@@ -35,7 +35,8 @@ TAG = "Connector"
 # 表现是「查了但什么都没有」，比报错更难查。
 RAW_GAME_GAP = 0.25        # 两次原始对局请求的最小间隔（秒）
 RAW_GAME_TTL = 10 * 60     # 同一份原始对局缓存多久（一局里反复看不会重复拉）
-RAW_GAME_MAX = 120         # 缓存最多留几个 (puuid, count)，超了淘汰最旧的
+RAW_GAME_MAX = 16          # 缓存最多留几个 (puuid, count)，超了淘汰最旧的
+SGP_POSITION_MAX = 12      # 分路表只记最近几个 (puuid, count)，表本身很小
 
 
 class ReplayUnavailable(Exception):
@@ -247,6 +248,7 @@ class LolClientConnector(QObject):
 
         # 原始对局缓存：(puuid, count) -> (过期时间, [game dict])
         self.__rawGames = {}
+        self.__sgpPositions = {}
         self.__rawGameAt = 0.0
 
         # 对局时间轴缓存：gameId -> dict。一局 90KB 左右，关掉复盘再打开不该
@@ -1913,6 +1915,69 @@ class LolClientConnector(QObject):
         # 还超就先扔最旧的（dict 3.7+ 保序，插入顺序即新旧）
         while len(self.__rawGames) > RAW_GAME_MAX:
             self.__rawGames.pop(next(iter(self.__rawGames)))
+
+    async def getSgpPositions(self, puuid, gameId, count=20, ttl=None) -> dict:
+        """某一局的官方分路表 `{puuid: position}`（来自 SGP 的 teamPosition）
+
+        复盘只需要「十个人的分路」，不需要整份原始对局。SGP 一页 20 场的原始
+        JSON 约 2.4MB、解成 Python 对象约 3.7MB —— 把整页留在内存里会顺着
+        看过的每个人不断累积。这里在拉到的当下就把分路挑出来，缓存只留一张
+        几十 KB 的表，原始对局用完即弃。
+
+        没有 token / 请求失败 / 这局不在最近一页里都返回 `{}`，不抛异常。
+        """
+        if not puuid or not gameId:
+            return {}
+
+        if not (self.inTencent and getattr(self, 'sgpToken', None)):
+            return {}
+
+        key = (puuid, int(count))
+        now = time.time()
+        hit = self.__sgpPositions.get(key)
+
+        if hit and hit[0] > now:
+            return dict(hit[1].get(str(gameId)) or {})
+
+        gap = RAW_GAME_GAP - (now - self.__rawGameAt)
+
+        if gap > 0:
+            await asyncio.sleep(gap)
+
+        self.__rawGameAt = time.time()
+
+        try:
+            data = await self.getSummonerGamesByPuuidViaSGP(
+                puuid, 0, max(0, int(count) - 1))
+        except Exception as e:
+            logger.warning(f'sgp positions {puuid} failed: {e}', TAG)
+            return {}
+
+        from app.lol.review import sgpPositions
+
+        table = {}
+
+        for game in self.__unwrapGames(data):
+            gid = game.get('gameId')
+
+            if gid is None:
+                continue
+
+            positions = sgpPositions(game)
+
+            if positions:
+                table[str(gid)] = positions
+
+        # 空结果不写缓存（限流时 SGP 返回空页且不报错，缓存等于十分钟没有数据）
+        if table:
+            self.__sgpPositions[key] = (now + (ttl or RAW_GAME_TTL), table)
+
+            while len(self.__sgpPositions) > SGP_POSITION_MAX:
+                self.__sgpPositions.pop(next(iter(self.__sgpPositions)))
+
+            return dict(table.get(str(gameId)) or {})
+
+        return {}
 
     async def getSummonerGamingInfoByPuuidViaSgp(self, puuid):
         logger.debug(

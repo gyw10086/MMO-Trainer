@@ -1104,7 +1104,8 @@ def testReviewPositions():
         source = handle.read()
 
     check('页面从 SGP 拿这局的十人分路',
-          'sgpPositions' in source and 'getRawGames' in source, source[:80])
+          'getSgpPositions' in source and 'getRawGames' not in source,
+          source[:80])
     check('页面把分路传进 buildReview',
           'positions=positions' in source, '')
     check('数据层接受分路参数',
