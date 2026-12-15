@@ -34,6 +34,59 @@ ROW_H = 52
 LANES = (('上单', 'TOP'), ('打野', 'JUNGLE'), ('中单', 'MIDDLE'),
          ('AD', 'BOTTOM'), ('辅助', 'UTILITY'))
 
+# 十人表的排序：默认按对位（上/野/中/AD/辅）排，两边同路对齐着看；
+# 其余按数值从高到低。键名同时给排序函数和菜单用。
+SORT_OPTIONS = (
+    ('lane', '对位顺序'),
+    ('gold', '经济'),
+    ('damage', '输出'),
+    ('taken', '承伤'),
+    ('participation', '参团'),
+    ('score', '评分'),
+)
+
+SORT_FIELDS = {
+    'gold': 'goldEarned',
+    'damage': 'totalDamageDealtToChampions',
+    'taken': 'totalDamageTaken',
+    'participation': 'killParticipation',
+    'score': 'score',
+}
+
+LANE_ORDER = {code: index for index, (_label, code) in enumerate(LANES)}
+
+
+def sortPlayerRows(rows, key: str = 'lane') -> list:
+    """十人表排序：对位顺序，或按经济/输出/承伤/参团/评分从高到低
+
+    只排一队内部的行，蓝红两列用同一个 key，保证同一行还是同一路对位。
+    数值相同按分路、再按评分名次兜底，顺序稳定。
+    """
+    rows = list(rows or [])
+
+    if key == 'lane':
+        return sorted(rows, key=lambda row: (
+            LANE_ORDER.get(str(row.get('position') or row.get('lane')
+                               or '').upper(), len(LANES)),
+            row.get('rank') or 99))
+
+    field = SORT_FIELDS.get(key)
+
+    if field is None:
+        return rows
+
+    def value(row):
+        try:
+            return float(row.get(field) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return sorted(rows, key=lambda row: (
+        -value(row),
+        LANE_ORDER.get(str(row.get('position') or row.get('lane')
+                           or '').upper(), len(LANES)),
+        row.get('rank') or 99))
+
 
 def buttonStyle(size: int = 12, radius: int = 8, primary: bool = False) -> str:
     """页面里所有按钮的统一外观
@@ -709,6 +762,9 @@ class ReviewInterface(SeraphineInterface):
         self.__selfName = ''
         # 鼠标当前停在哪条事件上：曲线节点、下方卡片、小地图四处共用一个
         self.__hoverEventId = ''
+        # 十人表排序：对位顺序为默认；可选经济/输出/承伤/参团/评分
+        self.__sortKey = 'lane'
+        self.__sortActions = {}
 
         self.__buildUi()
 
@@ -927,7 +983,30 @@ class ReviewInterface(SeraphineInterface):
         rightLayout.addWidget(self.strip)
 
         tables = QWidget(right)
-        tableLayout = QHBoxLayout(tables)
+        tableWrap = QVBoxLayout(tables)
+        tableWrap.setContentsMargins(0, 0, 0, 0)
+        tableWrap.setSpacing(2)
+
+        # 排序条：紧挨着十人表右上方，两个阵营列共用同一个排序
+        sortRow = QHBoxLayout()
+        sortRow.setContentsMargins(0, 0, 0, 0)
+        sortRow.setSpacing(8)
+        sortRow.addStretch(1)
+
+        sortLabel = QLabel('排序', tables)
+        sortLabel.setStyleSheet(f"color: {color('textSub')}; " + font(11))
+        sortRow.addWidget(sortLabel)
+
+        self.sortButton = QToolButton(tables)
+        self.sortButton.setText('对位顺序')
+        self.sortButton.setCursor(Qt.PointingHandCursor)
+        self.sortButton.setFixedHeight(26)
+        self.sortButton.setPopupMode(QToolButton.InstantPopup)
+        self.sortButton.setStyleSheet(toolButtonStyle(11))
+        sortRow.addWidget(self.sortButton)
+        tableWrap.addLayout(sortRow)
+
+        tableLayout = QHBoxLayout()
         tableLayout.setContentsMargins(0, 0, 0, 0)
         tableLayout.setSpacing(14)
 
@@ -935,6 +1014,7 @@ class ReviewInterface(SeraphineInterface):
         self.redBox, self.redRows = self.__buildTable(tables, '红方')
         tableLayout.addWidget(self.blueBox, 1)
         tableLayout.addWidget(self.redBox, 1)
+        tableWrap.addLayout(tableLayout)
         rightLayout.addWidget(tables)
 
         bodyLayout.addWidget(right, 1)
@@ -993,7 +1073,34 @@ class ReviewInterface(SeraphineInterface):
         self.laneMenu.setStyleSheet(menuStyle())
         self.laneButton.setMenu(self.laneMenu)
 
+        self.sortMenu = QMenu(self.sortButton)
+        self.sortMenu.setStyleSheet(menuStyle(11))
+        self.sortButton.setMenu(self.sortMenu)
+
+        for key, label in SORT_OPTIONS:
+            action = self.sortMenu.addAction(
+                label, lambda k=key: self.__onSortChosen(k))
+            action.setCheckable(True)
+            self.__sortActions[key] = action
+
+        self.__syncSortMenu()
         self.__refreshFilterMenus()
+
+    def __syncSortMenu(self):
+        for key, action in self.__sortActions.items():
+            action.setChecked(key == self.__sortKey)
+
+    def __onSortChosen(self, key):
+        if key == self.__sortKey:
+            return
+
+        self.__sortKey = key
+        label = dict(SORT_OPTIONS).get(key, '对位顺序')
+        self.sortButton.setText(label)
+        self.__syncSortMenu()
+
+        if self.__review:
+            self.__rebuildPlayerRows()
 
     def __refreshFilterMenus(self):
         from PyQt5.QtWidgets import QMenu
@@ -1638,6 +1745,18 @@ class ReviewInterface(SeraphineInterface):
 
         self.__rowWidgets = []
 
+        self.__rebuildPlayerRows()
+
+        self.__syncButtons()
+        self.__syncRows()
+        self.__syncFilterButtons()
+        self.__applyFilter()
+
+    def __rebuildPlayerRows(self):
+        """按当前排序键重建十人表；排序切换时只动这一块"""
+        review = self.__review or {}
+        self.__rowWidgets = []
+
         for team, layout, rows in (
                 ('blue', self.blueRows, review.get('blue') or []),
                 ('red', self.redRows, review.get('red') or [])):
@@ -1648,16 +1767,20 @@ class ReviewInterface(SeraphineInterface):
                 if widget is not None:
                     widget.deleteLater()
 
-            for row in rows:
+            for row in sortPlayerRows(rows, self.__sortKey):
                 widget = ReviewRow(dict(row, side=team),
                                    (row.get('puuid') or '') == self.__puuid)
                 layout.addWidget(widget)
                 self.__rowWidgets.append(widget)
 
-        self.__syncButtons()
-        self.__syncRows()
-        self.__syncFilterButtons()
-        self.__applyFilter()
+        # 排序变了但当前还选中着某条事件：把高亮重新贴到新行上
+        selectedEvent = getattr(self.chart, 'selectedEvent', '')
+
+        if selectedEvent:
+            for event in (review.get('events') or []):
+                if event.get('id') == selectedEvent:
+                    self.__highlightParticipants(event)
+                    break
 
     # ------------------------------------------------------------------ 联动
     def __onSeries(self, key):

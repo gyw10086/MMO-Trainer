@@ -1016,6 +1016,13 @@ class ReviewRow(QFrame):
         self.__selected = False
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(self.HEIGHT)
+        # 行里只显示占比和评分；排序按经济/输出/承伤时这些数在悬停提示里看
+        self.setToolTip(
+            f"经济 {float(row.get('goldEarned') or 0) / 1000:.1f}k · "
+            f"输出 {float(row.get('totalDamageDealtToChampions') or 0):,.0f} · "
+            f"承伤 {float(row.get('totalDamageTaken') or 0):,.0f} · "
+            f"参团 {(float(row.get('killParticipation') or 0)) * 100:.0f}% · "
+            f"评分 {float(row.get('score') or 0):.1f}")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 2, 10, 2)

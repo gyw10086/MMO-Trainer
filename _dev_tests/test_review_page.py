@@ -1148,6 +1148,87 @@ def testSwitchPopupCloses():
           source.count('self.__switchPopup = None') >= 2, source.count('self.__switchPopup = None'))
 
 
+def testPlayerTableSort():
+    print('[18] 十人表排序')
+    import io
+
+    from app.view.review_interface import (
+        LANES, SORT_OPTIONS, sortPlayerRows)
+
+    def row(position, rank, gold, damage, taken, participation, score):
+        return {
+            'name': f'{position}{rank}',
+            'position': position,
+            'rank': rank,
+            'goldEarned': gold,
+            'totalDamageDealtToChampions': damage,
+            'totalDamageTaken': taken,
+            'killParticipation': participation,
+            'score': score,
+        }
+
+    rows = [
+        row('UTILITY', 1, 9000, 30000, 20000, 0.75, 6.0),
+        row('JUNGLE', 2, 12000, 25000, 35000, 0.60, 7.0),
+        row('TOP', 3, 14000, 40000, 50000, 0.45, 8.0),
+        row('MIDDLE', 4, 11000, 45000, 22000, 0.80, 5.0),
+        row('BOTTOM', 5, 13000, 38000, 18000, 0.55, 9.0),
+    ]
+
+    lane = [item['name'] for item in sortPlayerRows(rows)]
+    check('默认按对位顺序（上野中下辅）排',
+          lane == ['TOP3', 'JUNGLE2', 'MIDDLE4', 'BOTTOM5', 'UTILITY1'], lane)
+    check('对位排序不改原列表', [item['name'] for item in rows][0] == 'UTILITY1',
+          [item['name'] for item in rows][0])
+    check('按经济降序',
+          [item['name'] for item in sortPlayerRows(rows, 'gold')]
+          == ['TOP3', 'BOTTOM5', 'JUNGLE2', 'MIDDLE4', 'UTILITY1'], '')
+    check('按输出降序',
+          [item['name'] for item in sortPlayerRows(rows, 'damage')]
+          == ['MIDDLE4', 'TOP3', 'BOTTOM5', 'UTILITY1', 'JUNGLE2'], '')
+    check('按承伤降序',
+          [item['name'] for item in sortPlayerRows(rows, 'taken')]
+          == ['TOP3', 'JUNGLE2', 'MIDDLE4', 'UTILITY1', 'BOTTOM5'], '')
+    check('按参团降序',
+          [item['name'] for item in sortPlayerRows(rows, 'participation')]
+          == ['MIDDLE4', 'UTILITY1', 'JUNGLE2', 'BOTTOM5', 'TOP3'], '')
+    check('按评分降序',
+          [item['name'] for item in sortPlayerRows(rows, 'score')]
+          == ['BOTTOM5', 'TOP3', 'JUNGLE2', 'UTILITY1', 'MIDDLE4'], '')
+    check('未知排序键保持原顺序',
+          [item['name'] for item in sortPlayerRows(rows, 'nope')]
+          == [item['name'] for item in rows], '')
+    check('空输入返回空列表', sortPlayerRows(None) == [], '')
+    check('排序菜单含六项（对位/经济/输出/承伤/参团/评分）',
+          [label for _key, label in SORT_OPTIONS]
+          == ['对位顺序', '经济', '输出', '承伤', '参团', '评分'],
+          [label for _key, label in SORT_OPTIONS])
+    check('五条分路齐全', len(LANES) == 5, len(LANES))
+    check('缺分路的行排到最后',
+          [item['name'] for item in sortPlayerRows(
+              [{'name': 'X', 'score': 9}, {'name': 'TOP', 'position': 'TOP'}])]
+          == ['TOP', 'X'], '')
+
+    from app.components.review_widgets import ReviewRow
+
+    widget = ReviewRow(
+        dict(row('JUNGLE', 1, 10000, 20000, 30000, 0.5, 7.0), side='blue'))
+    tooltip = widget.toolTip()
+    check('行悬停能看到经济/输出/承伤/参团/评分',
+          all(word in tooltip for word in ('经济 10.0k', '输出 20,000', '承伤 30,000',
+                                           '参团 50%', '评分 7.0')), tooltip)
+
+    with io.open(os.path.join(ROOT, 'app/view/review_interface.py'),
+                 encoding='utf-8') as handle:
+        source = handle.read()
+
+    check('十人表默认按对位顺序排序',
+          "self.__sortKey = 'lane'" in source and 'sortPlayerRows(rows, self.__sortKey)' in source, '')
+    check('排序菜单挂在排序按钮上并同步选中态',
+          'self.sortButton.setMenu(self.sortMenu)' in source
+          and 'def __syncSortMenu' in source, '')
+
+
 def main():
     testFightBands()
     testSeries()
@@ -1166,6 +1247,7 @@ def main():
     testReviewPositions()
     testSwitchPopupCloses()
     testDetailDialogHost()
+    testPlayerTableSort()
 
     print()
 
