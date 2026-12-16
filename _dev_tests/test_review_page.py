@@ -1165,6 +1165,12 @@ def testSwitchPopupCloses():
     check('搜索命中也会收起弹层并清空',
           source.count('self.__switchPopup = None') >= 2, source.count('self.__switchPopup = None'))
 
+    start = source.find('class PlayerSwitchPopup')
+    end = source.find('\nclass ', start + 10)
+    block = source[start:end]
+    check('切换弹层登记为组件 qss 根（切主题后滚动区跟着变）',
+          'theme.registerQssRoot(self)' in block, '')
+
 
 def testPlayerTableSort():
     print('[18] 十人表排序')

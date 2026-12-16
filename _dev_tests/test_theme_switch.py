@@ -146,6 +146,42 @@ check('深色底色近黑', darkBg.lower() == '#0f1012', darkBg)
 check('浅色底色浅灰白', lightBg.lower() == '#f1f2f4', lightBg)
 check('两套组件 qss 内容不同', darkQss != lightQss)
 
+print('页面 qss 的 AUTO 缓存')
+
+# 隐藏页下次重绘时库用 Theme.AUTO 取页面样式；缓存若按字面量 AUTO 存，
+# 切浅色后还会拿回构造时的深色那份（生涯身份条 / 战绩查询顶栏 / 其他功能底色）
+from app.common.style_sheet import StyleSheet  # noqa: E402
+
+theme.applyTheme(Theme.DARK)
+darkCareerAuto = StyleSheet.CAREER_INTERFACE.content(Theme.AUTO)
+theme.applyTheme(Theme.LIGHT)
+lightCareerAuto = StyleSheet.CAREER_INTERFACE.content(Theme.AUTO)
+lightCareerExplicit = StyleSheet.CAREER_INTERFACE.content(Theme.LIGHT)
+
+check('切浅色后 AUTO 取到的页面 qss 是浅色',
+      lightCareerAuto == lightCareerExplicit and lightCareerAuto != darkCareerAuto,
+      lightCareerAuto[:80])
+check('浅色页面 qss 没有残留令牌', '@' not in lightCareerAuto)
+check('浅色页面 qss 含浅色底',
+      '#FFFFFF' in lightCareerAuto.upper() or '#F1F2F4' in lightCareerAuto.upper(),
+      lightCareerAuto[:120])
+
+print('分层后全局兜底不残留旧主题')
+
+skin.applyGlobal(app)
+check('兜底先挂在 QApplication 上', skin.MARKER in app.styleSheet())
+rootBefore = stack.styleSheet()
+skin.useLayered()
+check('useLayered 把全局组件 qss 摘掉', skin.MARKER not in app.styleSheet())
+check('容器根上的组件 qss 不受影响',
+      skin.MARKER in stack.styleSheet() and stack.styleSheet() == rootBefore)
+theme.applyTheme(Theme.DARK)
+theme.applyTheme(Theme.LIGHT)
+check('分层后切主题也不再往全局挂旧色',
+      skin.MARKER not in app.styleSheet()
+      and skin.MARKER in stack.styleSheet()
+      and '#F1F2F4' in stack.styleSheet().upper())
+
 print('隐藏页延迟刷新')
 
 # lazy 刷新只为「当前可见」的 widget 重铺 qss，隐藏页打 dirty-qss 标记，
@@ -158,8 +194,12 @@ careerPage.repaint()
 app.processEvents()
 
 check('隐藏页翻过去后补刷成新主题',
-      '#F1F2F4' in careerPage.styleSheet().upper()
-      or careerPage.styleSheet() != hiddenBefore,
+      careerPage.styleSheet() != hiddenBefore,
+      careerPage.styleSheet()[:80])
+check('隐藏页最终用的是浅色页面样式',
+      '#FFFFFF' in careerPage.styleSheet().upper()
+      and '#1B1D21' not in careerPage.styleSheet().upper()
+      and '@' not in careerPage.styleSheet(),
       careerPage.styleSheet()[:80])
 stack.setCurrentIndex(0)
 app.processEvents()

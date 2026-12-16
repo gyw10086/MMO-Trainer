@@ -20,6 +20,7 @@ from app.common.config import cfg
 from app.common.design_tokens import color, font, mono, withAlpha
 from app.common.logger import logger
 from app.common.motion import HoverFade
+from app.common import theme
 from app.components.review_chart import SERIES, ReviewChart
 from app.components.seraphine_interface import SeraphineInterface
 from app.lol.connector import connector
@@ -551,6 +552,7 @@ class PlayerSwitchPopup(QFrame):
 
         scroll.setWidget(host)
         layout.addWidget(scroll)
+        theme.registerQssRoot(self)
         self.adjustSize()
 
     @staticmethod

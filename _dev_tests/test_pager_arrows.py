@@ -34,8 +34,10 @@ from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget  # noqa: 
 
 app = QApplication(sys.argv)
 
+from app.common import theme  # noqa: E402
 from app.common.qfluentwidgets import Theme, isDarkTheme, setTheme  # noqa: E402
 
+# config 模块加载时会按用户存档重设主题，所以必须先导入再锁回深色
 setTheme(Theme.DARK, save=False)
 
 from app.common import skin  # noqa: E402

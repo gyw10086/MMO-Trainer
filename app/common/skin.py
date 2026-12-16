@@ -265,10 +265,18 @@ def useLayered() -> None:
     """有页面容器接管组件 qss 之后，关掉全应用兜底
 
     页面容器和各顶层窗口已经各挂了一份，再往 `QApplication` 上重挂一遍等于让
-    每个 widget 多 polish 一次（195ms），纯浪费。
+    每个 widget 多 polish 一次（195ms），纯浪费。启动时挂在 QApplication 上的
+    那一份也要摘掉：它的色值是按启动主题 resolve 的，留着会在切主题后继续
+    影响不在任何 registerQssRoot 子树里的弹窗/浮层（滚动区兜底底色等）。
     """
     global _layered
     _layered = True
+
+    if _app is not None:
+        current = _app.styleSheet()
+
+        if MARKER in current:
+            _app.setStyleSheet(current.split(MARKER)[0].rstrip())
 
 
 def _refreshApp() -> None:
@@ -290,7 +298,6 @@ def _refreshApp() -> None:
 
 
 def _onThemeChangedFinished(*_) -> None:
-    # 已经分层挂载：再走 app.setStyleSheet 就是全应用回头 polish
     if _layered:
         return
 
@@ -336,16 +343,19 @@ def install() -> None:
 
     def content(self, theme=Theme.AUTO):
         # theme 一路透传：浅色 qss 必须按浅色调色板 resolve `@token@`
+        # AUTO / None 要先解析成实际主题再进缓存键：qfluentwidgets 刷新页面
+        # 样式时传的常是 AUTO，若按字面量缓存，切到浅色后还会拿回深色那份
+        effective = qconfig.theme if theme is None or theme == Theme.AUTO else theme
         try:
-            key = (self.path(theme), str(theme), radiusMode())
+            key = (self.path(effective), str(effective), radiusMode())
         except Exception:
-            return finish(original(self, theme), theme)
+            return finish(original(self, effective), effective)
 
         cached = _cache.get(key)
         if cached is not None:
             return cached
 
-        text = finish(original(self, theme), theme)
+        text = finish(original(self, effective), effective)
         _cache[key] = text
         return text
 
