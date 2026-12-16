@@ -6,7 +6,7 @@ import sys
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt5.QtWidgets import QApplication, QLabel  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QWidget  # noqa: E402
 from PyQt5.QtCore import QCoreApplication, QEvent  # noqa: E402
 
 app = QApplication(sys.argv)
@@ -135,6 +135,17 @@ check('斗魂 8 队 16 人', len(view.findChildren(QLabel, 'rowName')) == 16)
 check('斗魂结果为名次', view.findChild(QLabel, 'matchResult').text() == '1')
 check('斗魂先锋格隐藏', not any(
     l.isVisible() for l in view.findChildren(QLabel, 'teamLabel') if l.text() == '先锋'))
+
+# 滚动区底部空白不要在深色主题下露出系统浅色底：viewport 和内容 widget
+# 都不能让 Qt 用系统调色板的 Window 色自动填充
+print('滚动区底色')
+scroll = view.findChild(QScrollArea, 'matchScroll')
+content = view.findChild(QWidget, 'matchContent')
+check('滚动区存在', scroll is not None and content is not None)
+check('viewport 不自动填充浅色底',
+      scroll is not None and not scroll.viewport().autoFillBackground())
+check('内容 widget 不自动填充浅色底',
+      content is not None and not content.autoFillBackground())
 
 print(f'\n{passed} passed, {failed} failed')
 sys.exit(1 if failed else 0)

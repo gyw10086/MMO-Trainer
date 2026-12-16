@@ -622,12 +622,18 @@ class MatchDetailView(QFrame):
         self.__scroll.setObjectName('matchScroll')
         self.__scroll.setWidgetResizable(True)
         self.__scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # QScrollArea 会把 viewport 和内容 widget 的 autoFillBackground 打开，
+        # 底色取的是系统调色板的 Window（浅色 #F0F0F0）。深色主题下内容不够长时，
+        # 下面露出来的一截就是一块白板。两处都关掉，让透明透出外层壳的底色
+        self.__scroll.viewport().setAutoFillBackground(False)
         content = QWidget(self)
         content.setObjectName('matchContent')
         self.__body = QVBoxLayout(content)
         self.__body.setContentsMargins(0, 0, 0, 0)
         self.__body.setSpacing(10)
         self.__scroll.setWidget(content)
+        # setWidget() 会把内容 widget 的 autoFillBackground 重新置 True，必须放在它后面
+        content.setAutoFillBackground(False)
 
         infoPage = QWidget(self)
         infoLayout = QVBoxLayout(infoPage)
