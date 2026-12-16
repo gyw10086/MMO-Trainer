@@ -404,8 +404,10 @@ class MinimapPanel(QWidget):
 
         if not self.__pixmap.isNull():
             painter.drawPixmap(rect.toRect(), self.__pixmap)
-            # 压一层暗色：官方底图偏亮，点位和它抢视线
-            painter.fillRect(rect, QColor(withAlpha(color('bgWindow'), 0x66)))
+            # 压一层暗色：官方底图偏亮，点位和它抢视线。
+            # 这一层固定用深色 —— 浅色主题的 bgWindow 是浅灰白，盖上去整张
+            # 地图会发白，看起来像加了一层滤镜。
+            painter.fillRect(rect, QColor(15, 16, 18, 0x66))
         else:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(color('bgCard')))
@@ -427,7 +429,8 @@ class MinimapPanel(QWidget):
 
                 if item.get('kind') == 'objective':
                     painter.setPen(QPen(QColor(withAlpha(tone, 0x55 if dim else 0xEE)), 1.6))
-                    painter.setBrush(QColor(withAlpha(color('bgWindow'), 0xAA)))
+                    # 圈内心也一样固定深色：浅色主题下用 bgWindow 会变成白洞
+                    painter.setBrush(QColor(15, 16, 18, 0xAA))
                     painter.drawEllipse(point, self.OBJECTIVE_RADIUS,
                                         self.OBJECTIVE_RADIUS)
                     painter.setPen(Qt.NoPen)

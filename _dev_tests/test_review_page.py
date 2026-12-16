@@ -1253,6 +1253,26 @@ def testPlayerTableSort():
           and 'def __syncSortMenu' in source, '')
 
 
+def testMinimapShade():
+    print('[19] 小地图压暗层固定深色，浅色主题不发白')
+    import io
+
+    with io.open(os.path.join(ROOT, 'app/components/review_widgets.py'),
+                 encoding='utf-8') as handle:
+        source = handle.read()
+    start = source.index('class MinimapPanel')
+    end = source.find('\nclass ', start + 10)
+    block = source[start:end if end > 0 else len(source)]
+
+    check('底图压暗层固定深色',
+          'painter.fillRect(rect, QColor(15, 16, 18, 0x66))' in block, '')
+    check('压暗层不跟主题的 bgWindow 走',
+          "withAlpha(color('bgWindow'), 0x66)" not in block, '')
+    check('目标圈内心固定深色',
+          'painter.setBrush(QColor(15, 16, 18, 0xAA))' in block
+          and "withAlpha(color('bgWindow'), 0xAA)" not in block, '')
+
+
 def main():
     testFightBands()
     testSeries()
@@ -1272,6 +1292,7 @@ def main():
     testSwitchPopupCloses()
     testDetailDialogHost()
     testPlayerTableSort()
+    testMinimapShade()
 
     print()
 
